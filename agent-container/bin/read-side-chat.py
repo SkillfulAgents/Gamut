@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read the latest shared discussion or the history available to a thread request, newest page first."""
+"""Read the latest shared thread or the history available to a thread request, newest page first."""
 
 import argparse
 import json

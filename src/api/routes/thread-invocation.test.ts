@@ -10,16 +10,17 @@ const actor = createFakeAgentActor('scout', {
   locks: { acquire: async () => 'token', release: async () => {} },
   sessions: { notifySideChat: async () => {} },
 })
-const key = { agentSlug: actor.slug, sessionId: 'parent', parentMessageUuid: randomUUID() }
+const key = { agentSlug: actor.slug, sessionId: 'parent', discussionId: randomUUID() }
 const anchorMessageUuid = randomUUID()
 const replyId = randomUUID()
 const childId = randomUUID()
 const deliveryUuid = randomUUID()
 const pending = { userId: 'local', invokeAgent: true, invocationStatus: 'pending' }
-const { getThread, getThreadReply, bindThreadChild } = vi.hoisted(() => ({
+const { getThread, getThreadReply, bindThreadChild, failInterruptedJoin } = vi.hoisted(() => ({
   getThread: vi.fn(),
   getThreadReply: vi.fn(),
   bindThreadChild: vi.fn(async () => true),
+  failInterruptedJoin: vi.fn(async () => {}),
 }))
 
 vi.mock('../middleware/auth', () => ({ getResolvedAgent: () => actor }))
@@ -28,6 +29,7 @@ vi.mock('@shared/lib/session-threads/thread-service', () => ({
   getThread,
   getThreadReply,
   bindThreadChild,
+  failInterruptedJoin,
 }))
 
 const handlers = { prepare: vi.fn(), attribute: vi.fn() }
@@ -40,7 +42,7 @@ it('links an already accepted first turn after the host lost its response withou
   const sideChat = {
     parentSessionId: key.sessionId,
     anchorMessageUuid,
-    discussionId: key.parentMessageUuid,
+    discussionId: key.discussionId,
     pending: false,
   }
   const creationSetup = { initialMessageUuid: randomUUID(), requestId: replyId, userId: 'local' }
@@ -80,7 +82,7 @@ it('proves a follow-up after 51 later turns using its host UUID, without re-deli
   const context = { anchorMessageUuid, anchor: 'Question', afterBoundary: '', recent: '' }
   const first = entry('user', sideChatPrompt(context, key.sessionId, '@Scout join', false))
   const stamped = entry('user', 'Follow-up' + threadMentionSuffix({
-    messageUuid: deliveryUuid, replyId, discussionId: key.parentMessageUuid, excerpt: '',
+    messageUuid: deliveryUuid, replyId, discussionId: key.discussionId, excerpt: '',
   }), deliveryUuid)
   const rows = [...Array.from({ length: 51 }, () => entry('assistant', 'later')), stamped, first]
   expect((await readSideChatTurns(rows, first.uuid)).some(turn => turn.threadReplyId === replyId)).toBe(false)
@@ -97,6 +99,32 @@ it('does not replay an initial request when no acceptance receipt survives', asy
   actor.sessions.metadata.mockResolvedValue({})
   actor.sessions.readMetadata.mockResolvedValue({})
   expect(await check()).toBe('uncertain')
+  expect(actor.sessions.fork).not.toHaveBeenCalled()
+  expect(actor.messages.deliver).not.toHaveBeenCalled()
+})
+
+it('records an interrupted copy as retryable before deleting the only proof that dispatch never started', async () => {
+  const child = {
+    creationSetup: { initialMessageUuid: randomUUID(), requestId: replyId, userId: 'local' },
+    sideChat: { parentSessionId: key.sessionId, anchorMessageUuid, discussionId: key.discussionId, pending: true, preparing: true },
+  }
+  getThread.mockResolvedValue({ anchorMessageUuid, childId: null, runtime: {} })
+  getThreadReply.mockResolvedValue({ ...pending, deliveryUuid: null })
+  actor.sessions.isKnown.mockResolvedValue(true)
+  actor.sessions.metadata.mockImplementation(async id => id === childId ? child : {})
+  actor.sessions.readMetadata.mockResolvedValue({ [childId]: child })
+  actor.sessions.delete.mockResolvedValue(true)
+  failInterruptedJoin.mockRejectedValueOnce(new Error('receipt write unavailable'))
+  expect(await check()).toBe('uncertain')
+  expect(actor.sessions.delete).not.toHaveBeenCalled()
+
+  getThreadReply.mockResolvedValue({ ...pending, invocationStatus: 'uncertain', deliveryUuid: null })
+  expect(await check()).toBe('failed')
+  expect(failInterruptedJoin).toHaveBeenCalledWith(key, replyId)
+  expect(actor.sessions.delete).toHaveBeenCalledWith(childId)
+  getThreadReply.mockResolvedValue({ ...pending, invocationStatus: 'failed', deliveryUuid: null })
+  actor.sessions.readMetadata.mockResolvedValue({})
+  expect(await check()).toBe('failed')
   expect(actor.sessions.fork).not.toHaveBeenCalled()
   expect(actor.messages.deliver).not.toHaveBeenCalled()
 })

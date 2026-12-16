@@ -40,10 +40,10 @@ beforeEach(() => {
 
 describe('the local host port: an actor\'s feed events', () => {
   it('retains a discarded thread reply and refreshes its parent without notifying for ordinary turns', async () => {
-    mocks.discard.mockResolvedValueOnce({ sessionId: 'main', parentMessageUuid: 'discussion', userId: 'member' })
+    mocks.discard.mockResolvedValueOnce({ sessionId: 'main', discussionId: 'discussion', userId: 'member' })
     localHostPort.send('notification', { kind: 'message_discarded', agentSlug: 'a', sessionId: 'child', messageUuid: 'queued' })
     await vi.waitFor(() => expect(mocks.broadcast).toHaveBeenCalledWith('main', {
-      type: 'thread_replies_updated', parentMessageUuid: 'discussion', userId: 'member',
+      type: 'thread_replies_updated', discussionId: 'discussion', userId: 'member',
     }))
     expect(mocks.discard).toHaveBeenCalledWith('a', 'child', 'queued')
     expect(mocks.withdraw).toHaveBeenCalledWith('queued')

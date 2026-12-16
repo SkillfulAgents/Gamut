@@ -1,5 +1,6 @@
+import { threadTitle } from '@shared/lib/session-threads/thread-title'
 import { z } from 'zod'
-import type { ThreadReply } from '@shared/lib/session-threads/thread-schema'
+import { belongsToThread, type ThreadReply } from '@shared/lib/session-threads/thread-schema'
 import { mergeThreadHistory } from '@shared/lib/session-threads/thread-history'
 import {
   getThread,
@@ -20,9 +21,7 @@ import {
   type ThreadMention,
 } from '@shared/lib/utils/side-chat-reference'
 import type { JsonlMessageEntry, SessionMetadata } from '@shared/lib/types/agent'
-import { SIDE_CHAT_PAGE_SIZE } from './side-chat-context'
-
-const PAGE_CHARACTER_LIMIT = 24_000
+import { SIDE_CHAT_PAGE_SIZE, THREAD_PAGE_CHARACTERS } from './side-chat-context'
 
 /** Only a posted mention can bring earlier human replies into an agent turn. */
 export async function mentionContext(
@@ -32,7 +31,7 @@ export async function mentionContext(
   replyId: string,
   messageUuid: string,
 ) {
-  const key = { agentSlug: actor.slug, sessionId: parent, parentMessageUuid: discussionId }
+  const key = { agentSlug: actor.slug, sessionId: parent, discussionId }
   const page = await threadReplyPage(key, undefined, 4, { through: replyId })
   const request = page.replies.at(-1)
   if (
@@ -50,15 +49,6 @@ export async function mentionContext(
   return threadMentionSuffix({ discussionId, replyId, messageUuid, excerpt })
 }
 
-function belongsToDiscussion(side: SessionMetadata['sideChat'], key: ThreadKey, anchor: string) {
-  return (
-    side &&
-    side.parentSessionId === key.sessionId &&
-    side.anchorMessageUuid === anchor &&
-    side.discussionId === key.parentMessageUuid
-  )
-}
-
 async function readMention(
   actor: AgentOperations,
   child: string,
@@ -69,9 +59,9 @@ async function readMention(
   const side = meta.sideChat
   if (!side || side.preparing || !(await actor.sessions.isKnown(side.parentSessionId, { excludeSideChats: true })))
     return null
-  const key = { agentSlug: actor.slug, sessionId: side.parentSessionId, parentMessageUuid: mention.discussionId }
+  const key = { agentSlug: actor.slug, sessionId: side.parentSessionId, discussionId: mention.discussionId }
   const [thread, request] = await Promise.all([getThread(key), getThreadReply(key, mention.replyId)])
-  if (!thread || !belongsToDiscussion(side, key, thread.anchorMessageUuid)) return null
+  if (!thread || !belongsToThread(side, key, thread.anchorMessageUuid)) return null
   if (!request?.invokeAgent || request.invocationStatus === 'failed' || request.invocationStatus === 'cancelled')
     return null
   if (request.deliveryUuid) {
@@ -101,18 +91,18 @@ async function readMention(
 
 function sourceTitle(entry: JsonlMessageEntry) {
   const text = entry.type === 'assistant' ? messageTextContent(entry).text : userRequestText(entry)
-  return text?.trim().slice(0, 200) || 'Thread'
+  return threadTitle(text ?? '')
 }
 
 // Live links name a discussion, never a freely chosen child session.
 async function resolveDiscussion(actor: AgentOperations, parent: string, discussionId: string) {
-  const key = { agentSlug: actor.slug, sessionId: parent, parentMessageUuid: discussionId }
+  const key = { agentSlug: actor.slug, sessionId: parent, discussionId }
   const thread = await getThread(key)
   if (!thread) return null
   const { childId, anchorMessageUuid: anchor } = thread
   const meta = childId ? await actor.sessions.metadata(childId) : null
   const side = meta?.sideChat
-  if (childId && (!belongsToDiscussion(side, key, anchor) || side?.pending || side?.preparing)) return null
+  if (childId && (!belongsToThread(side, key, anchor) || side?.pending)) return null
   return { key, anchor, child: childId, meta }
 }
 
@@ -124,7 +114,7 @@ export async function prepareReference(actor: AgentOperations, parent: string, m
   if (!(await actor.sessions.isKnown(parent, { excludeSideChats: true }))) return null
   const discussion = await resolveDiscussion(actor, parent, parsed.data.discussionId)
   if (!discussion) return null
-  const source = await getThreadSource(actor, parent, discussion.anchor)
+  const source = await getThreadSource(actor, parent, discussion.anchor, { preview: !discussion.meta?.name?.trim() })
   if (!source) return null
   return referenceSuffix({
     ...parsed.data,
@@ -163,12 +153,14 @@ export async function readSharedSideChat(actor: AgentOperations, parent: string,
   return page && { kind: 'thread', parentSessionId: parent, anchorMessageUuid: discussion.anchor, ...page }
 }
 
-function boundedPage<T extends { uuid: string; text: string }>(turns: T[], limit = SIDE_CHAT_PAGE_SIZE) {
+function boundedPage<T extends { uuid: string; text: string; textStart?: number }>(turns: T[], limit = SIDE_CHAT_PAGE_SIZE) {
   // Bound tool output independently from the UI page size.
-  let remaining = PAGE_CHARACTER_LIMIT
+  let remaining = THREAD_PAGE_CHARACTERS
   let start = turns.length
-  while (start > Math.max(0, turns.length - limit) && remaining >= turns[start - 1].text.length)
+  while (start > Math.max(0, turns.length - limit) && remaining >= turns[start - 1].text.length) {
     remaining -= turns[--start].text.length
+    if (turns[start].textStart) break
+  }
   const page = turns.slice(start)
   return { turns: page, before: start ? page[0]?.uuid : undefined }
 }
@@ -199,22 +191,27 @@ async function humanPage(key: ThreadKey, cutoff: string, before?: string) {
 // that contributed nothing. A fresh read follows the live link, but an
 // older-page request cannot accidentally pick up newly appended messages.
 const cursorPart = z.union([z.uuid(), z.literal('end')])
-const mixedCursor = z.tuple([cursorPart, cursorPart])
+// Oversized answers page backwards within one UUID. Only the child stream
+// needs a text cursor since SQL replies are shorter than the page budget.
+const textEnd = z.string().regex(/^[1-9]\d{0,8}$/).transform(Number)
+const mixedCursor = z.tuple([cursorPart, cursorPart, textEnd.optional()])
+  .refine(([, child, end]) => end === undefined || child !== 'end')
 export const referenceCursor = z
   .string()
-  .max(73)
+  .max(83)
   .refine((value) => z.uuid().safeParse(value).success || mixedCursor.safeParse(value.split(':')).success)
 
 async function mixedPage(actor: AgentOperations, key: ThreadKey, childId: string | null, before?: string) {
   const parsed = mixedCursor.optional().safeParse(before?.split(':'))
   if (!parsed.success) return null
-  const [dbThrough, childThrough] = parsed.data ?? []
+  const [dbThrough, childThrough, end] = parsed.data ?? []
   if (childThrough && childThrough !== 'end' && !childId) return null
+  const through = end && childThrough ? { uuid: childThrough, textEnd: end } : childThrough
   const [page, answers] = await Promise.all([
     dbThrough === 'end' ? null : threadReplyPage(key, undefined, SIDE_CHAT_PAGE_SIZE, { through: dbThrough }),
     !childId || childThrough === 'end'
       ? []
-      : actor.messages.sideChatTurns(childId, key.sessionId, undefined, childThrough, true),
+      : actor.messages.sideChatTurns(childId, key.sessionId, undefined, through, true),
   ])
   const people = page?.replies.map(humanTurn) ?? []
   if (dbThrough && dbThrough !== 'end' && people.at(-1)?.uuid !== dbThrough) return null
@@ -239,6 +236,12 @@ async function mixedPage(actor: AgentOperations, key: ThreadKey, childId: string
     if (turn.type === 'assistant') answersLeft--
     else peopleLeft--
   }
-  const cursor = [people[peopleLeft - 1]?.uuid ?? 'end', answers[answersLeft - 1]?.uuid ?? 'end']
-  return { turns, before: peopleLeft || answersLeft ? cursor.join(':') : undefined }
+  const oldest = turns[0]
+  const fragment = oldest.type === 'assistant' && oldest.textStart ? oldest : undefined
+  const nextAnswer = fragment ?? answers[answersLeft - 1]
+  const cursor = [people[peopleLeft - 1]?.uuid ?? 'end', nextAnswer?.uuid ?? 'end']
+  // A newer human reply may have filled the page before any agent text fit.
+  const offset = fragment?.textStart ?? (nextAnswer?.uuid === childThrough ? end : undefined)
+  if (offset) cursor.push(String(offset))
+  return { turns, before: peopleLeft || nextAnswer ? cursor.join(':') : undefined }
 }

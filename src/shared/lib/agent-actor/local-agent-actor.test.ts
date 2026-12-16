@@ -135,20 +135,21 @@ describe('LocalAgentActor', () => {
     await actor.ready()
     try {
       const sessionId = 'parent'
-      const parentMessageUuid = crypto.randomUUID()
+      const anchorMessageUuid = crypto.randomUUID()
+      const discussionId = crypto.randomUUID()
       const messageUuid = crypto.randomUUID()
       const userId = 'alice'
-      const key = { agentSlug: actor.slug, sessionId, parentMessageUuid }
+      const key = { agentSlug: actor.slug, sessionId, discussionId }
       const timestamp = new Date().toISOString()
       const path = transcriptPath(actor.store, sessionId)
       await testDb.insert(schema.agents).values({ slug: actor.slug, name: 'Research', createdAt: new Date(), runtime: 'local' })
       await testDb.insert(schema.user).values({ id: userId, name: 'Alice', email: 'alice@example.com' })
-      await testDb.insert(schema.messageAuthor).values([parentMessageUuid, messageUuid].map(id => ({ id, agentSlug: actor.slug, userId, sessionId })))
-      await actor.store.files.putDoc(path, JSON.stringify({ type: 'user', uuid: parentMessageUuid, sessionId, timestamp, message: { content: 'Question' } }) + '\n')
-      const add = (text: string) => addThreadReply({ ...key, requestId: crypto.randomUUID(), anchorMessageUuid: parentMessageUuid, text, userId, taggedUserIds: [] })
+      await testDb.insert(schema.messageAuthor).values([anchorMessageUuid, messageUuid].map(id => ({ id, agentSlug: actor.slug, userId, sessionId })))
+      await actor.store.files.putDoc(path, JSON.stringify({ type: 'user', uuid: anchorMessageUuid, sessionId, timestamp, message: { content: 'Question' } }) + '\n')
+      const add = (text: string) => addThreadReply({ ...key, requestId: crypto.randomUUID(), anchorMessageUuid, text, userId, taggedUserIds: [] })
       await add('Initial reply')
       const suffix = await prepareReference(actor, sessionId, messageUuid, {
-        version: 2, discussionId: parentMessageUuid,
+        version: 2, discussionId,
       })
       expect(suffix).toContain('Shared thread v2')
       await add('Added later')

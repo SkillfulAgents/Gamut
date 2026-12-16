@@ -3,7 +3,7 @@ import { transcriptPath, type SessionStore } from './session-store'
 import { isAbsentFile, iterateLinesBackward } from './jsonl-files'
 import { parseJsonlLine } from '@shared/lib/utils/file-storage'
 import type { JsonlEntry } from '@shared/lib/types/agent'
-import { childMessage, isChildOpening, readSideChatTurns, sideChatTurn, type SideChatTurn } from '@shared/lib/services/side-chat-context'
+import { childMessage, groupedChildRows, isChildOpening, readSideChatTurns, sideChatTurn, type SideChatTurn, type ThreadThrough } from '@shared/lib/services/side-chat-context'
 import { sideChatActivity, readCount } from '@shared/lib/services/side-chat-activity'
 
 /** A hint belongs to this actor only. Verify the exact opening row on every
@@ -61,7 +61,7 @@ export function readChildPage(
   sessionId: string,
   first: string,
   before?: string,
-  through?: string,
+  through?: ThreadThrough,
   assistantOnly = false,
   verifiedOffset?: number,
 ) {
@@ -79,7 +79,7 @@ export async function refreshSideChatActivity(store: SessionStore, sessionId: st
   const prior = meta.sideChatActivity
   let count = prior?.replyCount ?? 0
   let latest: SideChatTurn | undefined
-  for await (const row of childEntries(store, sessionId)) {
+  for await (const row of groupedChildRows(childEntries(store, sessionId), initialMessageUuid)) {
     const turn = sideChatTurn(row, initialMessageUuid)
     if (!turn) continue
     const opening = isChildOpening(row, initialMessageUuid)
@@ -92,15 +92,23 @@ export async function refreshSideChatActivity(store: SessionStore, sessionId: st
       }
       if (!opening) continue
     }
-    if (!latest) return
+    if (!latest && turn.type !== 'assistant') return
+    latest ??= turn
     const activity = sideChatActivity(count, latest.uuid, latest.timestamp, latest.text)
+    // A later block can extend the same answer without adding another
+    // unread message. Never let a slower read replace a longer preview.
+    const advances = (saved: typeof prior) => !saved || saved.replyCount < count || (
+      saved.replyCount === count && saved.lastMessageUuid === activity.lastMessageUuid &&
+      activity.preview.length > saved.preview.length && activity.preview.startsWith(saved.preview)
+    )
+    if (!advances(prior)) return
     await store.index.update(sessionId, (current) => {
       // A newer terminal event or deletion can overtake a slow transcript read.
       const previous = current?.meta
       if (
         !previous?.sideChat ||
         previous.creationSetup?.initialMessageUuid !== initialMessageUuid ||
-        (previous.sideChatActivity?.replyCount ?? 0) >= count
+        !advances(previous.sideChatActivity)
       )
         return null
       return { ...previous, sideChatActivity: activity }

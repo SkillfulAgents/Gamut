@@ -258,3 +258,49 @@ it('recognizes the first send when the SDK merges it under the next request ID',
   await write()
   expect(await resolve('child', first.uuid)).toBeUndefined()
 })
+
+it.each(['thinking', 'text'])('uses the drawer ID and one read position for an answer beginning with %s', async kind => {
+  const { childTranscriptReader } = await import('@shared/lib/agent-actor/side-chat-activity')
+  const { getTranscriptMessagesPage } = await import('./session-service')
+  const { store, first, metadata } = await fixture()
+  const meta = (await metadata())!
+  await store.index.update('child', () => ({
+    ...meta,
+    sideChat: { ...meta.sideChat!, discussionId: randomUUID() },
+    sideChatActivity: sideChatActivity(0, first.uuid, first.timestamp, ''),
+  }))
+  const id = randomUUID()
+  const head = {
+    ...turn('assistant', ''),
+    message: { id, content: [kind === 'thinking' ? { type: 'thinking', thinking: 'private' } : { type: 'text', text: 'Part 1. ' }] },
+  }
+  const tail = {
+    ...turn('assistant', ''),
+    message: { id, content: [{ type: 'text', text: 'Part 2.' }] },
+  }
+  const write = (rows: unknown[]) => store.files.putDoc(transcriptPath(store, 'child'), rows.map(row => JSON.stringify(row)).join('\n') + '\n')
+  await write([first, head])
+  await refreshSideChatActivity(store, 'child')
+  await write([first, head, { ...turn('user', 'internal'), isMeta: true }, tail])
+  const file = (await childTranscriptReader(store)('child', first.uuid))!
+  const rich = await getTranscriptMessagesPage(store, file, { limit: 1 })
+  const text = kind === 'thinking' ? 'Part 2.' : 'Part 1. Part 2.'
+  expect(rich.messages).toMatchObject([{ id: head.uuid, content: { text } }])
+  await refreshSideChatActivity(store, 'child')
+  expect((await metadata())?.sideChatActivity).toMatchObject({
+    lastMessageUuid: head.uuid, lastActivity: head.timestamp, replyCount: 1, preview: text,
+  })
+  expect(await recordSideChatRead(store, 'child', 'parent', 'alice', head.uuid)).toBe(true)
+  expect(await recordSideChatRead(store, 'child', 'parent', 'bob', tail.uuid)).toBe(false)
+  expect(await readChildPage(store, 'child', first.uuid, undefined, head.uuid, true)).toMatchObject([{ uuid: head.uuid, text }])
+
+  // The oldest item on this page begins one block before the physical 50-row cutoff.
+  const newer = Array.from({ length: 49 }, () => turn('assistant', 'Newer'))
+  await store.files.append(transcriptPath(store, 'child'), newer.map(row => JSON.stringify(row)).join('\n') + '\n')
+  const page = await readChildPage(store, 'child', first.uuid, undefined, undefined, true, file.child!.offset)
+  expect(page).toHaveLength(50)
+  expect(page[0]).toMatchObject({ uuid: head.uuid, text })
+  expect(await readChildPage(store, 'child', first.uuid, head.uuid, undefined, true)).toEqual([])
+  await refreshSideChatActivity(store, 'child')
+  expect((await metadata())?.sideChatActivity?.replyCount).toBe(50)
+})

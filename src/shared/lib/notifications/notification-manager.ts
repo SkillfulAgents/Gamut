@@ -146,11 +146,11 @@ class NotificationManager {
     body: NotificationBody
     actions?: Array<{ text: string }>
     actionContext?: Record<string, unknown>
-    recipient?: { userIds: string[]; messageUuid: string; parentMessageUuid?: string }
+    recipient?: { userIds: string[]; messageUuid: string; discussionId?: string }
   }): Promise<void> {
     const { type, sessionId, agentSlug, title, body, actions, actionContext, recipient } = params
 
-    const sideChat = type === 'session_waiting' || (type === 'session_mention' && !recipient?.parentMessageUuid)
+    const sideChat = type === 'session_waiting' || (type === 'session_mention' && !recipient?.discussionId)
       ? (await (await agents.require(agentSlug)).sessions.metadata(sessionId))?.sideChat
       : undefined
 
@@ -178,7 +178,7 @@ class NotificationManager {
     const audience = recipient?.userIds ?? participants
     const threadTarget: ThreadTarget | undefined = sideChat
       ? { kind: 'agent', parentSessionId: sideChat.parentSessionId }
-      : recipient?.parentMessageUuid ? { kind: 'teammate', parentMessageUuid: recipient.parentMessageUuid } : undefined
+      : recipient?.discussionId ? { kind: 'teammate', discussionId: recipient.discussionId } : undefined
 
     // Completion bodies can require one summarizer call. Resolve them only
     // after preferences pass so a disabled notification never spends model
@@ -586,7 +586,7 @@ class NotificationManager {
     sessionId: string
     agentSlug: string
     replyId: string
-    parentMessageUuid: string
+    discussionId: string
     recipientUserIds: string[]
     senderName: string
     text: string
@@ -600,7 +600,7 @@ class NotificationManager {
       agentSlug: params.agentSlug,
       title: `${params.senderName} replied in a thread`,
       body,
-      recipient: { userIds: params.recipientUserIds, messageUuid: params.replyId, parentMessageUuid: params.parentMessageUuid },
+      recipient: { userIds: params.recipientUserIds, messageUuid: params.replyId, discussionId: params.discussionId },
     })
   }
 

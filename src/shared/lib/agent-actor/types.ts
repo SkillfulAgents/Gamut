@@ -646,7 +646,7 @@ export interface MessageOps {
   // Transcript reads and edits — session-service.
 
   /** One page of visible turns. Shared references additionally pin the inclusive upper bound. */
-  sideChatTurns(sessionId: string, parentSessionId: string, before?: string, throughMessageUuid?: string, assistantOnly?: boolean): Promise<import('@shared/lib/services/side-chat-context').SideChatTurn[]>
+  sideChatTurns(sessionId: string, parentSessionId: string, before?: string, through?: import('@shared/lib/services/side-chat-context').ThreadThrough, assistantOnly?: boolean): Promise<import('@shared/lib/services/side-chat-context').SideChatTurn[]>
   matchThreadSources(sessionId: string, anchors: string[], search: string): Promise<string[]>
   /** One bounded handoff for a new side chat, or null for a non-visible anchor. */
   sideChatContext(sessionId: string, anchorMessageUuid: string): Promise<import('@shared/lib/services/side-chat-context').SideChatContext | null>

@@ -106,3 +106,32 @@ it('writes only the needed lookup instructions, once per source type, and reject
   expect(neutral).not.toMatch(/read-session|get_agent_session_transcript/)
   expect(draftFromAgentText(neutral, String)).toBe(marker)
 })
+
+it('keeps current quotes addressable without suggesting history, even after forwarding', () => {
+  const local = captureExcerpt({ agentSlug: 'piper', sessionId: 's', messageId: 'm' }, original, 14, 24)
+  const draft = Array(100).fill(formatChipMarker(citationChipFor(local))).join(' ')
+  const sent = chipsToAgentText(draft, { agentSlug: 'piper' }, { sessionId: 's' })
+  expect(sent.match(/〕 current {/g)).toHaveLength(100)
+  expect(sent).not.toMatch(/read-session|get_agent_session_transcript/)
+  expect(parseUserMessageParts(sent).citations?.get('〔quote-100〕')).toEqual(local)
+  const restored = draftFromAgentText(sent, String)
+  expect(restored).toBe(draft)
+  const forwarded = chipsToAgentText(restored, { agentSlug: 'piper' }, { sessionId: 'next' })
+  expect(forwarded.match(/〕 own {/g)).toHaveLength(100)
+  expect(forwarded.match(/read-session\.py/g)).toHaveLength(1)
+})
+
+it('distinguishes current, past, side thread and other agent quotes in one send', () => {
+  const main = captureExcerpt({ agentSlug: 'piper', sessionId: 's', messageId: 'm' }, original, 14, 24)
+  const quotes = [main, { ...main, sessionId: 'past' }, { ...main, threadId: 'side' }, { ...main, agentSlug: 'jay' }]
+  const draft = quotes.map(q => formatChipMarker(citationChipFor(q))).join(' ')
+  const sent = chipsToAgentText(draft, { agentSlug: 'piper' }, { sessionId: 's' })
+  expect(sent).toContain('〔quote-1〕 current {')
+  expect(sent).toContain('〔quote-2〕 own {')
+  expect(sent).toContain('〔quote-3〕 own {')
+  expect(sent).toContain('〔quote-4〕 other {')
+  expect(sent.match(/read-session\.py/g)).toHaveLength(1)
+  expect(sent.match(/get_agent_session_transcript/g)).toHaveLength(1)
+  expect(draftFromAgentText(sent, String)).toBe(draft)
+  expect(chipsToAgentText(draft, { agentSlug: 'piper' })).not.toContain('〕 current {')
+})

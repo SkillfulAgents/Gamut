@@ -183,7 +183,7 @@ describe('osNotificationContext', () => {
   it('keeps the discussion and reply even without an action button', () => {
     const frame = {
       agentSlug: 'agent', sessionId: 'parent', messageUuid: 'reply', notificationId: 'n1',
-      threadTarget: { kind: 'teammate', parentMessageUuid: 'd1' },
+      threadTarget: { kind: 'teammate', discussionId: 'd1' },
     }
     expect(osNotificationContext({ ...frame, title: 'New reply', body: 'Private text' })).toEqual(frame)
   })

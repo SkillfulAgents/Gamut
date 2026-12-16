@@ -2,7 +2,7 @@ import { z } from 'zod'
 
 export const threadTargetSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('agent'), parentSessionId: z.string().min(1).max(256) }),
-  z.object({ kind: z.literal('teammate'), parentMessageUuid: z.string().min(1).max(256) }),
+  z.object({ kind: z.literal('teammate'), discussionId: z.string().min(1).max(256) }),
 ])
 export type ThreadTarget = z.infer<typeof threadTargetSchema>
 
@@ -29,7 +29,7 @@ export function notificationDestination(row: {
       target?.kind === 'agent'
         ? { sideChatId: row.sessionId, threadReplyId: reply }
         : target
-          ? { threadMessageId: target.parentMessageUuid, threadReplyId: reply }
+          ? { threadMessageId: target.discussionId, threadReplyId: reply }
           : { message: reply },
   }
 }

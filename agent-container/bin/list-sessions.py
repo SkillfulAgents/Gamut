@@ -6,7 +6,7 @@ $CLAUDE_CONFIG_DIR/projects/-workspace/<session-id>.jsonl. This prints one row
 per session: last activity, session id, size, and its headline — the name the
 session has in the Gamut UI when it has one, otherwise the first user message,
 which is what the UI falls back to. The app identifies which sessions can be
-searched. Its index excludes side chats, which can inherit another transcript.
+searched. Its index excludes threads, which can inherit another transcript.
 
 Times come from the transcripts themselves, not from file mtimes, which a
 container restart rewrites.

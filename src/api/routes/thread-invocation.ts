@@ -10,9 +10,9 @@ import { insertMessageAuthorBestEffort } from '@shared/lib/services/message-auth
 import { tagSideChatSend } from '@shared/lib/services/side-chat-context'
 import { withSessionLifecycle } from '@shared/lib/services/side-chat-lifecycle'
 import { mentionContext } from '@shared/lib/services/side-chat-reference'
-import { startSideChat } from '@shared/lib/services/side-chat-service'
+import { InterruptedThreadPreparation, startSideChat } from '@shared/lib/services/side-chat-service'
 import { bindThreadChild, getThread, getThreadReply, type ThreadKey } from '@shared/lib/session-threads/thread-service'
-import type { ThreadInvocationStatus } from '@shared/lib/session-threads/thread-schema'
+import { belongsToThread, type ThreadInvocationStatus } from '@shared/lib/session-threads/thread-schema'
 import { getRequestDeviceId, getResolvedAgent } from '../middleware/auth'
 
 interface ThreadHandlers {
@@ -30,7 +30,7 @@ export function threadInvocation(handlers: ThreadHandlers) {
   ): Promise<ThreadInvocationStatus | { queuedUuid: string }> => {
     const actor = getResolvedAgent(c)
     const userId = getCurrentUserId(c)
-    const { sessionId: parentSessionId, parentMessageUuid: discussionId } = key
+    const { sessionId: parentSessionId, discussionId } = key
     let dispatched = false
     try {
       const [thread, reply] = await Promise.all([getThread(key), getThreadReply(key, replyId)])
@@ -75,8 +75,8 @@ export function threadInvocation(handlers: ThreadHandlers) {
         await withSessionLifecycle(actor, created.id, async () => {
           const child = await actor.sessions.metadata(created.id)
           if (
-            child?.sideChat?.discussionId !== discussionId ||
-            child.sideChat.pending ||
+            !belongsToThread(child?.sideChat, key, anchorMessageUuid) ||
+            child?.sideChat?.pending ||
             !(await bindThreadChild(key, created.id))
           )
             throw new Error('Thread binding unavailable')
@@ -97,13 +97,7 @@ export function threadInvocation(handlers: ThreadHandlers) {
         uuid = messageId
         await withSessionLifecycle(actor, childId, async () => {
           const lineage = (await actor.sessions.metadata(childId))?.sideChat
-          if (
-            !lineage ||
-            lineage.pending ||
-            lineage.parentSessionId !== parentSessionId ||
-            lineage.anchorMessageUuid !== anchorMessageUuid ||
-            lineage.discussionId !== discussionId
-          )
+          if (lineage?.pending || !belongsToThread(lineage, key, anchorMessageUuid))
             throw new Error('Thread unavailable')
           const text = await handlers.attribute(c, actor.slug, reply.text)
           const content = tagSideChatSend(messageId, text + (await suffix(messageId)))
@@ -128,6 +122,7 @@ export function threadInvocation(handlers: ThreadHandlers) {
       })
       return queued ? { queuedUuid: uuid } : 'delivered'
     } catch (error) {
+      if (error instanceof InterruptedThreadPreparation) return 'failed'
       captureException(error, {
         tags: { service: 'thread-invocation', agentSlug: actor.slug, sessionId: parentSessionId },
       })

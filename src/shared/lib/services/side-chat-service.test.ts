@@ -197,7 +197,7 @@ it('removes rejected forks and never automatically resends an ambiguous first tu
 
 it('names an accepted child once from its question, never from inherited history or attribution', async () => {
   const { actor, input, metadata } = fixture()
-  vi.mocked(generateSessionName).mockClear()
+  vi.mocked(generateSessionName).mockClear().mockResolvedValueOnce('**Invitation timing**')
   input.question = appendAttachedFiles('Why?', ['/workspace/uploads/report.txt'])
   input.launch.create.initialMessage = 'Private attribution: ' + input.question
   const result = await startSideChat(actor, input)

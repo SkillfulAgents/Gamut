@@ -837,10 +837,10 @@ it('keeps child completions in the drawer and routes mentions to the parent with
 })
 
 it('persists and sends the same teammate destination without querying the audience per recipient', async () => {
-  const threadTarget = { kind: 'teammate', parentMessageUuid: 'source' }
+  const threadTarget = { kind: 'teammate', discussionId: 'source' }
   mockGetSessionMetadata.mockClear()
   await notificationManager.triggerThreadReply({
-    sessionId: 'main', agentSlug: 'agent-x', parentMessageUuid: 'source', replyId: 'reply',
+    sessionId: 'main', agentSlug: 'agent-x', discussionId: 'source', replyId: 'reply',
     recipientUserIds: ['user-b', 'user-c'], senderName: 'Dana', text: 'Please look',
   })
   expect(mockGetSessionMetadata).not.toHaveBeenCalled()

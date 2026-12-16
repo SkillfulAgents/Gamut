@@ -313,7 +313,7 @@ describe('GlobalNotificationHandler — pending-request SSE pathway', () => {
     simulateSSEMessage(getLatestEventSource(), {
       type: 'os_notification', notificationType: 'session_mention', notificationId: 'n1',
       sessionId: 'main', agentSlug: 'my-agent', title: 'Reply', body: 'Update', messageUuid: 'r1',
-      threadTarget: { kind: 'teammate', parentMessageUuid: 'm1' },
+      threadTarget: { kind: 'teammate', discussionId: 'm1' },
     })
     const click = vi.mocked(showOSNotification).mock.lastCall?.[2]
     expect(click).toBeTypeOf('function')
@@ -325,7 +325,7 @@ describe('GlobalNotificationHandler — pending-request SSE pathway', () => {
   })
 
   it.each([
-    { kind: 'teammate', sessionId: 'main', notificationType: 'session_mention', threadTarget: { kind: 'teammate', parentMessageUuid: 'd1' } },
+    { kind: 'teammate', sessionId: 'main', notificationType: 'session_mention', threadTarget: { kind: 'teammate', discussionId: 'd1' } },
     { kind: 'agent', sessionId: 'child', notificationType: 'session_waiting', threadTarget: { kind: 'agent', parentSessionId: 'main' } },
   ])('suppresses only the focused, visible $kind discussion and leaves read receipts to the drawer', async target => {
     const { showOSNotification } = await import('@renderer/lib/os-notifications')
@@ -356,7 +356,7 @@ describe('GlobalNotificationHandler — pending-request SSE pathway', () => {
     send()
     expect(showOSNotification).not.toHaveBeenCalled()
     send(target.kind === 'teammate'
-      ? { threadTarget: { kind: 'teammate', parentMessageUuid: 'd2' } }
+      ? { threadTarget: { kind: 'teammate', discussionId: 'd2' } }
       : { sessionId: 'other-child' })
     send({ agentSlug: 'other-agent' })
     send(target.kind === 'teammate'

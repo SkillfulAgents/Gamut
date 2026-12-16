@@ -1,7 +1,20 @@
+import type { SessionMetadata } from '@shared/lib/types/agent'
 import { personColorSchema } from '@shared/lib/person-color'
 import { z } from 'zod'
 
 /** Shared threads on messages by either a teammate or the session's agent. */
+
+// A child is valid only for this particular thread on this source. During
+// the first turn the mention reader can prove acceptance before the host
+// finishes binding, so it checks pending status against its own receipt.
+export function belongsToThread(
+  side: SessionMetadata['sideChat'],
+  key: { sessionId: string; discussionId: string },
+  anchorMessageUuid: string,
+) {
+  return !!side && !side.preparing && side.parentSessionId === key.sessionId &&
+    side.discussionId === key.discussionId && side.anchorMessageUuid === anchorMessageUuid
+}
 
 export const THREAD_REPLY_MAX = 20_000
 /** Faces the reply row draws under the parent message. */
@@ -18,7 +31,7 @@ export type ThreadInvocationStatus = z.infer<typeof invocationStatus>
 export const threadReplyBodySchema = z.object({
   anchorMessageUuid: z.uuid(),
   requestId: z.uuid(),
-  recoverUpload: z.literal(true).optional(),
+  recoverRequest: z.literal(true).optional(),
   /** Requests initial participation. The host routes follow-ups from the stored child binding. */
   invokeAgent: z.boolean().optional(),
   text: z.string().trim().min(1).max(THREAD_REPLY_MAX),
@@ -51,7 +64,7 @@ export const threadSourceResponseSchema = z.object({
 
 export const threadReplySchema = z.object({
   id: z.string(),
-  parentMessageUuid: z.string(),
+  discussionId: z.string(),
   text: z.string(),
   invokeAgent: z.boolean().optional(),
   followUp: z.boolean().optional(),
@@ -63,13 +76,17 @@ export const threadReplySchema = z.object({
 })
 export type ThreadReply = z.infer<typeof threadReplySchema>
 
-export const threadSummarySchema = z.object({
-  parentMessageUuid: z.string(),
+export const threadAnchorSchema = z.object({
+  discussionId: z.string(),
   anchorMessageUuid: z.string(),
   childId: z.string().optional(),
   model: z.string().optional(),
   replyCount: z.number().int().nonnegative(),
   unreadCount: z.number().int().nonnegative(),
+})
+export type ThreadAnchor = z.infer<typeof threadAnchorSchema>
+
+export const threadSummarySchema = threadAnchorSchema.extend({
   lastReplyId: z.string(),
   lastReplyAt: z.string(),
   /** A bounded preview of the latest reply. */
@@ -79,7 +96,7 @@ export const threadSummarySchema = z.object({
 })
 export type ThreadSummary = z.infer<typeof threadSummarySchema>
 
-export const threadSummariesResponseSchema = z.object({ threads: z.array(threadSummarySchema) })
+export const threadSummariesResponseSchema = z.object({ threads: z.array(threadAnchorSchema) })
 export const threadRepliesResponseSchema = z.object({ replies: z.array(threadReplySchema), before: z.string().nullable() })
 export const threadReplyQuerySchema = z.object({ before: z.uuid().optional() })
 export const threadReadBodySchema = z.object({ throughReplyId: z.uuid() })

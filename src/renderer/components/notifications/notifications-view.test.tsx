@@ -268,7 +268,7 @@ describe('NotificationsView', () => {
 
   it.each([
     [{ kind: 'agent', parentSessionId: 'main' }, { sideChatId: 'child', threadReplyId: 'reply' }],
-    [{ kind: 'teammate', parentMessageUuid: 'anchor' }, { threadMessageId: 'anchor', threadReplyId: 'reply' }],
+    [{ kind: 'teammate', discussionId: 'anchor' }, { threadMessageId: 'anchor', threadReplyId: 'reply' }],
   ] as const)('opens the parent and specific discussion for %o', (threadTarget, search) => {
     mockNotificationsData = {
       items: [makeNotification({ id: '1', agentSlug: 'bot-1', threadTarget,

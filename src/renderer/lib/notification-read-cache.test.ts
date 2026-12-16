@@ -59,7 +59,7 @@ describe('optimistic notification reads', () => {
   it('keeps a discussion mention unread when the parent session opens', async () => {
     const { client } = seed()
     const thread: ApiNotification = {
-      ...notification('n2'), type: 'session_mention', threadTarget: { kind: 'teammate', parentMessageUuid: 'discussion' },
+      ...notification('n2'), type: 'session_mention', threadTarget: { kind: 'teammate', discussionId: 'discussion' },
     }
     client.setQueryData(['notifications', 15, 0], { items: [notification(), thread], total: 2 })
     client.setQueryData(['notifications', 'unread-count'], { count: 2, mentions: 1 })

@@ -17,6 +17,8 @@ import { backgroundSettled } from '@shared/lib/background'
  */
 
 const invokeAgent = vi.fn(async (): Promise<'failed' | 'delivered' | 'pending' | 'uncertain'> => 'delivered')
+let agentName = 'Scout'
+const threadMetadata: import('@shared/lib/types/agent').SessionMetadataMap = {}
 const metadata = vi.fn(async (id: string): Promise<{ model: string } | null> => id === sessionId ? { model: 'first' } : null)
 const locks = new AgentLocks()
 const broadcastEvent = vi.fn(async () => {})
@@ -30,8 +32,9 @@ vi.mock('../middleware/auth', async (importOriginal) => {
   return {
     ...actual,
     getResolvedAgent: () => ({
-      slug: agentSlug, name: 'Scout', locks,
-      sessions: { metadata, isKnown: async (sessionId: string) => knownSessions.has(sessionId) },
+      slug: agentSlug, name: agentName, locks,
+      live: async () => ({ activeSessionIds: [], awaitingSessionIds: Object.keys(threadMetadata) }),
+      sessions: { metadata, readMetadata: async () => threadMetadata, isKnown: async (sessionId: string) => knownSessions.has(sessionId) },
       messages: {
         broadcastEvent,
         findLastEntry: sourceEntry,
@@ -125,8 +128,8 @@ function reply(
   })
 }
 
-function get(name: string, resource = '') {
-  return app.request(`/api/agents/${agentSlug}/sessions/${sessionId}/threads${resource}`, {
+function get(name: string, resource = '', session = sessionId) {
+  return app.request(`/api/agents/${agentSlug}/sessions/${session}/threads${resource}`, {
     headers: { authorization: `Bearer ${people[name].token}` },
   })
 }
@@ -149,7 +152,7 @@ describe('replying in a thread', () => {
     expect(broadcastEvent).toHaveBeenCalledWith(sessionId, {
       type: 'thread_replies_updated',
       userId: people.graham.id,
-      parentMessageUuid: parentUuid,
+      discussionId: parentUuid,
     })
   })
 
@@ -176,9 +179,9 @@ describe('replying in a thread', () => {
 
     const summaries = await get('viewer')
     const { threads } = (await summaries.json()) as {
-      threads: Array<{ parentMessageUuid: string; replyCount: number }>
+      threads: Array<{ discussionId: string; replyCount: number }>
     }
-    expect(threads).toEqual([expect.objectContaining({ parentMessageUuid: parentUuid, replyCount: 3 })])
+    expect(threads).toEqual([expect.objectContaining({ discussionId: parentUuid, replyCount: 3 })])
   })
 
   it('resolves an authorized source outside the loaded page without exposing hidden entries', async () => {
@@ -211,7 +214,7 @@ describe('replying in a thread', () => {
       await createNotification({
         type: 'session_mention', agentSlug, sessionId, messageUuid: id,
         title: 'New reply', body: '', recipientUserId: people.viewer.id,
-        threadTarget: { kind: 'teammate', parentMessageUuid: parentUuid },
+        threadTarget: { kind: 'teammate', discussionId: parentUuid },
       })
     }
     // Opening the main session alone must leave the thread's inbox rows alone.
@@ -322,7 +325,7 @@ describe('replying in a thread', () => {
     }
     await backgroundSettled()
     expect(triggerThreadReply).not.toHaveBeenCalled()
-    expect((await threadReplyPage({ agentSlug, sessionId: tempSession, parentMessageUuid: parent })).replies).toEqual([])
+    expect((await threadReplyPage({ agentSlug, sessionId: tempSession, discussionId: parent })).replies).toEqual([])
   })
 
   it('stops telling someone who can no longer open the agent', async () => {
@@ -354,7 +357,10 @@ describe('replying in a thread', () => {
         expect((await reply('west', { ...body, text, invokeAgent: true, requestId: randomUUID() }, first)).status).toBe(400)
       }
       const { getThread } = await import('@shared/lib/session-threads/thread-service')
-      const stored = await getThread({ agentSlug, sessionId, parentMessageUuid: first })
+      expect(await (await get('viewer', '/' + first)).json()).toMatchObject({
+        replies: [{ discussionId: first, id: body.requestId }],
+      })
+      const stored = await getThread({ agentSlug, sessionId, discussionId: first })
       expect(stored?.childId).toBeNull()
       expect(stored?.runtime).toEqual({ model: 'first', llmProviderId: null })
       expect(await (await get('viewer', '/' + first + '/source')).json()).toMatchObject({ message: { id: anchor, type: 'assistant' } })
@@ -369,20 +375,27 @@ describe('replying in a thread', () => {
       expect(invokeAgent).toHaveBeenCalledTimes(2)
       const index = await (await get('viewer')).json()
       expect(index).toEqual({ threads: expect.arrayContaining([
-        expect.objectContaining({ parentMessageUuid: first, anchorMessageUuid: anchor, model: 'first', replyCount: 2 }),
-        expect.objectContaining({ parentMessageUuid: other, anchorMessageUuid: anchor, model: 'second', replyCount: 1 }),
+        expect.objectContaining({ discussionId: first, anchorMessageUuid: anchor, model: 'first', replyCount: 2 }),
+        expect.objectContaining({ discussionId: other, anchorMessageUuid: anchor, model: 'second', replyCount: 1 }),
       ]) })
       const uncertain = { ...mention, requestId: randomUUID() }
       invokeAgent.mockRejectedValueOnce(new Error('lost acknowledgment')).mockResolvedValueOnce('uncertain')
       expect(await (await reply('west', uncertain, first)).json()).toMatchObject({ invocationStatus: 'uncertain' })
-      expect(await (await reply('west', uncertain, first)).json()).toMatchObject({ invocationStatus: 'uncertain' })
+      agentName = 'Rover'
+      try {
+        expect((await reply('west', { ...uncertain, requestId: randomUUID() }, first)).status).toBe(400)
+        expect((await reply('graham', uncertain, first)).status).toBe(400)
+        expect(await (await reply('west', uncertain, first)).json()).toMatchObject({ invocationStatus: 'uncertain' })
+      } finally {
+        agentName = 'Scout'
+      }
       expect(invokeAgent).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), uncertain.requestId, 'check')
       expect(await (await reply('west', uncertain, first)).json()).toMatchObject({ invocationStatus: 'delivered' })
       expect(await (await reply('west', uncertain, first)).json()).toMatchObject({ invocationStatus: 'delivered' })
       expect(invokeAgent).toHaveBeenCalledTimes(5)
 
       const { bindThreadChild } = await import('@shared/lib/session-threads/thread-service')
-      await bindThreadChild({ agentSlug, sessionId, parentMessageUuid: first }, randomUUID())
+      await bindThreadChild({ agentSlug, sessionId, discussionId: first }, randomUUID())
       // A lost response from before the agent joined must stay a silent replay.
       expect((await reply('west', body, first)).status).toBe(200)
       const plain = { anchorMessageUuid: anchor, text: 'Continue', requestId: randomUUID() }
@@ -411,7 +424,7 @@ describe('replying in a thread', () => {
   it.each(['delivered', 'failed', 'pending'] as const)('queues a plain follow-up behind the first join (%s)', async (result) => {
     const anchor = randomUUID()
     const discussion = randomUUID()
-    const key = { agentSlug, sessionId, parentMessageUuid: discussion }
+    const key = { agentSlug, sessionId, discussionId: discussion }
     const { bindThreadChild, threadReplyPage } = await import('@shared/lib/session-threads/thread-service')
     const first = { requestId: randomUUID(), text: '@Scout confirm', invokeAgent: true, anchorMessageUuid: anchor }
     const follow = { requestId: randomUUID(), text: 'My addition', anchorMessageUuid: anchor }
@@ -457,29 +470,59 @@ describe('replying in a thread', () => {
   })
 
   it('searches only distinct anchors belonging to a readable session', async () => {
-    expect((await get('outsider', '/source-matches?search=question')).status).toBe(403)
-    expect((await get('west', '/source-matches?search=')).status).toBe(400)
+    expect((await get('outsider', '/page?search=question')).status).toBe(403)
+    expect((await get('west', '/page?search=')).status).toBe(400)
     expect(matchThreadSources).not.toHaveBeenCalled()
-    const response = await get('viewer', '/source-matches?search=question')
+    const response = await get('viewer', '/page?search=question')
     expect(response.status).toBe(200)
-    const { matches } = await response.json()
-    expect(matches).toContain(parentUuid)
-    expect(matches).toEqual([...new Set(matches)])
-    expect(matchThreadSources).toHaveBeenCalledWith(sessionId, matches, 'question')
+    const { chats } = await response.json()
+    expect(chats.some((row: { anchorMessageUuid: string }) => row.anchorMessageUuid === parentUuid)).toBe(true)
+    const ids = matchThreadSources.mock.calls.at(-1)![1]
+    expect(ids).toEqual([...new Set(ids)])
+    expect(matchThreadSources).toHaveBeenCalledWith(sessionId, ids, 'question')
   })
 
   it('recovers only the original writer’s exact upload receipt after the path changes', async () => {
     const requestId = randomUUID()
     const text = 'Report attached\n\n[Attached files:]\n- /old/report.txt'
     const retry = { requestId, text: text.replace('/old', '/new') }
-    const recoverUpload = true
+    const recoverRequest = true
     const discussion = randomUUID()
-    const post = (who: string, body: { text: string; requestId: string; recoverUpload?: boolean }) => reply(who, { ...body, anchorMessageUuid: parentUuid }, discussion)
+    const post = (who: string, body: { text: string; requestId: string; recoverRequest?: boolean }) => reply(who, { ...body, anchorMessageUuid: parentUuid }, discussion)
     expect((await post('west', { text, requestId })).status).toBe(201)
     expect((await post('west', retry)).status).toBe(409)
-    expect((await post('graham', { ...retry, recoverUpload })).status).toBe(409)
-    expect((await post('west', { ...retry, recoverUpload })).status).toBe(200)
+    expect((await post('graham', { ...retry, recoverRequest })).status).toBe(409)
+    expect((await post('west', { ...retry, recoverRequest })).status).toBe(200)
     const page = await (await get('west', '/' + discussion)).json()
     expect(page.replies).toMatchObject([{ text, id: requestId }])
   })
+})
+
+it('pages complete threads once, including status when only the source matches', async () => {
+  const { addThreadReply, bindThreadChild } = await import('@shared/lib/session-threads/thread-service')
+  const isolated = randomUUID()
+  knownSessions.add(isolated)
+  const anchorMessageUuid = randomUUID()
+  const childId = randomUUID()
+  const first = randomUUID()
+  for (let i = 0; i < 51; ++i) {
+    const key = { agentSlug, sessionId: isolated, discussionId: i === 0 ? first : randomUUID() }
+    await addThreadReply({ ...key, requestId: randomUUID(), anchorMessageUuid, userId: people.west.id, text: 'Thanks', taggedUserIds: [] })
+    if (!i) await bindThreadChild(key, childId)
+  }
+  threadMetadata[childId] = {
+    name: 'Renamed thread',
+    sideChat: { parentSessionId: isolated, discussionId: first, anchorMessageUuid, pending: false },
+    sideChatActivity: { lastActivity: '2099-01-01T00:00:00.000Z', lastMessageUuid: randomUUID(), replyCount: 2, preview: 'Ready' },
+  }
+  const list = async (query: string) => (await get('viewer', '/page' + query, isolated)).json()
+  const page = await list('')
+  expect(page.chats).toHaveLength(50)
+  expect(page.chats[0]).toMatchObject({ id: first, name: 'Renamed thread', isAwaitingInput: true, replyCount: 3, preview: 'Ready' })
+  const tail = await list('?cursor=' + page.nextCursor)
+  expect(tail.chats).toHaveLength(1)
+  expect(tail.nextCursor).toBeNull()
+  expect(new Set([...page.chats, ...tail.chats].map((row: { id: string }) => row.id)).size).toBe(51)
+  expect((await list('?search=question')).chats[0]).toEqual(page.chats[0])
+  expect((await list('?search=thanks')).chats[0]).toEqual(page.chats[0])
 })

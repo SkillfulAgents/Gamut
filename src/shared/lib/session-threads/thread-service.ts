@@ -28,7 +28,7 @@ import {
 export interface ThreadKey {
   agentSlug: string
   sessionId: string
-  parentMessageUuid: string
+  discussionId: string
 }
 
 /** A stored tagged list; one that no longer reads is treated as empty, not an error. */
@@ -60,32 +60,39 @@ export async function getMessageAuthorUserId(agentSlug: string, sessionId: strin
 }
 
 /** Source visibility is shared by the drawer, first reply and main-chat reference. */
-export async function getThreadSource(actor: AgentOperations, sessionId: string, anchorMessageUuid: string) {
+export async function getThreadSource(
+  actor: AgentOperations, sessionId: string, anchorMessageUuid: string, options: { preview?: boolean } = {},
+) {
   const entry = await actor.messages.findLastEntry(sessionId, { kind: 'message', uuid: anchorMessageUuid })
   if (!entry || entry.uuid !== anchorMessageUuid || !visibleThreadSource(entry)) return null
   if (entry.type === 'assistant') {
-    if (messageTextContent(entry).text.trim()) return { author: null, entry }
-    // The first block of a multi-block assistant answer can be thinking-only.
+    // Reply validation can stop at a visible first block. For a preview,
+    // collect the remaining blocks even when the first one already has text.
+    if (!(options.preview && entry.message.id) && messageTextContent(entry).text.trim()) return { author: null, entry }
     const source = await actor.messages.sideChatContext(sessionId, anchorMessageUuid)
     if (!source) return null
     return { author: null, entry: { ...entry, message: { ...entry.message, content: source.anchor } } }
   }
   const author = isAuthMode() ? await getMessageAuthorUserId(actor.slug, sessionId, anchorMessageUuid) : 'local'
-  return author ? { author, entry } : null
+  if (author) return { author, entry }
+  // A full import preserves the source transcript but cannot assign an
+  // author from another workspace. Only allow an already imported anchor.
+  const t = sessionThreads
+  const r = sessionThreadReplies
+  const imported = await db.select({ id: t.discussionId }).from(t).innerJoin(r, and(
+    eq(t.agentSlug, r.agentSlug), eq(t.sessionId, r.sessionId), eq(t.discussionId, r.discussionId),
+  )).where(and(
+    eq(t.agentSlug, actor.slug), eq(t.sessionId, sessionId), eq(t.anchorMessageUuid, anchorMessageUuid),
+    isNotNull(r.importedAuthor),
+  )).limit(1).get()
+  return imported ? { author: null, entry } : null
 }
 
-export async function searchThreadSources(actor: AgentOperations, sessionId: string, search: string) {
-  const rows = await db.selectDistinct({ id: sessionThreads.anchorMessageUuid }).from(sessionThreads)
-    .where(and(eq(sessionThreads.agentSlug, actor.slug), eq(sessionThreads.sessionId, sessionId)))
-  return rows.length ? actor.messages.matchThreadSources(sessionId, rows.map(row => row.id), search) : []
-}
-
-/** Rank distinct writers first, so only a bounded preview and three faces leave SQL. */
-export function threadSummariesQuery(agentSlug: string, sessionId: string, viewerId: string) {
+function threadWriters(agentSlug: string, sessionId: string, viewerId: string) {
   const r = sessionThreadReplies
   const seen = sessionThreadReads
-  const writers = db.select({
-    parent: r.parentMessageUuid,
+  return db.select({
+    discussionId: r.discussionId,
     userId: r.userId,
     latest: sql<number>`max(${r.position})`.as('latest'),
     replies: sql<number>`count(*)`.as('replies'),
@@ -93,11 +100,34 @@ export function threadSummariesQuery(agentSlug: string, sessionId: string, viewe
       and ${r.position} > coalesce(${seen.throughPosition}, 0))`.as('unread'),
   }).from(r).leftJoin(seen, and(
     eq(seen.agentSlug, r.agentSlug), eq(seen.sessionId, r.sessionId),
-    eq(seen.parentMessageUuid, r.parentMessageUuid), eq(seen.userId, viewerId),
+    eq(seen.discussionId, r.discussionId), eq(seen.userId, viewerId),
   )).where(and(eq(r.agentSlug, agentSlug), eq(r.sessionId, sessionId)))
-    .groupBy(r.parentMessageUuid, r.userId)
+    .groupBy(r.discussionId, r.userId)
     .as('writers')
-  const partition = sql`partition by ${writers.parent}`
+}
+
+// Message badges only need routing and counts. Keep previews and member
+// hydration off the main session's read path.
+export async function listThreadAnchors(agentSlug: string, sessionId: string, viewerId: string) {
+  const writers = threadWriters(agentSlug, sessionId, viewerId)
+  const t = sessionThreads
+  return db.select({
+    discussionId: t.discussionId,
+    anchorMessageUuid: t.anchorMessageUuid,
+    childId: t.childId,
+    model: t.model,
+    replyCount: sql<number>`sum(${writers.replies})`,
+    unreadCount: sql<number>`sum(${writers.unread})`,
+  }).from(writers).innerJoin(t, and(
+    eq(t.agentSlug, agentSlug), eq(t.sessionId, sessionId), eq(t.discussionId, writers.discussionId),
+  )).groupBy(t.discussionId)
+}
+
+/** Rank distinct writers first, so only a bounded preview and three faces leave SQL. */
+export function threadSummariesQuery(agentSlug: string, sessionId: string, viewerId: string) {
+  const r = sessionThreadReplies
+  const writers = threadWriters(agentSlug, sessionId, viewerId)
+  const partition = sql`partition by ${writers.discussionId}`
   const ranked = db.select({
     userId: writers.userId,
     position: sql<number>`max(${writers.latest}) over (${partition})`.as('last_position'),
@@ -106,7 +136,7 @@ export function threadSummariesQuery(agentSlug: string, sessionId: string, viewe
     rank: sql<number>`row_number() over (${partition} order by ${writers.latest} desc)`.as('rank'),
   }).from(writers).as('ranked')
   return db.select({
-    parentMessageUuid: r.parentMessageUuid,
+    discussionId: r.discussionId,
     anchorMessageUuid: sessionThreads.anchorMessageUuid,
     model: sessionThreads.model,
     childId: sessionThreads.childId,
@@ -119,7 +149,7 @@ export function threadSummariesQuery(agentSlug: string, sessionId: string, viewe
   }).from(ranked).innerJoin(r, eq(r.position, ranked.position))
     .innerJoin(sessionThreads, and(
       eq(sessionThreads.agentSlug, r.agentSlug), eq(sessionThreads.sessionId, r.sessionId),
-      eq(sessionThreads.parentMessageUuid, r.parentMessageUuid),
+      eq(sessionThreads.discussionId, r.discussionId),
     ))
     .where(lte(ranked.rank, THREAD_SUMMARY_FACES))
     .orderBy(desc(r.position), asc(ranked.rank))
@@ -130,7 +160,7 @@ export async function listThreadSummaries(agentSlug: string, sessionId: string, 
   const profiles = await getUserSummaries(rows.flatMap(row => row.userId ? [row.userId] : []))
   const threads = new Map<string, ThreadSummary>()
   for (const { userId, lastReplyAt, ...summary } of rows) {
-    const thread: ThreadSummary = threads.get(summary.parentMessageUuid) ?? {
+    const thread: ThreadSummary = threads.get(summary.discussionId) ?? {
       ...summary,
       lastReplyText: mentionPreview(summary.lastReplyText),
       lastReplyAt: lastReplyAt.toISOString(),
@@ -139,7 +169,7 @@ export async function listThreadSummaries(agentSlug: string, sessionId: string, 
     }
     const face = userId && person(profiles.get(userId))
     if (face) thread.repliers.push(face)
-    threads.set(summary.parentMessageUuid, thread)
+    threads.set(summary.discussionId, thread)
   }
   return [...threads.values()]
 }
@@ -148,7 +178,7 @@ function inThread(key: ThreadKey) {
   return and(
     eq(sessionThreadReplies.agentSlug, key.agentSlug),
     eq(sessionThreadReplies.sessionId, key.sessionId),
-    eq(sessionThreadReplies.parentMessageUuid, key.parentMessageUuid),
+    eq(sessionThreadReplies.discussionId, key.discussionId),
   )
 }
 
@@ -171,12 +201,12 @@ export async function markThreadRead(key: ThreadKey, userId: string, through: st
     db.select({
       agentSlug: sessionThreadReplies.agentSlug,
       sessionId: sessionThreadReplies.sessionId,
-      parentMessageUuid: sessionThreadReplies.parentMessageUuid,
+      discussionId: sessionThreadReplies.discussionId,
       userId: sql<string>`${userId}`.as('viewer_id'),
       throughPosition: sessionThreadReplies.position,
     }).from(sessionThreadReplies).where(and(inThread(key), eq(sessionThreadReplies.id, through))),
   ).onConflictDoUpdate({
-    target: [reads.agentSlug, reads.sessionId, reads.parentMessageUuid, reads.userId],
+    target: [reads.agentSlug, reads.sessionId, reads.discussionId, reads.userId],
     set: { throughPosition: sql`max(${reads.throughPosition}, excluded.through_position)` },
   }).run()
   return changesOf(result) > 0
@@ -219,10 +249,12 @@ async function withSenders(rows: (typeof sessionThreadReplies.$inferSelect)[], v
   const profiles = await getUserSummaries(rows.flatMap(row => row.userId ? [row.userId] : []))
   return rows.map((row) => ({
     id: row.id,
-    parentMessageUuid: row.parentMessageUuid,
+    discussionId: row.discussionId,
     text: row.text,
     createdAt: row.createdAt.toISOString(),
-    sender: row.userId ? person(profiles.get(row.userId)) : { id: 'local', name: 'You' },
+    sender: row.importedAuthor
+      ? { id: 'imported:' + row.id, name: row.importedAuthor }
+      : row.userId ? person(profiles.get(row.userId)) : { id: 'local', name: 'You' },
     invokeAgent: row.invocationStatus !== null,
     followUp: row.deliveryUuid !== null,
     ...invocation(row, viewerId),
@@ -233,7 +265,7 @@ function discussion(key: ThreadKey) {
   return and(
     eq(sessionThreads.agentSlug, key.agentSlug),
     eq(sessionThreads.sessionId, key.sessionId),
-    eq(sessionThreads.parentMessageUuid, key.parentMessageUuid),
+    eq(sessionThreads.discussionId, key.discussionId),
   )
 }
 
@@ -281,6 +313,17 @@ export async function hasPendingJoin(key: ThreadKey) {
   )).limit(1).get()
 }
 
+/** Only a matching reservation still in its copy phase proves that even an
+ * uncertain first invocation never reached the agent. Persist this before
+ * removing that reservation. A follow-up has its own delivery UUID. */
+export async function failInterruptedJoin(key: ThreadKey, id: string) {
+  const r = sessionThreadReplies
+  const result = await db.update(r).set({ invocationStatus: 'failed' }).where(and(
+    inThread(key), eq(r.id, id), isNull(r.deliveryUuid), inArray(r.invocationStatus, ['pending', 'uncertain']),
+  )).run()
+  if (!changesOf(result)) throw new Error('Thread reservation no longer matches a pending join')
+}
+
 export async function finishThreadInvocation(key: ThreadKey, id: string, status: ThreadInvocationStatus, queuedUuid?: string) {
   if (status === 'pending') return
   const r = sessionThreadReplies
@@ -295,8 +338,8 @@ export async function finishThreadInvocation(key: ThreadKey, id: string, status:
 export async function findQueuedReply(agentSlug: string, sessionId: string, childId: string, uuid: string, userId: string) {
   const r = sessionThreadReplies
   const t = sessionThreads
-  const row = await db.select({ parentMessageUuid: r.parentMessageUuid, status: r.invocationStatus }).from(r)
-    .innerJoin(t, and(eq(t.agentSlug, r.agentSlug), eq(t.sessionId, r.sessionId), eq(t.parentMessageUuid, r.parentMessageUuid)))
+  const row = await db.select({ discussionId: r.discussionId, status: r.invocationStatus }).from(r)
+    .innerJoin(t, and(eq(t.agentSlug, r.agentSlug), eq(t.sessionId, r.sessionId), eq(t.discussionId, r.discussionId)))
     .where(and(
       eq(t.agentSlug, agentSlug), eq(t.sessionId, sessionId), eq(t.childId, childId),
       eq(r.deliveryUuid, uuid), userId === 'local' ? isNull(r.userId) : eq(r.userId, userId),
@@ -313,11 +356,11 @@ export async function discardThreadRequest(agentSlug: string, childId: string, u
   return db.update(r).set({ invocationStatus: 'cancelled' }).where(and(
     eq(r.agentSlug, agentSlug), eq(r.deliveryUuid, uuid),
     inArray(r.invocationStatus, ['pending', 'uncertain', 'queued', 'delivered']),
-    exists(db.select({ id: t.parentMessageUuid }).from(t).where(and(
+    exists(db.select({ id: t.discussionId }).from(t).where(and(
       eq(t.agentSlug, agentSlug), eq(t.childId, childId),
-      eq(t.sessionId, r.sessionId), eq(t.parentMessageUuid, r.parentMessageUuid),
+      eq(t.sessionId, r.sessionId), eq(t.discussionId, r.discussionId),
     ))),
-  )).returning({ sessionId: r.sessionId, parentMessageUuid: r.parentMessageUuid, userId: r.userId }).get()
+  )).returning({ sessionId: r.sessionId, discussionId: r.discussionId, userId: r.userId }).get()
 }
 
 export async function settleQueuedReply(key: ThreadKey, uuid: string, cancelled: boolean) {
@@ -336,7 +379,7 @@ export async function addThreadReply(params: ThreadKey & {
   text: string
   taggedUserIds: readonly string[]
   requestId: string
-  recoverUpload?: boolean
+  recoverRequest?: boolean
   anchorMessageUuid: string
   runtime?: RuntimeOptions
   invokeAgent?: boolean
@@ -344,18 +387,20 @@ export async function addThreadReply(params: ThreadKey & {
 }) {
   const { requestId: id, anchorMessageUuid } = params
   const createdAt = new Date()
-  const key = { agentSlug: params.agentSlug, sessionId: params.sessionId, parentMessageUuid: params.parentMessageUuid }
+  const key = { agentSlug: params.agentSlug, sessionId: params.sessionId, discussionId: params.discussionId }
   const invocationStatus: ThreadInvocationStatus | undefined = params.invokeAgent ? 'pending' : undefined
   const deliveryUuid = params.invokeAgent && params.followUp ? crypto.randomUUID() : null
   const [, result] = await batch([
     insertWhere(sessionThreads, {
       ...key, ...params.runtime, anchorMessageUuid, createdAt,
       taggedUserIds: JSON.stringify(sessionThreadTaggedSchema.parse([...new Set(params.taggedUserIds)])),
-    }, notExists(db.select({ id: sessionThreadReplies.id }).from(sessionThreadReplies).where(eq(sessionThreadReplies.id, id))))
+    }, notExists(db.select({ id: sessionThreadReplies.id }).from(sessionThreadReplies).where(and(
+      eq(sessionThreadReplies.agentSlug, key.agentSlug), eq(sessionThreadReplies.id, id),
+    ))))
       .onConflictDoNothing(),
     insertWhere(sessionThreadReplies, {
       id, ...key, userId: params.userId === 'local' ? null : params.userId, text: params.text, invocationStatus, deliveryUuid, createdAt,
-    }, exists(db.select({ id: sessionThreads.parentMessageUuid }).from(sessionThreads).where(and(
+    }, exists(db.select({ id: sessionThreads.discussionId }).from(sessionThreads).where(and(
       discussion(key),
       eq(sessionThreads.anchorMessageUuid, anchorMessageUuid),
     )))).onConflictDoNothing(),
@@ -363,14 +408,14 @@ export async function addThreadReply(params: ThreadKey & {
   if (changesOf(result)) return { id, createdAt, replayed: false, invoke: !!params.invokeAgent, invocationStatus }
 
   const previous = await getThreadReply(key, id)
-  if (!previous || previous.userId !== params.userId || (!params.recoverUpload && previous.text !== params.text)) {
+  if (!previous || previous.userId !== params.userId || (!params.recoverRequest && previous.text !== params.text)) {
     throw new Error('Reply conflict')
   }
   // A teammate may have brought the agent in since this reply was saved.
   // Replays always retain the original decision, including human-only sends.
-  // A reupload can recover its author's receipt, never replace the original
-  // text or authorize another execution with different attachment paths.
-  if (previous.invocationStatus === 'failed' && params.invokeAgent && !params.recoverUpload) {
+  // A retry can recover its author's receipt, never replace the original
+  // text or authorize another execution with different names or upload paths.
+  if (previous.invocationStatus === 'failed' && params.invokeAgent && !params.recoverRequest) {
     const retry = await db.update(sessionThreadReplies).set({ invocationStatus: 'pending', deliveryUuid }).where(and(
       inThread(key), eq(sessionThreadReplies.id, id), eq(sessionThreadReplies.invocationStatus, 'failed'),
     )).run()
@@ -398,7 +443,7 @@ export async function listThreadParticipants(
     or(inList(agentAcl.userId, [...(author ? [author] : []), ...readTagged(thread.taggedUserIds), ...mentioned]), inArray(agentAcl.userId, previousAuthors)),
     notExists(db.select({ position: reads.throughPosition }).from(reads).where(and(
       eq(reads.agentSlug, key.agentSlug), eq(reads.sessionId, key.sessionId),
-      eq(reads.parentMessageUuid, key.parentMessageUuid), eq(reads.userId, agentAcl.userId),
+      eq(reads.discussionId, key.discussionId), eq(reads.userId, agentAcl.userId),
       gte(reads.throughPosition, position),
     ))),
   )).all()
