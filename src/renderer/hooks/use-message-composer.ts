@@ -1,16 +1,15 @@
 import { useState, useCallback, useEffect, useRef, useMemo } from 'react'
 import { captureRendererException } from '@renderer/lib/error-reporting'
-import { useAttachments } from './use-attachments'
-import { useUploadQueue } from './use-upload-queue'
+import { useComposerAttachments } from './use-composer-attachments'
 import { useVoiceInput } from './use-voice-input'
 import { useAddMount } from './use-mounts'
 import { useDraftText, useDraftsStore, type ComposerDraft } from '@renderer/context/drafts-context'
 import { appendAttachedFiles, appendMountedFolders } from '@shared/lib/utils/attached-files'
 import { appendDictationNote } from '@shared/lib/utils/dictation-note'
 import { mountPathOf } from '@shared/lib/volumes/base-mountable-volume'
-import { filesFromClipboard, folderChoice, type FolderGroup } from '@renderer/lib/file-utils'
+import { folderChoice, type FolderGroup } from '@renderer/lib/file-utils'
 import { usesHostFolderPaths } from '@renderer/lib/capabilities'
-import { attachmentStatus, type Attachment, type MountAttachment, type ReferenceAttachment } from '@renderer/components/messages/attachment-preview'
+import type { MountAttachment, ReferenceAttachment } from '@renderer/components/messages/attachment-preview'
 import type { UploadProgress } from '@renderer/lib/upload'
 import { usePendingAttachmentDrop } from '@renderer/lib/pending-attachment-drop'
 import { chipsToAgentText, inspectComposerDraft, silentOpener, type ChipContext } from '@renderer/components/messages/composer-chips'
@@ -155,66 +154,28 @@ export function useMessageComposer(options: UseMessageComposerOptions) {
     setShowMountDialog(true)
   }, [])
 
-  const attachmentsRef = useRef<Attachment[]>([])
   const checkingRef = useRef(false)
-  const queueRef = useRef<ReturnType<typeof useUploadQueue> | null>(null)
-
   const {
-    attachments,
-    isDragOver,
-    addFiles,
-    addFolders: addFoldersDirectly,
-    addItems,
-    addMounts,
-    updateAttachment,
-    setAttachmentError,
-    removeAttachment: removeAttachmentRaw,
-    clearAttachments: clearAttachmentsRaw,
-    handleFileSelect,
-    handleFolderSelect,
-    dragHandlers,
-  } = useAttachments({
-    onFoldersReceived: canOfferMount ? handleFoldersReceived : undefined,
-    // Read when the composer mounts, like the text: the chips the draft holds.
-    initialAttachments: draftKey ? draftsStore.get(draftKey)?.attachments : undefined,
-    onAttachmentsAdded: (added) => {
-      for (const a of added) if (a.type === 'file' || a.type === 'folder') queueRef.current?.enqueue(a)
-    },
-  })
-  attachmentsRef.current = attachments
-  // The chips are kept as they change, upload state included, so a composer
-  // that comes back shows them and sends a finished file without uploading it
-  // again. Not on the initial commit, as with the text: they came from the store.
-  const attachmentsKeptOnceRef = useRef(false)
-  useEffect(() => {
-    if (!attachmentsKeptOnceRef.current) {
-      attachmentsKeptOnceRef.current = true
-      return
-    }
-    updateDraft({ attachments })
-  }, [attachments, updateDraft])
-  usePendingAttachmentDrop(draftKey, addItems)
-
-  const queue = useUploadQueue({
+    attachments, attachmentsRef, isDragOver, addFiles, addFolders: addFoldersDirectly, addItems,
+    addMounts, setAttachmentError, handleFileSelect, handleFolderSelect, dragHandlers,
+    queue, removeAttachment, clearAttachments: clearQueue, retryAttachment,
+    handlePaste, uploadedPaths, uploading: uploadsInFlight,
+  } = useComposerAttachments({
     agentSlug,
-    attachmentsRef,
-    updateAttachment,
-    removeAttachment: removeAttachmentRaw,
-    clearAttachments: clearAttachmentsRaw,
+    draftKey,
+    released: releasedRef,
+    onFoldersReceived: canOfferMount ? handleFoldersReceived : undefined,
     uploadFile: options.uploadFile,
     uploadFolder: options.uploadFolder,
   })
-  queueRef.current = queue
+  usePendingAttachmentDrop(draftKey, addItems)
 
-  const removeAttachment = queue.remove
-  const clearQueue = queue.clear
   // Every chip, for a caller that resets the composer. From the store too, at
   // once: the effect above only runs while this composer is mounted.
   const clearAttachments = useCallback(() => {
     updateDraft({ attachments: undefined })
     clearQueue()
   }, [clearQueue, updateDraft])
-  const retryAttachment = queue.retry
   // What a send takes out of the draft: the chips that went with it, and the
   // text if it is still the text that went. The store is asked what it holds
   // now, not assumed to hold what this composer last wrote. A home composer's
@@ -234,25 +195,6 @@ export function useMessageComposer(options: UseMessageComposerOptions) {
     }
     clearQueue()
   }, [clearQueue, draftKey, draftsStore])
-
-  useEffect(() => {
-    // The chips the draft came back with. An upload cut short by the unmount
-    // starts over; a failed chip and a file already in this agent's workspace
-    // stand as they are. Unmount aborts the queue generation, so StrictMode's
-    // second setup must do this again; later adds go through onAttachmentsAdded.
-    for (const a of attachmentsRef.current) {
-      if (a.type !== 'file' && a.type !== 'folder') continue
-      if (!queue.adopt(a)) queue.enqueue(a)
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- mount only
-  }, [])
-
-  const previousSlugRef = useRef(agentSlug)
-  useEffect(() => {
-    if (previousSlugRef.current === agentSlug) return
-    previousSlugRef.current = agentSlug
-    queue.requeueAll()
-  }, [agentSlug, queue])
 
   // Pulled off `options` so the dep is the callback itself. Depending on
   // `options` instead would rebuild this every render — callers pass an inline
@@ -279,19 +221,6 @@ export function useMessageComposer(options: UseMessageComposerOptions) {
     if (split.upload.length > 0) addFoldersDirectly(split.upload)
     setPendingFolders([])
   }, [pendingFolders, addFoldersDirectly, addMounts])
-
-  const handlePaste = useCallback((e: React.ClipboardEvent<HTMLElement>) => {
-    const pastedFiles = filesFromClipboard(e.clipboardData)
-    if (pastedFiles.length > 0) {
-      e.preventDefault()
-      addFiles(pastedFiles.map((file) => ({ file })))
-    }
-  }, [addFiles])
-
-  const uploadsInFlight = attachments.some((a) => {
-    const s = attachmentStatus(a)
-    return s === 'queued' || s === 'uploading'
-  })
 
   const handleSubmit = async (e: Pick<React.FormEvent, 'preventDefault'>) => {
     e.preventDefault()
@@ -367,14 +296,7 @@ export function useMessageComposer(options: UseMessageComposerOptions) {
       content = appendMountedFolders(content, mountResults)
     }
 
-    const paths = attachmentsRef.current.flatMap((a) => {
-      if (a.type !== 'file' && a.type !== 'folder') return []
-      const done = a.upload?.path
-        ? { path: a.upload.path, agentSlug: a.upload.agentSlug }
-        : queue.pathFor(a.id)
-      if (!done?.path || done.agentSlug !== agentSlug) return []
-      return [done.path]
-    })
+    const paths = uploadedPaths()
     content = appendAttachedFiles(content, [...references.map((r) => r.path), ...paths])
     const sentIds = new Set(attachmentsRef.current.map((a) => a.id))
 

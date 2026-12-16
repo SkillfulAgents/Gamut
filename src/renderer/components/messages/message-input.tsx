@@ -1,5 +1,7 @@
+import { readThreadChip } from '@renderer/lib/thread-reference'
+import { toast } from 'sonner'
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
-import { getApiBaseUrl } from '@renderer/lib/env'
+import { useTypingReporter } from '@renderer/hooks/use-typing-reporter'
 import { useMessages, useSendMessage, useUploadFile, useUploadFolder, useInterruptSession } from '@renderer/hooks/use-messages'
 import { useMessageStream } from '@renderer/hooks/use-message-stream'
 import { labelBackgroundTasks } from '@renderer/lib/background-task-label'
@@ -36,8 +38,8 @@ import { SlashCommandMenu } from './slash-command-menu'
 import { AttachmentPicker } from '@renderer/components/ui/attachment-picker'
 import { MountChoiceDialog } from '@renderer/components/ui/mount-choice-dialog'
 import { useMessageComposer } from '@renderer/hooks/use-message-composer'
-import { silentOpener } from './composer-chips'
-import { registerSessionComposerFocus } from './composer-focus'
+import { chipsIn, silentOpener } from './composer-chips'
+import { registerSessionComposerFill, registerSessionComposerFocus } from './composer-focus'
 import { useRuntimeStatus } from '@renderer/hooks/use-runtime-status'
 import { ChatComposerBox, FLOATING_COMPOSER_CLASS, CANVAS_FLOAT_SHADOW_CLASS } from './chat-composer-box'
 import { ComposerOptions, useComposerOptions } from './composer-options'
@@ -97,15 +99,15 @@ function spaceInterruptsVoice(event: KeyboardEvent, frame: HTMLElement | null): 
 }
 
 export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessageSent, onMessageUuidAssigned, onMessageFailed, initialRuntimeOptions, registerDraftHandOver, suspended = false, inputRequests, onNotifiesOnlyChange }: MessageInputProps) {
+  const reportTyping = useTypingReporter(agentSlug, sessionId)
   useRenderTracker('MessageInput')
   const isMobile = useIsMobile()
   const { data: voiceAgent } = useAgent(agentSlug)
   const { data: sessions } = useSessions(sessionId ? null : agentSlug)
   const createSession = useCreateSession({ agentRuntimeErrorsShownInline: true })
   const renameUntitledAgent = useRenameUntitledAgent()
-  const { canUseAgent, isAuthMode } = useUser()
+  const { canUseAgent } = useUser()
   const isViewOnly = !canUseAgent(agentSlug)
-  const lastTypingNotification = useRef(0)
   const [slashMenuOpen, setSlashMenuOpen] = useState(false)
   const [slashMenuIndex, setSlashMenuIndex] = useState(0)
   const { data: agentPrefs, isFetched: agentPrefsFetched } = useAgentPreferences(agentSlug)
@@ -195,7 +197,15 @@ export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessage
       ({ sourcePath }) => uploadFolder.mutateAsync({ sessionId: sessionId ?? undefined, agentSlug, sourcePath }),
       [uploadFolder, sessionId, agentSlug]
     ),
-    onSubmit: useCallback(async (content: string, { silent }: { silent: boolean }) => {
+    onSubmit: useCallback(async (content: string, { silent, text }: { silent: boolean; text: string }) => {
+      const cards = chipsIn(text).filter((chip) => chip.kind === 'side-chat')
+      if (cards.length > 1 || (!sessionId && cards.length)) {
+        toast.error('Share one thread at a time in its original main chat.')
+        throw Error('Invalid side chat reference')
+      }
+      const reference = cards[0] && readThreadChip(cards[0])
+      if (cards.length && !reference) throw Error('Invalid thread reference')
+      if (reference && !content.trim()) content = 'See the attached thread.'
       if (!sessionId) return createFirstTurn(content)
       // Local correlation id for the optimistic copy; the server-assigned
       // message uuid arrives with the POST response (the server always
@@ -218,6 +228,7 @@ export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessage
           sessionId,
           agentSlug,
           content,
+          sideChatReference: reference,
           ...runtimeOptions,
           ...(silent ? { shouldQuery: false } : {}),
         })
@@ -247,6 +258,15 @@ export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessage
     draftKey,
     silentSends: !!sessionId,
   })
+  const setComposerMessage = composer.setMessage
+  useEffect(() => {
+    if (!sessionId || isViewOnly) return
+    return registerSessionComposerFill(sessionId, (text) => {
+      setComposerMessage(current => current.trim() ? current.trimEnd() + '\n\n' + text : text)
+      requestAnimationFrame(() => textareaRef.current?.focus())
+    })
+  }, [sessionId, isViewOnly, setComposerMessage])
+
   const notifiesOnly = sessionId ? silentOpener(composer.message) : null
   const notifiesOnlyLabel = notifiesOnly?.label ?? null
   useEffect(() => {
@@ -319,20 +339,8 @@ export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessage
       setSlashMenuOpen(false)
     }
 
-    // Debounced typing notification for shared agents (auth mode)
-    if (sessionId && isAuthMode && value.length > 0) {
-      const now = Date.now()
-      if (now - lastTypingNotification.current > 3000) {
-        lastTypingNotification.current = now
-        fetch(`${getApiBaseUrl()}/api/agents/${agentSlug}/sessions/${sessionId}/typing`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: '{}',
-          credentials: 'include',
-        }).catch(() => {})
-      }
-    }
-  }, [composer, slashCommands.length, isAuthMode, agentSlug, sessionId])
+    reportTyping(value)
+  }, [reportTyping, composer, slashCommands.length])
 
   const runInterrupt = async (scope: 'turn' | 'all') => {
     if (!sessionId || interruptSession.isPending) return

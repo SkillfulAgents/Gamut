@@ -1,3 +1,4 @@
+import { useIsThreadSession, useSessionPath } from '@renderer/context/side-chat-scope'
 import { useEffect, useRef } from 'react'
 import { useMutation, useMutationState, useQueryClient, type MutationState } from '@tanstack/react-query'
 import { apiFetch } from '@renderer/lib/api'
@@ -37,9 +38,12 @@ interface BrowserInputResult {
  * Declining with a reason stops the browser work via `complete-browser-input`,
  * then posts the reason to `/messages` so the main agent resumes and acts on the
  * steer. If that send fails the reason is appended to the session composer draft
- * so it is never lost.
+ * so it is never lost. A thread includes the reason in the decision instead.
+ * Only its composer can send new replies.
  */
 export function useBrowserInputActions({ agentSlug, sessionId, toolUseId, onResolved }: UseBrowserInputActionsArgs) {
+  const sessionPath = useSessionPath()
+  const inThread = useIsThreadSession(sessionId)
   const queryClient = useQueryClient()
   const drafts = useDraftsStore()
   const onResolvedRef = useRef(onResolved)
@@ -53,11 +57,14 @@ export function useBrowserInputActions({ agentSlug, sessionId, toolUseId, onReso
     meta: { skipGlobalErrorToast: true },
     mutationFn: async ({ agentSlug, sessionId, toolUseId, action, reason }) => {
       const response = await apiFetch(
-        `/api/agents/${agentSlug}/sessions/${sessionId}/complete-browser-input`,
+        `/api/agents/${agentSlug}/sessions/${sessionPath(sessionId)}/complete-browser-input`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ toolUseId, ...(action === 'declining' ? { decline: true } : {}) }),
+          body: JSON.stringify({
+            toolUseId,
+            ...(action === 'declining' ? { decline: true, declineReason: inThread ? reason : undefined } : {}),
+          }),
         }
       )
 
@@ -67,10 +74,10 @@ export function useBrowserInputActions({ agentSlug, sessionId, toolUseId, onReso
       }
 
       let error: string | null = null
-      if (action === 'declining' && reason) {
+      if (action === 'declining' && reason && !inThread) {
         try {
           const res = await apiFetch(
-            `/api/agents/${agentSlug}/sessions/${sessionId}/messages`,
+            `/api/agents/${agentSlug}/sessions/${sessionPath(sessionId)}/messages`,
             {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },

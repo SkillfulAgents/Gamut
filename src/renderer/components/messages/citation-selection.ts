@@ -43,7 +43,7 @@ export function captureSelection(source: CitationSource, root: Element, range: R
 function resolve(quote: Citation) {
   const root = Array.from(document.querySelectorAll<HTMLElement>('[data-quote-source]')).find(el =>
     el.dataset.quoteSource === quote.messageId && el.dataset.session === quote.sessionId &&
-    el.dataset.agent === quote.agentSlug)
+    el.dataset.agent === quote.agentSlug && el.dataset.thread === quote.threadId)
   if (!root) return null
   let stream = readProse(root)
   let start = locateExcerpt(stream.prose, quote)
@@ -86,7 +86,7 @@ export function selectSource(quote: Citation) {
   const selection = window.getSelection()
   selection?.removeAllRanges()
   selection?.addRange(range)
-  const scroller = root.closest('[data-testid="message-list"]')
+  const scroller = root.closest('[data-testid="message-list"],[data-side-scroll]')
   if (scroller) {
     const rect = range.getBoundingClientRect()
     scroller.scrollTop += rect.top - scroller.getBoundingClientRect().top - scroller.clientHeight / 3

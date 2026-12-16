@@ -9,6 +9,7 @@ import { useMessageStream } from '@renderer/hooks/use-message-stream'
 import { useElapsedTimer } from '@renderer/hooks/use-elapsed-timer'
 import { useAgent } from '@renderer/hooks/use-agents'
 import { usePendingUserRequests } from '@shared/lib/tools/requests/use-pending-user-requests'
+import { useIsThreadSession, useSessionPath } from '@renderer/context/side-chat-scope'
 import { apiFetch } from '@renderer/lib/api'
 import { useSessionBackgroundTasks } from '@renderer/context/session-background-tasks-context'
 import { resolveProviderError } from '@renderer/components/provider-error/provider-error-registry'
@@ -24,11 +25,12 @@ import { ActivityCard, ActivityErrorCard, type ActivitySubagentItem } from './ac
 import { deriveActivityStatus } from './activity-orb'
 
 interface AgentActivityIndicatorProps {
+  detached?: boolean
   sessionId: string
   agentSlug: string
 }
 
-export function AgentActivityIndicator({ sessionId, agentSlug }: AgentActivityIndicatorProps) {
+export function AgentActivityIndicator({ sessionId, agentSlug, detached }: AgentActivityIndicatorProps) {
   const {
     isActive, error, apiErrorCode, errorPresentation, activeStartTime, isCompacting,
     apiRetry, computerUseApp, computerUseAppIcon,
@@ -57,18 +59,20 @@ export function AgentActivityIndicator({ sessionId, agentSlug }: AgentActivityIn
     [stopBackgroundTask, sessionId, agentSlug]
   )
 
+  const sessionPath = useSessionPath()
+  const inThread = useIsThreadSession(sessionId)
   const handleRevokeComputerUse = useCallback(async () => {
     setRevoking(true)
     setRevokeError(false)
     try {
-      const res = await apiFetch(`/api/agents/${agentSlug}/sessions/${sessionId}/computer-use/revoke`, { method: 'POST' })
+      const res = await apiFetch(`/api/agents/${agentSlug}/sessions/${sessionPath(sessionId)}/computer-use/revoke`, { method: 'POST' })
       if (!res.ok) throw new Error()
     } catch {
       setRevokeError(true)
     } finally {
       setRevoking(false)
     }
-  }, [agentSlug, sessionId])
+  }, [agentSlug, sessionId, sessionPath])
 
   // The unified store's blocking predicate is the SAME one the server derives
   // the session's awaiting status from, so this indicator can no longer
@@ -132,8 +136,9 @@ export function AgentActivityIndicator({ sessionId, agentSlug }: AgentActivityIn
   if (error) {
     const isProviderError = isProviderFacingError(apiErrorCode, errorPresentation)
     const providerError = resolveProviderError(errorPresentation)
-    // Routed to another placement (e.g. composer): ProviderErrorPlacement renders it there.
-    if (isProviderError && providerError.placement !== 'inline') return null
+    // Only main mounts ProviderErrorPlacement. Keep the shared thread composer
+    // available for teammates and show the error here without a direct retry.
+    if (isProviderError && !inThread && providerError.placement !== 'inline') return null
     return (
       <div className="mx-auto mb-2 w-full max-w-[740px] px-4">
         {isProviderError ? (
@@ -167,7 +172,7 @@ export function AgentActivityIndicator({ sessionId, agentSlug }: AgentActivityIn
       agent={agent}
       elapsed={elapsed}
       isAwaitingInput={isAwaitingInput}
-      detached={voiceModeActive}
+      detached={detached || voiceModeActive}
       computerUse={computerUseApp ? {
         app: computerUseApp,
         iconBase64: computerUseAppIcon,

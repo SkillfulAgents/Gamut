@@ -1,6 +1,10 @@
+import { threadChip } from '@renderer/lib/thread-reference'
+import { SideChatScope } from '@renderer/context/side-chat-scope'
+import { ThreadMessageActions } from '../threads/thread-message-actions'
 import { cn } from '@shared/lib/utils/cn'
-import { useCallback, useRef, useMemo, memo, type ReactNode } from 'react'
-import { AtSign, Link2 } from 'lucide-react'
+import { useContext, useCallback, useRef, useMemo, memo, type ReactNode } from 'react'
+import { NotifyOnlyHint } from './notify-only-hint'
+import { Link2 } from 'lucide-react'
 import { resolveProviderError } from '@renderer/components/provider-error/provider-error-registry'
 import { ProviderErrorCard } from '@renderer/components/ui/provider-error-card'
 import { ToolCallItem } from './tool-call-item'
@@ -19,7 +23,7 @@ import { AttachedImages } from './attached-images'
 import { isPreviewableImage } from '@renderer/lib/file-types'
 import type { MarkdownProps } from '@renderer/components/ui/markdown'
 import { AgentMarkdown, type AgentMarkdownProps } from './agent-markdown'
-import { rehypeCitations } from './citation-chip'
+import { SideChatCard, rehypeCitations } from './citation-chip'
 import type { Citations } from '@shared/lib/utils/citations'
 import { rehypeSentSecrets, SENT_SECRET_REFERENCE } from '@renderer/lib/rehype-sent-secrets'
 import { splitStreamingMarkdown } from '@shared/lib/split-streaming-markdown'
@@ -121,7 +125,7 @@ export const MarkdownBlock = memo(function MarkdownBlock({ text, embeddedImageAl
 })
 
 /** Bubble text body: the default Markdown surface for every message kind. */
-const PROSE_CLASS = cn(
+export const PROSE_CLASS = cn(
   'prose prose-sm max-w-none min-w-0 break-words font-normal dark:prose-invert',
   'prose-strong:font-medium'
 )
@@ -210,6 +214,7 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
   // User bubbles: lift the attached-files / mounted-folders blocks into pills,
   // the sender prefix into the sender label and the mentions block into chips,
   // leaving just the typed text. Memoized so the mentions keep their identity.
+  const scope = useContext(SideChatScope)
   const userSends = useMemo(() => isUser ? parseUserSends(message.content) : [], [isUser, message.content])
   // A message that opened on a teammate only notified them: the agent did not run.
   const silentMention = isUser && userSends.every(send => send.silent)
@@ -437,10 +442,13 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
                   <InlineErrorComponent message={text} presentation={message.errorPresentation} />
                 )}
 
+                {userSends.map(({ sideChatReference: card }) => card && (
+                  <SideChatCard key={card.messageUuid} sent chip={threadChip(card, card.title)} />
+                ))}
                 {/* Text content */}
                 {hasText && !CustomUserRender && !isProviderErrorMessage && (
                   <div ref={proseRef} data-quote-source={isAssistant && !isStreaming ? message.id : undefined}
-                    data-session={sessionId} data-agent={agentSlug} dir="auto" className={cn(PROSE_CLASS, isBeingRead && 'read-aloud-prose')}>
+                    data-session={scope?.parent ?? sessionId} data-thread={scope?.child} data-agent={agentSlug} dir="auto" className={cn(PROSE_CLASS, isBeingRead && 'read-aloud-prose')}>
                     {isUser ? userSends.map((send, i) => send.text && (
                       <MarkdownBlock key={i} text={send.text} userMessage agentSlug={agentSlug}
                         embeddedImageAliases={embeddedImageAliases} mentions={send.mentions} citations={send.citations} />
@@ -479,6 +487,10 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
                 {/* Streaming indicator when no text yet */}
                 {!hasText && isStreaming && (
                   <span className="inline-block w-2 h-4 bg-current animate-pulse" />
+                )}
+
+                {isAssistant && hasInlineText && !isStreaming && !isProviderErrorMessage && sessionId && (
+                  <ThreadMessageActions message={message} sessionId={sessionId} />
                 )}
 
                 {/* Read-aloud controls, only while this reply is being read (or
@@ -541,18 +553,19 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
           )}
         </SenderAvatarGroup>
 
+        {isUser && !isIntegrationMessage && !message.agentSender && showMessageBubble && !bareUserRender && agentSlug && sessionId && (
+          <ThreadMessageActions message={message} sessionId={sessionId} />
+        )}
+
         {/* A notify-only message: the agent did not run for it (who it reached is
             the tooltip, as under the composer). Under the bubble's edge, outside
             the group so the avatar stays level with the bubble's bottom. */}
         {silentMention && (
-          <span
-            className="flex items-center gap-1 text-2xs text-muted-foreground"
+          <NotifyOnlyHint
+            sent
             style={avatarSender ? { marginRight: SENDER_AVATAR_SIZE + SENDER_AVATAR_GAP } : undefined}
-            data-testid="mention-notified"
-          >
-            <AtSign className="h-2.5 w-2.5 shrink-0 text-violet-500" aria-hidden />
-            <span title={`Only notifies ${userSends.flatMap(send => send.mentions).flatMap((mention) => mention.kind === 'user' ? [mention.name] : []).join(', ')}`}>Message ignored by agent</span>
-          </span>
+            title={`Only notifies ${userSends.flatMap(send => send.mentions).flatMap((mention) => mention.kind === 'user' ? [mention.name] : []).join(', ')}`}
+          />
         )}
 
         {/* What a dashboard comment told the agent beside the comment, folded */}

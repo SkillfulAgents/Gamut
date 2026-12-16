@@ -1,3 +1,4 @@
+import { useSessionPath } from '@renderer/context/side-chat-scope'
 
 import { cn } from '@shared/lib/utils/cn'
 import { Check, X, Ban, ChevronDown, ChevronRight, FileText, Loader2, Search } from 'lucide-react'
@@ -199,9 +200,10 @@ function ToolCallItemComponent({ toolCall, messageCreatedAt, agentSlug, sessionI
   )
 
   // Parse result into text + images
+  const sessionPath = useSessionPath()
   const parsed = useMemo(
-    () => parseToolResult(toolCall.result, agentSlug && sessionId ? { agentSlug, sessionId, subagent } : undefined),
-    [toolCall.result, agentSlug, sessionId, subagent]
+    () => parseToolResult(toolCall.result, agentSlug && sessionId ? { agentSlug, sessionId, subagent, sessionPath } : undefined),
+    [toolCall.result, agentSlug, sessionId, subagent, sessionPath]
   )
   const resultStr = parsed.text
   const resultImages = parsed.images

@@ -25,11 +25,15 @@ export function SessionTrayProvider({ agentSlug, sessionId, children }: {
   return <TrayContext.Provider value={value}>{children}</TrayContext.Provider>
 }
 
-/** An embedded session has its own transcript, and cannot open its host's tray. */
-export function WithoutSessionTray({ children }: { children: ReactNode }) {
+/** Embedded sessions have their own transcript. Threads share the parent agent's workspace,
+ * so they can open files without inheriting the rest of the parent's tray controls. */
+export function WithoutSessionTray({ children, allowFilePreview = false }: {
+  children: ReactNode
+  allowFilePreview?: boolean
+}) {
   return (
     <TrayContext.Provider value={null}>
-      <AgentFileOpenerContext.Provider value={null}>{children}</AgentFileOpenerContext.Provider>
+      {allowFilePreview ? children : <AgentFileOpenerContext.Provider value={null}>{children}</AgentFileOpenerContext.Provider>}
     </TrayContext.Provider>
   )
 }

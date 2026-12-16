@@ -79,7 +79,11 @@ test('a big team\'s row fits a narrow window\'s and a phone\'s header beside the
         // The drawer's toggle is drawn into the header from the body, a moment
         // after the header itself, and moves the row over when it lands. Measured
         // before that, the row's box is stale and looks as if the toggle sat on it.
-        await expect(page.getByTestId('header-tray-slot').getByRole('button')).toBeVisible()
+        const slot = page.getByTestId('header-tray-slot')
+        const panel = slot.getByRole('button', { name: /^(Show|Hide) panel/ })
+        const threads = slot.getByRole('button', { name: 'Threads', exact: true })
+        await expect(panel).toBeVisible()
+        await expect(threads).toBeVisible()
         await layoutSettled(page)
 
         // The row is as wide as on a wide window: its size follows the cap, not the window.
@@ -98,7 +102,8 @@ test('a big team\'s row fits a narrow window\'s and a phone\'s header beside the
         const controls = [
           header.locator('[data-sidebar="trigger"]'),
           page.getByTestId('breadcrumb-trail'),
-          page.getByTestId('header-tray-slot').getByRole('button'),
+          panel,
+          threads,
           ...(size.phone ? [menu] : []),
         ]
         const boxes = [rowBox]

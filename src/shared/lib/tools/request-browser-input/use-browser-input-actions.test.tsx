@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { renderHook, act, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
+import { SideChatScope } from '@renderer/context/side-chat-scope'
 import { DraftsProvider } from '@renderer/context/drafts-context'
 import { useBrowserInputActions } from './use-browser-input-actions'
 
@@ -15,10 +16,12 @@ const ok = () => ({ ok: true, json: () => Promise.resolve({}) })
 const COMPLETE_URL = '/api/agents/a/sessions/s/complete-browser-input'
 const MESSAGES_URL = '/api/agents/a/sessions/s/messages'
 
-function wrapper() {
+function wrapper(parent?: string) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { gcTime: Infinity } } })
   return function Wrapper({ children }: { children: ReactNode }) {
-    return <QueryClientProvider client={client}><DraftsProvider>{children}</DraftsProvider></QueryClientProvider>
+    return <QueryClientProvider client={client}><DraftsProvider>
+      <SideChatScope.Provider value={parent ? { parent, child: 's' } : null}>{children}</SideChatScope.Provider>
+    </DraftsProvider></QueryClientProvider>
   }
 }
 
@@ -66,6 +69,21 @@ describe('useBrowserInputActions', () => {
     await waitFor(() => expect(result.current.status).toBe('declined'))
     expect(result.current.submittingAction).toBeNull()
     expect(onResolved).toHaveBeenCalledWith('tu-1')
+  })
+
+  it('includes a thread decline reason in the tool decision without sending an untagged message', async () => {
+    mockApiFetch.mockResolvedValue(ok())
+    const { result } = renderHook(() => useBrowserInputActions({ ...scope, onResolved: vi.fn() }), {
+      wrapper: wrapper('main'),
+    })
+    await act(async () => { await result.current.decline('skip the login') })
+    expect(mockApiFetch).toHaveBeenCalledExactlyOnceWith(
+      '/api/agents/a/sessions/main/side-chats/s/complete-browser-input',
+      expect.objectContaining({
+        body: JSON.stringify({ toolUseId: 'tu-1', decline: true, declineReason: 'skip the login' }),
+      }),
+    )
+    await waitFor(() => expect(result.current.status).toBe('declined'))
   })
 
   it('decline with a reason declines, then posts the reason to /messages in order', async () => {

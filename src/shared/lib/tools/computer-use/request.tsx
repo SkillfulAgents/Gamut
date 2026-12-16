@@ -1,3 +1,4 @@
+import { useSessionPath } from '@renderer/context/side-chat-scope'
 import { apiFetch } from '@renderer/lib/api'
 import { useState } from 'react'
 import { Monitor, ShieldAlert, ExternalLink } from 'lucide-react'
@@ -80,6 +81,7 @@ export function ComputerUseRequestItem({
   readOnly,
   onComplete,
 }: ComputerUseRequestItemProps) {
+  const sessionPath = useSessionPath()
   const [status, setStatus] = useState<RequestStatus>('pending')
   const [error, setError] = useState<string | null>(null)
   const [missingPermissions, setMissingPermissions] = useState<{ accessibility: boolean; screen_recording: boolean } | null>(null)
@@ -93,7 +95,7 @@ export function ComputerUseRequestItem({
 
     try {
       const response = await apiFetch(
-        `/api/agents/${agentSlug}/sessions/${sessionId}/computer-use`,
+        `/api/agents/${agentSlug}/sessions/${sessionPath(sessionId)}/computer-use`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -155,7 +157,7 @@ export function ComputerUseRequestItem({
 
     try {
       const response = await apiFetch(
-        `/api/agents/${agentSlug}/sessions/${sessionId}/computer-use`,
+        `/api/agents/${agentSlug}/sessions/${sessionPath(sessionId)}/computer-use`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

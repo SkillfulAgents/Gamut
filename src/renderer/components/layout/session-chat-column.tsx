@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { AtSign } from 'lucide-react'
+import { NotifyOnlyHint } from '../messages/notify-only-hint'
 import { MessageInput } from '@renderer/components/messages/message-input'
 import { describeVoiceInputRequest } from '@shared/lib/tools/registry'
 import { useIsVoiceModeActive } from '@renderer/lib/voice-mode-handoff'
@@ -107,27 +107,13 @@ export function SessionChatColumn({
       onPendingMessageAppeared={onPendingMessageAppeared}
       suppressScrollToBottom={staleSession.popoverOpen}
       messageTarget={messageTarget}
+      readOnly={isViewOnly}
       overlayFooter
       footerClassName="max-w-[740px] mx-auto w-full"
       footer={
         <>
           {sessionId && renderCtx && pendingRequestCount > 0 && (
-            <div className="px-4 pb-4" data-testid="pending-request-slot">
-              <PendingRequestStack>
-                {pendingRequestItems.map((d) => (
-                  <PendingRequestErrorBoundary
-                    key={d.key}
-                    sessionId={sessionId}
-                    agentSlug={agentSlug}
-                    onDismiss={d.onComplete}
-                    itemId={d.key}
-                    kind={d.kind}
-                  >
-                    {renderPendingRequest(d, renderCtx)}
-                  </PendingRequestErrorBoundary>
-                ))}
-              </PendingRequestStack>
-            </div>
+            <SessionRequestCards items={pendingRequestItems} context={renderCtx} />
           )}
           {/* Kept mounted behind a request card or a blocking provider error, just
               hidden: what it holds (a draft, voice mode) survives. Voice mode pauses
@@ -212,10 +198,7 @@ function SessionComposerHints({ contextPercent, isActive = false, voiceModeActiv
       />
       {/* Left: who a notify-only message reaches, in place of the context usage. */}
       {notifiesOnly ? (
-        <span className="relative z-10 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" data-testid="mention-notify-only-hint">
-          <AtSign className="h-3 w-3 shrink-0 text-violet-500" aria-hidden />
-          <span className="truncate" title={`Only notifies ${notifiesOnly}`}>Message ignored by agent</span>
-        </span>
+        <NotifyOnlyHint className="relative z-10" title={`Only notifies ${notifiesOnly}`} />
       ) : contextPercent != null ? (
         <TooltipProvider delayDuration={0}>
           <Tooltip>
@@ -258,6 +241,31 @@ function SessionComposerHints({ contextPercent, isActive = false, voiceModeActiv
           <span>New line</span>
         </span>
       )}
+    </div>
+  )
+}
+
+export function SessionRequestCards({ items: pendingRequestItems, context: renderCtx }: {
+  items: ReturnType<typeof usePendingRequests>['items']
+  context: RenderContext
+}) {
+  const { sessionId, agentSlug } = renderCtx
+  return (
+    <div className="px-4 pb-4" data-testid="pending-request-slot">
+      <PendingRequestStack>
+        {pendingRequestItems.map((d) => (
+          <PendingRequestErrorBoundary
+            key={d.key}
+            sessionId={sessionId}
+            agentSlug={agentSlug}
+            onDismiss={d.onComplete}
+            itemId={d.key}
+            kind={d.kind}
+          >
+            {renderPendingRequest(d, renderCtx)}
+          </PendingRequestErrorBoundary>
+        ))}
+      </PendingRequestStack>
     </div>
   )
 }

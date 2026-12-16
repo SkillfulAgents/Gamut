@@ -1,3 +1,4 @@
+import { ThreadProvider } from '@renderer/context/thread-context'
 import { SessionChatColumn } from './session-chat-column'
 import { pickRuntimeOptions } from '@shared/lib/container/runtime-options'
 import { IntegrationSetupDialogHost } from '@shared/lib/tools/request-integration-setup/setup-dialog-host'
@@ -135,30 +136,32 @@ export function SessionView({ agentSlug, sessionId, onSessionCreated: handleSess
 
       <FilePreviewProvider rememberTabs sessionAgentSlug={agentSlug} commentsEnabled={!isViewOnly}>
         <WorkflowProvider>
-          <div className="flex-1 flex flex-col min-h-0">
-            {sessionId && <SessionSearchBar search={search} />}
-            <SessionChatColumn
-              sessionId={sessionId}
-              onSessionCreated={handleSessionCreated ?? onSessionCreated}
-              agentSlug={agentSlug}
-              agentId={session?.agentSlug}
-              pendingUserMessages={getPendingMessages(sessionId)}
-              isViewOnly={isViewOnly}
-              contextPercent={contextPercent}
-              runtimeOptions={session ? pickRuntimeOptions(session) : undefined}
-              onPendingMessageAppeared={onPendingMessageAppeared}
-              onMessageSent={onMessageSent}
-              onMessageUuidAssigned={onMessageUuidAssigned}
-              onMessageFailed={onPendingMessageAppeared}
-              lastActivityAt={session?.lastActivityAt ? new Date(session.lastActivityAt) : null}
-              contextUsage={contextUsage}
-              pendingWakeAt={session?.pendingWakeAt}
-              pendingWakeTaskId={session?.pendingWakeTaskId}
-              pendingWakeNote={session?.pendingWakeNote}
-              pendingWakeSummary={session?.pendingWakeSummary}
-              messageTarget={messageTarget}
-            />
-          </div>
+          <ThreadProvider agentSlug={agentSlug} sessionId={sessionId} canReply={!isViewOnly}>
+            <div className="flex-1 flex flex-col min-h-0">
+              {sessionId && <SessionSearchBar search={search} />}
+              <SessionChatColumn
+                sessionId={sessionId}
+                onSessionCreated={handleSessionCreated ?? onSessionCreated}
+                agentSlug={agentSlug}
+                agentId={session?.agentSlug}
+                pendingUserMessages={getPendingMessages(sessionId)}
+                isViewOnly={isViewOnly}
+                contextPercent={contextPercent}
+                runtimeOptions={session ? pickRuntimeOptions(session) : undefined}
+                onPendingMessageAppeared={onPendingMessageAppeared}
+                onMessageSent={onMessageSent}
+                onMessageUuidAssigned={onMessageUuidAssigned}
+                onMessageFailed={onPendingMessageAppeared}
+                lastActivityAt={session?.lastActivityAt ? new Date(session.lastActivityAt) : null}
+                contextUsage={contextUsage}
+                pendingWakeAt={session?.pendingWakeAt}
+                pendingWakeTaskId={session?.pendingWakeTaskId}
+                pendingWakeNote={session?.pendingWakeNote}
+                pendingWakeSummary={session?.pendingWakeSummary}
+                messageTarget={messageTarget}
+              />
+            </div>
+          </ThreadProvider>
         </WorkflowProvider>
       </FilePreviewProvider>
     </IntegrationSetupDialogHost>

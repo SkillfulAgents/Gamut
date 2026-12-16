@@ -1,3 +1,4 @@
+import { useSessionPath } from '@renderer/context/side-chat-scope'
 import { apiFetch } from '@renderer/lib/api'
 import { useState } from 'react'
 import { Terminal } from 'lucide-react'
@@ -35,6 +36,7 @@ export function ScriptRunRequestItem({
   readOnly,
   onComplete,
 }: ScriptRunRequestItemProps) {
+  const sessionPath = useSessionPath()
   const [status, setStatus] = useState<RequestStatus>('pending')
   const [error, setError] = useState<string | null>(null)
 
@@ -44,7 +46,7 @@ export function ScriptRunRequestItem({
 
     try {
       const response = await apiFetch(
-        `/api/agents/${agentSlug}/sessions/${sessionId}/run-script`,
+        `/api/agents/${agentSlug}/sessions/${sessionPath(sessionId)}/run-script`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -71,7 +73,7 @@ export function ScriptRunRequestItem({
 
     try {
       const response = await apiFetch(
-        `/api/agents/${agentSlug}/sessions/${sessionId}/run-script`,
+        `/api/agents/${agentSlug}/sessions/${sessionPath(sessionId)}/run-script`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

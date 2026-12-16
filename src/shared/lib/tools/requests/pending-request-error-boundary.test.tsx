@@ -2,6 +2,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { SideChatScope } from '@renderer/context/side-chat-scope'
 import { renderWithProviders as render } from '@renderer/test/test-utils'
 
 const mockApiFetch = vi.fn()
@@ -100,6 +101,27 @@ describe('PendingRequestErrorBoundary', () => {
     expect(body.content).toMatch(/malformed/i)
 
     spy.mockRestore()
+  })
+
+  it('dismisses a malformed thread request without starting a new agent turn', async () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const onDismiss = vi.fn()
+    try {
+      render(
+        <SideChatScope.Provider value={{ parent: 'main', child: defaultProps.sessionId }}>
+          <PendingRequestErrorBoundary {...defaultProps} onDismiss={onDismiss}>
+            <Boom />
+          </PendingRequestErrorBoundary>
+        </SideChatScope.Provider>
+      )
+      await userEvent.setup().click(screen.getByTestId('pending-request-error-dismiss'))
+      await waitFor(() => expect(onDismiss).toHaveBeenCalledTimes(1))
+      expect(mockApiFetch).toHaveBeenCalledExactlyOnceWith(
+        '/api/agents/agent-1/sessions/main/side-chats/s-1/interrupt', expect.objectContaining({ method: 'POST' })
+      )
+    } finally {
+      spy.mockRestore()
+    }
   })
 
   it('still clears the card when the network calls fail', async () => {

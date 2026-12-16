@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { Bot } from 'lucide-react'
 import { useInviteCandidates } from '@renderer/hooks/use-invite-candidates'
 import type { AgentAvatar as AgentAvatarData } from '@shared/lib/types/agent-avatar'
@@ -45,9 +45,9 @@ function rank(query: string, name: string, secondary: string): number | null {
  * anyone it could be shared with), alongside the other agents. Teammates
  * exist in auth mode only.
  */
-function useMentionCandidates({ agentSlug = '', members, agents }: ChipContext, query: string): MentionCandidate[] {
+function useMentionCandidates({ agentSlug = '', members, agents, thread }: ChipContext, query: string): MentionCandidate[] {
   const { user, isAuthMode, isAdmin, canAdminAgent } = useUser()
-  const canShare = isAuthMode && (isAdmin || canAdminAgent(agentSlug))
+  const canShare = !thread && isAuthMode && (isAdmin || canAdminAgent(agentSlug))
 
   const search = useInviteCandidates({ kind: 'agent', id: agentSlug }, query, canShare)
   const outsiders = canShare ? search.data : undefined
@@ -73,16 +73,17 @@ function useMentionCandidates({ agentSlug = '', members, agents }: ChipContext, 
       if (score !== null) ranked.push({ candidate: { kind: 'directory', directoryRef: person.directoryRef, name: person.name, email: person.email, image: person.image }, rank: score })
     }
     for (const agent of agents?.values() ?? []) {
-      if (agent.slug === agentSlug || agent.displaySlug === agentSlug) continue
+      const own = agent.slug === agentSlug || agent.displaySlug === agentSlug
+      if (thread ? !own : own) continue
       const score = rank(lowerQuery, agent.name, agent.displaySlug)
-      if (score !== null) ranked.push({ candidate: { kind: 'agent', slug: agent.slug, displaySlug: agent.displaySlug, name: agent.name, avatar: agent.avatar }, rank: score })
+      if (score !== null) ranked.push({ candidate: { kind: 'agent', slug: agent.slug, displaySlug: agent.displaySlug, name: agent.name, avatar: agent.avatar }, rank: thread && !lowerQuery ? -1 : score })
     }
     // Best match first; within a rank, accounts, then directory people, then agents.
     return ranked
       .sort((a, b) => a.rank - b.rank || KIND_ORDER[a.candidate.kind] - KIND_ORDER[b.candidate.kind])
       .slice(0, MAX_CANDIDATES)
       .map(({ candidate }) => candidate)
-  }, [query, members, outsiders, agents, user?.id, agentSlug])
+  }, [query, members, outsiders, agents, user?.id, agentSlug, thread])
 }
 
 function candidateChip(candidate: Exclude<MentionCandidate, { kind: 'directory' }>): Chip {
@@ -114,7 +115,7 @@ export const MentionMenu = forwardRef<ChipPickerHandle, ChipPickerProps>(functio
   const candidates = useMentionCandidates(context, query)
   const [selected, setSelected] = useState(0)
   const picking = useRef(false)
-  const pick = (candidate: MentionCandidate) => {
+  const pick = useCallback((candidate: MentionCandidate) => {
     if (candidate.kind !== 'directory') {
       onPick(candidateChip(candidate))
       return
@@ -124,7 +125,7 @@ export const MentionMenu = forwardRef<ChipPickerHandle, ChipPickerProps>(functio
     directoryChip(candidate, context.agentSlug)
       .then(onPick, (error: unknown) => toast.error(error instanceof Error ? error.message : String(error)))
       .finally(() => { picking.current = false })
-  }
+  }, [onPick, context.agentSlug])
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([])
   useEffect(() => setSelected(0), [query])
   const active = Math.min(selected, Math.max(0, candidates.length - 1))
@@ -154,7 +155,7 @@ export const MentionMenu = forwardRef<ChipPickerHandle, ChipPickerProps>(functio
           return false
       }
     },
-  }), [active, candidates, onDismiss, onPick, context.agentSlug])
+  }), [active, candidates, onDismiss, pick])
 
   if (candidates.length === 0) return null
 
@@ -187,10 +188,8 @@ export const MentionMenu = forwardRef<ChipPickerHandle, ChipPickerProps>(functio
               )}
               onMouseEnter={() => setSelected(index)}
               // Picking must not move focus out of the editor.
-              onMouseDown={(event) => {
-                event.preventDefault()
-                pick(candidate)
-              }}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => pick(candidate)}
             >
               {candidate.kind === 'agent'
                 ? candidate.avatar

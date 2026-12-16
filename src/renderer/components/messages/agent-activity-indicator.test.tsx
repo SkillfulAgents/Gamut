@@ -2,6 +2,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render as renderView, screen, act, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { SideChatScope } from '@renderer/context/side-chat-scope'
+import * as api from '@renderer/lib/api'
 import { AgentActivityIndicator } from './agent-activity-indicator'
 import type { BackgroundTaskRef } from '@renderer/lib/background-task-label'
 import { parsePlatformErrorResponse } from '@shared/lib/llm-provider/platform-error-presentation'
@@ -284,6 +286,18 @@ describe('AgentActivityIndicator', () => {
     mockStreamState.errorPresentation = { severity: 'error', message: '**Routed**', icon: 'info', placement: 'composer' }
     const { container } = render(<AgentActivityIndicator sessionId="s-1" agentSlug="agent-1" />)
     expect(container.innerHTML).toBe('')
+  })
+
+  it('keeps composer errors visible inline for threads with a shared reply composer', () => {
+    mockStreamState.error = 'API Error: 402 insufficient balance'
+    mockStreamState.apiErrorCode = 'billing_error'
+    mockStreamState.errorPresentation = { severity: 'error', message: '**Routed**', icon: 'info', placement: 'composer' }
+    render(
+      <SideChatScope.Provider value={{ parent: 'main', child: 's-1' }}>
+        <AgentActivityIndicator sessionId="s-1" agentSlug="agent-1" />
+      </SideChatScope.Provider>
+    )
+    expect(screen.getByTestId('provider-error-card')).toHaveTextContent('Routed')
   })
 
   it('shows generic error alert when no apiErrorCode', () => {
@@ -1468,6 +1482,18 @@ describe('AgentActivityIndicator computer use', () => {
     const toggle = screen.queryByRole('button', { name: /activity details/i })
     if (toggle && toggle.getAttribute('aria-expanded') !== 'true') await userEvent.click(toggle)
   }
+
+  it('releases the active app through its authorized parent in a thread', async () => {
+    const request = vi.spyOn(api, 'apiFetch').mockResolvedValue(new Response())
+    Object.assign(mockStreamState, { computerUseApp: 'Notes', computerUseAppIcon: null })
+    render(<SideChatScope.Provider value={{ parent: 'main', child: 's-1' }}>
+      <AgentActivityIndicator sessionId="s-1" agentSlug="agent-1" />
+    </SideChatScope.Provider>)
+    await showDetails()
+    await userEvent.click(screen.getByRole('button', { name: /Release Notes/i }))
+    expect(request).toHaveBeenCalledWith('/api/agents/agent-1/sessions/main/side-chats/s-1/computer-use/revoke', { method: 'POST' })
+    request.mockRestore()
+  })
 
   it('shows the app with the agent\'s cursor colour beside it', async () => {
     Object.assign(mockStreamState, { computerUseApp: 'Notes', computerUseAppIcon: null })

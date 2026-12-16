@@ -1,3 +1,4 @@
+import { useSessionPath } from '@renderer/context/side-chat-scope'
 import { apiFetch } from '@renderer/lib/api'
 import { useMemo, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
@@ -52,6 +53,7 @@ export function CapabilityReviewRequestItem({
   readOnly,
   onComplete,
 }: CapabilityReviewRequestItemProps) {
+  const sessionPath = useSessionPath()
   const [status, setStatus] = useState<RequestStatus>('pending')
   const [error, setError] = useState<string | null>(null)
   const { canAdminAgent } = useUser()
@@ -70,7 +72,7 @@ export function CapabilityReviewRequestItem({
     setError(null)
     try {
       const response = await apiFetch(
-        `/api/agents/${agentSlug}/sessions/${sessionId}/capability-review`,
+        `/api/agents/${agentSlug}/sessions/${sessionPath(sessionId)}/capability-review`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

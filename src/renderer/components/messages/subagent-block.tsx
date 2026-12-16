@@ -15,6 +15,7 @@ import { modelSlugFromAgentType } from '@shared/lib/workflows/workflow-schemas'
 import { SubagentAvatar } from '@renderer/components/agents/agent-avatar/subagent-avatar'
 import { useStickToBottom } from './use-stick-to-bottom'
 import { ScrollToBottomButton } from './scroll-to-bottom-button'
+import { useSessionPath } from '@renderer/context/side-chat-scope'
 import { useSessionTray } from '@renderer/context/session-tray-context'
 
 const SUBAGENT_LABEL_CLASS =
@@ -186,9 +187,10 @@ export function SubagentTranscript(props: SubAgentBlockProps & {
     isFetchingOlder,
     olderFailed,
   } = useSubagentMessages(sessionId, agentSlug, subagentId)
+  const sessionPath = useSessionPath()
   const media = useMemo(
-    () => (subagentId ? { agentSlug, sessionId, subagent: { subagentId } } : undefined),
-    [agentSlug, sessionId, subagentId],
+    () => (subagentId ? { agentSlug, sessionId, sessionPath, subagent: { subagentId } } : undefined),
+    [agentSlug, sessionId, sessionPath, subagentId],
   )
   // Only the transcript's first page starts with the task.
   const firstMessage = hasOlder ? undefined : subMessages?.[0]

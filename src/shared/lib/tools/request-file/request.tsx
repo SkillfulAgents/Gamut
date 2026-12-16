@@ -1,3 +1,4 @@
+import { useSessionPath } from '@renderer/context/side-chat-scope'
 import { apiFetch } from '@renderer/lib/api'
 import { uploadFileChunked } from '@renderer/lib/upload'
 import { useState, useRef, useCallback } from 'react'
@@ -28,6 +29,7 @@ export function FileRequestItem({
   readOnly,
   onComplete,
 }: FileRequestItemProps) {
+  const sessionPath = useSessionPath()
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
   const { status, error, submit, setError } = useRequestHandler(onComplete)
   const [isDragOver, setIsDragOver] = useState(false)
@@ -45,12 +47,12 @@ export function FileRequestItem({
     if (!selectedFile) return
     submit(async () => {
       const { path } = await uploadFileChunked<{ path: string }>({
-        url: `/api/agents/${agentSlug}/sessions/${sessionId}/upload-file`,
+        url: `/api/agents/${agentSlug}/sessions/${sessionPath(sessionId)}/upload-file`,
         file: selectedFile,
       })
 
       const provideResponse = await apiFetch(
-        `/api/agents/${agentSlug}/sessions/${sessionId}/provide-file`,
+        `/api/agents/${agentSlug}/sessions/${sessionPath(sessionId)}/provide-file`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -67,7 +69,7 @@ export function FileRequestItem({
   const handleDecline = (reason?: string) => {
     submit(async () => {
       const response = await apiFetch(
-        `/api/agents/${agentSlug}/sessions/${sessionId}/provide-file`,
+        `/api/agents/${agentSlug}/sessions/${sessionPath(sessionId)}/provide-file`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

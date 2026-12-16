@@ -276,7 +276,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
   const isOnline = useIsOnline()
   // The server sends user_typing to its sender too: leave the reader out here,
   // once, so their own typing neither shows nor hides anyone else's.
-  const otherTypingUsers = useMemo(() => typingUsers.filter((typist) => typist.id !== user?.id), [typingUsers, user?.id])
+  const otherTypingUsers = useMemo(() => typingUsers.filter((typist) => !typist.threadId && typist.id !== user?.id), [typingUsers, user?.id])
 
   // Auto-open the drawer to a workflow the moment it launches (once per run, only while
   // still active). On reload there's no workflow_started replay, so completed runs won't

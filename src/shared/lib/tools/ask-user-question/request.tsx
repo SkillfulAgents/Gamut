@@ -1,3 +1,4 @@
+import { useSessionPath } from '@renderer/context/side-chat-scope'
 import { apiFetch } from '@renderer/lib/api'
 
 import { useEffect, useRef, useState } from 'react'
@@ -36,6 +37,7 @@ export function QuestionRequestItem({
   readOnly,
   onComplete,
 }: QuestionRequestItemProps) {
+  const sessionPath = useSessionPath()
   // Track selected options for each question (key is question index)
   // For single select: string (selected label)
   // For multi select: string[] (selected labels)
@@ -161,7 +163,7 @@ export function QuestionRequestItem({
 
   const postAnswer = async (body: Record<string, unknown>, signal: AbortSignal) => {
     const response = await apiFetch(
-      `/api/agents/${agentSlug}/sessions/${sessionId}/answer-question`,
+      `/api/agents/${agentSlug}/sessions/${sessionPath(sessionId)}/answer-question`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

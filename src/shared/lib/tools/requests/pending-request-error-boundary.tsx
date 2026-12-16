@@ -1,5 +1,6 @@
 import { Component, useState, type ErrorInfo, type ReactNode } from 'react'
 import { AlertTriangle } from 'lucide-react'
+import { useIsThreadSession } from '@renderer/context/side-chat-scope'
 import { Button } from '@renderer/components/ui/button'
 import { useInterruptSession, useSendMessage } from '@renderer/hooks/use-messages'
 import { captureRendererException } from '@renderer/lib/error-reporting'
@@ -76,6 +77,7 @@ function PendingRequestErrorFallback({
   agentSlug: string
   onDismiss: () => void
 }) {
+  const inThread = useIsThreadSession(sessionId)
   const interruptSession = useInterruptSession()
   const sendMessage = useSendMessage()
   const [dismissing, setDismissing] = useState(false)
@@ -84,10 +86,9 @@ function PendingRequestErrorFallback({
     if (dismissing) return
     setDismissing(true)
     try {
-      // Interrupt the in-flight request (the agent is blocked awaiting input),
-      // then send feedback so it can correct course on the next turn.
+      // Only a main session can start a new turn directly from the card.
       await interruptSession.mutateAsync({ sessionId, agentSlug })
-      await sendMessage.mutateAsync({ sessionId, agentSlug, content: DISMISS_FEEDBACK })
+      if (!inThread) await sendMessage.mutateAsync({ sessionId, agentSlug, content: DISMISS_FEEDBACK })
     } catch (err) {
       console.error('Failed to dismiss broken request card:', err)
     } finally {
@@ -107,7 +108,9 @@ function PendingRequestErrorFallback({
         <div className="flex-1 min-w-0">
           <p className="font-medium">{"This request couldn't be displayed"}</p>
           <p className="mt-1 text-xs text-amber-700/90 dark:text-amber-300/80">
-            The agent sent a malformed request. Dismiss it to interrupt the agent and let it try again.
+            {inThread
+              ? 'Dismiss the malformed request to stop the agent. Reply in this thread to ask it to try again.'
+              : 'The agent sent a malformed request. Dismiss it to interrupt the agent and let it try again.'}
           </p>
         </div>
       </div>

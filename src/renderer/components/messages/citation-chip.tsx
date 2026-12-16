@@ -1,8 +1,12 @@
+import { readThreadChip } from '@renderer/lib/thread-reference'
+import { useOptionalThread } from '@renderer/context/thread-selection'
+import { removeComposerChip } from './composer-views'
 import { useState } from 'react'
 import { cn } from '@shared/lib/utils'
 import { useNavigate } from '@tanstack/react-router'
 import { toast } from 'sonner'
-import { ArrowUpRight, Check, Copy, Quote } from 'lucide-react'
+import { ArrowUpRight, Check, Copy, Quote, X } from 'lucide-react'
+import { MessagesCircleIcon } from '@renderer/components/threads/messages-circle-icon'
 import type { Element, ElementContent, Root } from 'hast'
 import { SKIP, visit } from 'unist-util-visit'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
@@ -38,6 +42,7 @@ async function copyCitation(quote: Citation) {
 function Preview({ quote, close }: { quote: Citation; close: () => void }) {
   const [copied, setCopied] = useState(false)
   const navigate = useNavigate()
+  const threads = useOptionalThread()
   const context = excerptContext(quote)
   return (
     <>
@@ -50,10 +55,16 @@ function Preview({ quote, close }: { quote: Citation; close: () => void }) {
         <button type="button" className="inline-flex shrink-0 items-center gap-1 hover:text-foreground"
           onClick={() => {
             close()
+            if (quote.threadId && threads?.sessionId === quote.sessionId && threads.agentSlug === quote.agentSlug) {
+              const chat = threads.side.byId.get(quote.threadId)
+              if (!chat) return toast('Thread unavailable')
+              threads.open({ kind: 'chat', parent: threads.side.parentFor(chat.anchorMessageUuid), id: threads.byChild.get(chat.id) ?? chat.id, excerpt: quote })
+              return
+            }
             void navigate({
               to: '/agents/$slug/sessions/$sessionId',
               params: { slug: quote.agentSlug, sessionId: quote.sessionId },
-              search: { message: quote.messageId },
+              search: quote.threadId ? {sideChatId:quote.threadId} : { message: quote.messageId },
               state: { citation: quote },
             })
           }}>
@@ -65,6 +76,28 @@ function Preview({ quote, close }: { quote: Citation; close: () => void }) {
       </div>
     </>
   )
+}
+
+export function SideChatCard({ chip, sent }: { chip: Chip; sent?: boolean }) {
+  const threads = useOptionalThread()
+  const ref = readThreadChip(chip)
+  const discussion = ref && threads?.discussions.get(ref.discussionId)
+  const status = discussion ? 'Thread' : threads?.loadingHuman ? 'Loading…' : 'Unavailable'
+  const description = 'The main agent can read this thread, including future replies.'
+  function open() {
+    if (!threads || !discussion) return toast('Thread unavailable')
+    threads.open({ kind: 'chat', id: discussion.id, parent: discussion.parent })
+  }
+  return <span data-citation="" data-thread-reference="" className="not-prose inline-flex max-w-[min(420px,100%)] select-none items-center rounded-lg border bg-background align-middle text-xs">
+    <button type="button" className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-3 py-2 text-left hover:bg-muted"
+      title={chip.label + '\n' + description} onClick={open}>
+      <MessagesCircleIcon className="size-4 shrink-0 text-muted-foreground" />
+      <span className="truncate font-medium">{status}{chip.label !== 'Thread' && ' · ' + chip.label}</span>
+      <ArrowUpRight className="size-3.5 shrink-0 text-muted-foreground" />
+    </button>
+    {!sent && <button type="button" className="rounded p-2 text-muted-foreground hover:text-foreground" aria-label="Remove thread reference"
+      onClick={event => removeComposerChip(event.currentTarget)}><X className="size-3.5" /></button>}
+  </span>
 }
 
 export function CitationChip({ chip, sent }: { chip: Chip; sent?: boolean }) {

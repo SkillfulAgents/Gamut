@@ -45,7 +45,7 @@ const mike = { id: 'mike-id', name: 'Mike Smith', email: 'mike@acme.com', image:
 const support = { slug: 'support01x', displaySlug: 'support-agent-support01x', name: 'Support Agent', avatar: null }
 const minutes = { slug: 'minutes01x', displaySlug: 'minutes-bot-minutes01x', name: 'Minutes Bot', avatar: null }
 
-function Editor({ pickers }: { pickers: boolean }) {
+function Editor({ pickers, thread }: { pickers: boolean; thread?: boolean }) {
   const [value, setValue] = useState('')
   const directory = useMentionDirectory(support.slug)
   return (
@@ -55,7 +55,7 @@ function Editor({ pickers }: { pickers: boolean }) {
         onChange={setValue}
         placeholder="Write a message"
         dataTestId="markdown-editor"
-        chipContext={{ agentSlug: support.slug, ...directory }}
+        chipContext={{ agentSlug: support.slug, ...directory, thread }}
         pickers={pickers}
       />
       <output data-testid="markdown-value">{value}</output>
@@ -63,10 +63,10 @@ function Editor({ pickers }: { pickers: boolean }) {
   )
 }
 
-function Composer({ pickers = true }: { pickers?: boolean }) {
+function Composer({ pickers = true, thread }: { pickers?: boolean; thread?: boolean }) {
   return (
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-      <Editor pickers={pickers} />
+      <Editor pickers={pickers} thread={thread} />
     </QueryClientProvider>
   )
 }
@@ -114,6 +114,26 @@ describe('the @ menu', () => {
       `${formatChipMarker({ kind: 'user', referent: 'invited-lee', label: 'Lee Park' })} `,
     ))
     expect(state.invitees).toEqual([{ url: '/api/agents/support01x/access/invitees', body: { directoryRef: { directoryId: 'dir-1', remoteId: 'U5' } } }])
+  })
+
+  it('offers the session agent and current teammates in a thread without inviting anyone', async () => {
+    state.outsiders = [{ kind: 'user', id: 'outsider', name: 'Other', email: 'other@acme.com' }]
+    const user = userEvent.setup()
+    render(<Composer thread />)
+    await user.type(screen.getByTestId('markdown-editor'), '@')
+    expect(listed()).toEqual(['mention-option-agent-support01x', 'mention-option-user-mike-id'])
+    await user.keyboard('{Enter}')
+    expect(screen.getByTestId('agent-mention')).toHaveTextContent('@Support Agent')
+  })
+
+  it('picks the current agent by touch in a standalone thread', async () => {
+    state.isAuthMode = false
+    const user = userEvent.setup()
+    render(<Composer thread />)
+    await user.type(screen.getByTestId('markdown-editor'), '@')
+    expect(listed()).toEqual(['mention-option-agent-support01x'])
+    await user.pointer([{ keys: '[TouchA]', target: options()[0] }])
+    await waitFor(() => expect(screen.getByTestId('agent-mention')).toHaveTextContent('@Support Agent'))
   })
 
   it('lists teammates and agents together, never you or this agent', async () => {
