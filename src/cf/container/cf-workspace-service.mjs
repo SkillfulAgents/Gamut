@@ -311,7 +311,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
   // 'changed' when the file is no longer as the look found it; 'refused' when the store cannot hold
   // the entry (a path longer than an R2 key). Fails when the store did not keep a file that is still
   // as the look found it.
-  async function put(rel, entry) {
+  async function put(rel, entry, copy) {
     const sent = createHash('sha256')
     let request = { headers: { 'x-mode': entry.mode?.toString(8) } }
     if (entry.kind === 'symlink') request = { headers: { 'x-link': encodeURIComponent(entry.target) } }
@@ -320,7 +320,10 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       request.headers['x-content-length'] = String(entry.size)
       // Only the bytes the look found, streamed: a file that is added to meanwhile (a session's
       // transcript) is saved as it was, and whole with the next batch.
-      if (entry.size > 0) {
+      if (copy) {
+        request.headers['x-copy-from'] = encodeURIComponent(copy.from)
+        request.headers['x-copy-version'] = copy.version
+      } else if (entry.size > 0) {
         const stream = fs.createReadStream(path.join(WORKSPACE, rel), { end: entry.size - 1 })
         Object.assign(request, { body: Readable.toWeb(Readable.from(hashing(stream, sent))), duplex: 'half' })
       }
@@ -353,7 +356,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       // one tick of the file system's clock keeps every stat field, so the bytes are compared too.
       const now = await fs.promises.stat(path.join(WORKSPACE, rel)).catch(() => null)
       if (!now?.isFile() || !unchanged(entry, seen(now))) return 'changed'
-      const digest = sent.digest('hex')
+      const digest = copy?.digest ?? sent.digest('hex')
       if (entry.size > 0 && (await hashOf(rel, entry.size)) !== digest) return 'changed'
       return { version, digest }
     }
@@ -398,7 +401,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
 
   async function findMoves(stores, gone) {
     const left = new Map()
-    for (const [rel, entry] of gone) if (entry.kind === 'file' && entry.version && !left.has(moveId(entry))) left.set(moveId(entry), rel)
+    for (const [rel, entry] of gone) if (entry.kind === 'file' && (mounted ? entry.lower : entry.version) && !left.has(moveId(entry))) left.set(moveId(entry), rel)
     const candidates = []
     for (const [to, entry] of stores) {
       const from = entry.kind === 'file' ? left.get(moveId(entry)) : undefined
@@ -407,7 +410,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       // only after the old leaf above that copy has been removed (saveBatch).
       if (from === undefined || cold.has(to) || hiddenOnRestore(to)) continue
       const before = saved.get(to)
-      if (before && (before.kind !== 'file' || !before.version)) continue
+      if (before && (before.kind !== 'file' || (!mounted && !before.version))) continue
       left.delete(moveId(entry))
       candidates.push({ from, to, entry, toVersion: before?.version ?? null })
     }
@@ -425,9 +428,10 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
         const hash = createHash('sha256')
         for await (const chunk of response.body) hash.update(chunk)
         source.digest = hash.digest('hex')
+        if (mounted) source.version = response.headers.get('x-version')
       }
       try {
-        if (await hashOf(candidate.to, candidate.entry.size) === source.digest) verified.add(candidate)
+        if (source.version && await hashOf(candidate.to, candidate.entry.size) === source.digest) verified.add(candidate)
       } catch (error) {
         if (!GONE_CODES.has(error.code)) throw error
       }
@@ -483,7 +487,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
   const compared = new Map()
   async function scanChanges() {
     const driver = fileURLToPath(new URL('./workspace-delta.py', import.meta.url))
-    const { stdout } = await promisify(execFile)('/usr/bin/python3.10', ['-I', driver, layers.upper], {
+    const { stdout } = await promisify(execFile)('/usr/bin/python3.10', ['-I', driver, layers.upper, layers.lower, WORKSPACE], {
       timeout: 30_000, maxBuffer: 64 * 1024 ** 2,
     })
     const changes = stdout.trim().split('\n').filter(Boolean).map((line) => JSON.parse(line))
@@ -508,7 +512,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
         for (const [key, value] of await scan(layers.lower, EXCLUDED, rel)) before.set(key, value)
       }
     })
-    for (const [rel, entry] of before) if (!saved.has(rel)) saved.set(rel, entry)
+    for (const [rel, entry] of before) if (!saved.has(rel)) saved.set(rel, { ...entry, lower: true })
     for (const [rel, kind] of changes) compared.set(rel, kind === 'parent' ? 'parent' : 'tree')
     return now
   }
@@ -572,11 +576,20 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     }
     // Found gone by the look at its own path, and in the way by a look above it: it waits.
     for (const { rel, entry } of replaced.values()) if (gone.get(rel) === entry) gone.delete(rel)
-    let stored = mounted ? 0 : await move(await findMoves(stores, gone), stores, gone)
+    const moves = await findMoves(stores, gone)
+    const copies = new Map()
+    // The mounted source must stay readable until exit. Stage the destination before removing it.
+    if (mounted) {
+      for (const { from, to } of moves) {
+        const { version, digest } = saved.get(from)
+        copies.set(to, { from, version, digest })
+      }
+    }
+    let stored = mounted ? 0 : await move(moves, stores, gone)
     let changed = 0
     await inPool([...stores], async ([rel, entry]) => {
       // A file removed since the look, or with a folder or a file in its way now, is saved as it is with the next batch.
-      const outcome = await put(rel, entry).catch((error) => (GONE_CODES.has(error.code ?? error.cause?.code) ? 'changed' : Promise.reject(error)))
+      const outcome = await put(rel, entry, copies.get(rel)).catch((error) => (GONE_CODES.has(error.code ?? error.cause?.code) ? 'changed' : Promise.reject(error)))
       if (outcome === 'changed') {
         changed++
         return again(rel)

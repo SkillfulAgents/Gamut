@@ -111,6 +111,25 @@ describe('serveWorkspaceRequest', () => {
     return { r2, object, serve: (req: Request) => serveWorkspaceRequest(req, env as unknown as Env, OBJECT) }
   }
 
+  it('stages a rename from the verified version without changing the mounted layer', async () => {
+    const { r2, serve, object } = serving()
+    r2.seed('old file', 'saved', { mode: '644' }, { version: 'original' })
+    const copy = (source: string, version: string) => serve(request('/held/new', {
+      method: 'PUT', headers: {
+        'x-copy-from': encodeURIComponent(source), 'x-copy-version': version,
+        'x-mode': '644', 'x-content-length': '5',
+      },
+    }))
+    expect((await copy('../outside', 'original')).status).toBe(400)
+    expect((await copy('old file', 'stale')).status).toBe(412)
+    expect(jobsOf(object)).toEqual([])
+    const source = await serve(request('/files/old%20file'))
+    expect(await source.text()).toBe('saved')
+    expect((await copy('old file', source.headers.get('x-version')!)).status).toBe(204)
+    expect(r2.saved()).toEqual(['old file'])
+    expect(r2.text(r2.staged()[0], STAGED)).toBe('saved')
+  })
+
   it('looks up a single entry without walking its siblings or following links', async () => {
     const { r2, serve } = serving()
     r2.seed('tools/run', 'start', { mode: '755' })
@@ -698,6 +717,40 @@ describe('AgentDurableObject with pending jobs on its saved files', () => {
     expect(await new Response(part?.stream).text()).toBe('Lee\n')
     expect(stat).toMatchObject({ size: 14, mode: 0o600 })
     expect(jobsOf(agent.object)).toEqual([])
+  })
+
+  it('replays independent writes concurrently and does not remove a source after a failed write', async () => {
+    const { object, ctx, r2 } = runningAgent(false)
+    const container = { running: true }
+    Object.assign(ctx, { container })
+    r2.seed('source', 'original')
+    for (let i = 0; i < 14; i++) {
+      r2.seed(`staged-${i}`, `contents ${i}`, undefined, { prefix: STAGED })
+      await object.holdChange({ key: `file-${i}`, version: null, staged: `staged-${i}` })
+    }
+    await object.holdChange({ key: 'source', version: null, staged: null })
+    container.running = false
+    let active = 0
+    let peak = 0
+    const get = r2.bucket.get.bind(r2.bucket)
+    const reads = vi.spyOn(r2.bucket, 'get').mockImplementation(async (key) => {
+      peak = Math.max(peak, ++active)
+      try {
+        if (key === `${STAGED}staged-2`) throw new Error('source read failed')
+        return await get(key)
+      } finally {
+        active--
+      }
+    })
+    await expect(object.storedEntry('source')).rejects.toThrow('source read failed')
+    expect(active).toBe(0)
+    expect(peak).toBeGreaterThan(1)
+    expect(peak).toBeLessThanOrEqual(6)
+    expect(r2.text('source')).toBe('original')
+    reads.mockRestore()
+    expect(await object.storedEntry('source')).toBeNull()
+    for (let i = 0; i < 14; i++) expect(r2.text(`file-${i}`)).toBe(`contents ${i}`)
+    expect(jobsOf(object)).toEqual([])
   })
 
   it('retries a failed replay on the next read', async () => {

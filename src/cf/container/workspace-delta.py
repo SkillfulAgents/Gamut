@@ -14,7 +14,14 @@ def origin(path):
         return None
 
 
-def changes(upper):
+def hides_children(upper, lower, merged, path):
+    # A copied directory can inherit the origin tag but hide lower entries without whiteouts.
+    visible = set(os.listdir(os.path.join(upper, path)))
+    visible.update(os.listdir(os.path.join(merged, path)))
+    return any(name not in visible for name in os.listdir(os.path.join(lower, path)))
+
+
+def changes(upper, lower, merged):
     pending = ['']
     while pending:
         folder = pending.pop()
@@ -23,8 +30,7 @@ def changes(upper):
                 path = os.path.join(folder, item.name)
                 mode = item.stat(follow_symlinks=False).st_mode
                 if stat.S_ISDIR(mode):
-                    # OverlayFS copies the original path xattr up with the folder, even on rename.
-                    if origin(item.path) == os.fsencode('/' + path):
+                    if origin(item.path) == os.fsencode('/' + path) and not hides_children(upper, lower, merged, path):
                         pending.append(path)
                         yield path, 'parent'
                     else:
@@ -36,5 +42,5 @@ def changes(upper):
 
 
 if __name__ == '__main__':
-    for change in changes(sys.argv[1]):
+    for change in changes(*sys.argv[1:]):
         print(json.dumps(change))

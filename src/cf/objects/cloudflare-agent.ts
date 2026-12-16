@@ -197,7 +197,7 @@ export async function serveWorkspaceRequest(request: Request, env: Env, objectId
     // A file left in R2 is read in pieces, each a range with both ends.
     const range = BYTE_RANGE.exec(request.headers.get('range') ?? '')
     const object = await workspace.bytes(key, range ? { offset: Number(range[1]), length: Number(range[2]) - Number(range[1]) + 1 } : undefined)
-    return object ? new Response(object.body, { status: range ? 206 : 200 }) : new Response(null, { status: 404 })
+    return object ? new Response(object.body, { status: range ? 206 : 200, headers: { 'x-version': object.version } }) : new Response(null, { status: 404 })
   }
   if (request.method !== 'PUT') return new Response(null, { status: 404 })
   if (!workspace.fits(key)) return new Response('the path is too long to save', { status: 400 })
@@ -235,6 +235,16 @@ export async function serveWorkspaceRequest(request: Request, env: Env, objectId
   const mtimeMs = Number(header('x-mtime')) || undefined
   if (folder) return answer(await store({ path, size: 0, mode, mtimeMs, kind: 'dir' }, null))
   if (!/^\d+$/.test(header('x-content-length'))) return new Response('x-content-length required', { status: 400 })
+  if (held && header('x-copy-from')) {
+    const from = decodedPath(header('x-copy-from'))
+    if (!isWorkspacePath(from) || !header('x-copy-version') || request.body) return new Response(null, { status: 400 })
+    const source = await workspace.bytes(from)
+    if (!source || source.version !== header('x-copy-version') || source.size !== Number(header('x-content-length'))) {
+      await source?.body.cancel()
+      return new Response(null, { status: 412 })
+    }
+    return answer(await workspace.stage({ path, size: source.size, mode, mtimeMs, kind: 'file' }, source.body))
+  }
   let stored: string
   try {
     // R2 keeps the bytes only if they are as many as the container found: the file can change
@@ -1107,13 +1117,23 @@ export class AgentDurableObject extends DurableObject<Env> {
     return this.withStore(() => this.finishJobs())
   }
 
-  /** Runs the pending jobs in the order they were made, each removed once done. For when no container reads the saved files. */
   private async runJobs(): Promise<void> {
     const sql = this.jobs()
-    type Row = { id: number; key: string; version: string | null; staged: string | null; target: string | null; target_version: string | null }
-    for (const { id, key, version, staged, target, target_version } of sql.exec<Row>(`SELECT id, key, version, staged, target, target_version FROM ${JOBS_TABLE} ORDER BY id`).toArray()) {
-      await this.workspace.runJob({ key, version, staged, target, targetVersion: target_version })
-      sql.exec(`DELETE FROM ${JOBS_TABLE} WHERE id = ?`, id)
+    type Row = WorkspaceJob & { id: number }
+    const rows = sql.exec<Row>(`SELECT id, key, version, staged, target, target_version AS targetVersion FROM ${JOBS_TABLE} ORDER BY id`).toArray()
+    const run = async (row: Row) => {
+      await this.workspace.runJob(row)
+      sql.exec(`DELETE FROM ${JOBS_TABLE} WHERE id = ?`, row.id)
+    }
+    // Staged writes are unique per key. Finish each group before the next removal or move.
+    for (let i = 0; i < rows.length;) {
+      if (rows[i].staged === null) {
+        await run(rows[i++])
+        continue
+      }
+      const start = i
+      while (i < rows.length && rows[i].staged !== null) i++
+      await inPool(rows.slice(start, i), run, 6)
     }
   }
 

@@ -1,12 +1,35 @@
 import errno
+import os
 import runpy
+import shutil
 import stat
+import sys
+import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import Mock
 
 Workspace = runpy.run_path(str(Path(__file__).with_name('workspace-fuse.py')))['Workspace']
+
+
+@unittest.skipUnless(sys.platform == 'linux', 'OverlayFS uses Linux extended attributes')
+class DirectoryDeltaTest(unittest.TestCase):
+    def test_copied_origin_does_not_hide_deleted_children(self):
+        changes = runpy.run_path(str(Path(__file__).with_name('workspace-delta.py')))['changes']
+        with tempfile.TemporaryDirectory() as root:
+            lower, upper, merged = (Path(root) / layer for layer in ('lower', 'upper', 'merged'))
+            original = lower / 'data'
+            (original / 'archive').mkdir(parents=True)
+            os.setxattr(original, 'user.gamut.origin', b'/data')
+            (original / 'keep.csv').write_text('keep')
+            (original / 'archive' / 'old.csv').write_text('old')
+            shutil.copytree(original, upper / 'data')
+            shutil.rmtree(upper / 'data' / 'archive')
+            shutil.copytree(upper, merged)
+            self.assertEqual(list(changes(upper, lower, merged)), [('data', 'tree')])
+            (merged / 'data' / 'archive').mkdir()
+            self.assertEqual(dict(changes(upper, lower, merged))['data'], 'parent')
 
 
 class DirectoryCacheTest(unittest.TestCase):

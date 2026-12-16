@@ -294,7 +294,7 @@ export class SavedWorkspace {
   }
 
   /** The bytes of the object at `key`, as the container reads a file it restores or left in R2. */
-  bytes(key: string, range?: { offset: number; length: number }): Promise<{ body: ReadableStream<Uint8Array> } | null> {
+  bytes(key: string, range?: { offset: number; length: number }): Promise<{ body: ReadableStream<Uint8Array>; version: string; size: number } | null> {
     return this.bucket.get(this.files + key, range ? { range } : undefined)
   }
 
