@@ -75,7 +75,7 @@ export class GoogleDriveChangeFeed {
   async revalidate(accountId: string, key: string): Promise<void> {
     const inFlight = this.polls.get(accountId)
     // On Workers a poll another request started cannot be awaited once that request ends: read the folder instead.
-    const poll = inFlight?.request === currentRequest() ? inFlight?.poll : undefined
+    const poll = inFlight && inFlight.request === currentRequest() ? inFlight.poll : undefined
     const feed = this.feeds.get(accountId)
     const listing = this.listings.recent(key, Infinity)
     if (poll && feed && listing && listing.checkedAt >= feed.coveredFrom && this.listings.cached(key) === undefined) await poll

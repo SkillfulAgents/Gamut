@@ -113,7 +113,7 @@ export class RemoteListingCache<T> {
     const pending = this.pending.get(key)
     const request = currentRequest()
     // On Workers a read another request started fails here once that request ends, so read again instead.
-    if (pending?.request === request) return pending.promise
+    if (pending && pending.request === request) return pending.promise
     const token = Symbol()
     const promise = (async () => {
       const readAt = Date.now()
