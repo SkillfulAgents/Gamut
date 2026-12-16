@@ -145,6 +145,17 @@ describe('MessageItem', () => {
     const mike = { kind: 'user' as const, id: 'mike-id', name: 'Mike Smith', email: 'mike@acme.com' }
     const billing = { kind: 'agent' as const, slug: 'billing-agent-k3j4h5g6f7', name: 'Billing Agent' }
 
+    it('resolves a current quote against the original session when viewing a fork', () => {
+      const text = appendCitations('Check 〔quote-1〕', new Map([
+        ['〔quote-1〕', captureExcerpt({ agentSlug: 'piper', sessionId: 'parent', messageId: 'm' }, 'Monday', 0, 6)],
+      ]), () => 'current')
+      const content = { text, forkedFromSessionId: 'parent' }
+      render(<MessageItem message={createUserMessage({ content })} agentSlug="piper" sessionId="fork" />)
+      const chip = screen.getByTestId('message-user').querySelector('[data-citation]')
+      expect(chip).toHaveTextContent('Monday')
+      expect(decodeURIComponent(chip!.getAttribute('data-chip')!)).toContain('"sessionId":"parent"')
+    })
+
     it('renders each queued send with its own quote and only the names tagged in that send', () => {
       const send = (day: string) => appendCitations('@Mike Smith 〔quote-1〕', new Map([
         ['〔quote-1〕', captureExcerpt({ agentSlug: 'piper', sessionId: 's', messageId: day }, day, 0, day.length)],

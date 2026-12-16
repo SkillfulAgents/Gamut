@@ -284,6 +284,18 @@ describe('transformMessages', () => {
       expect(asMessage(result[0]).content.text).toBe('First Second')
     })
 
+    it('keeps the original session for relative quotes in copied turns', () => {
+      const text = appendCitations('Check 〔quote-1〕', new Map([
+        ['〔quote-1〕', { version: 1, agentSlug: 'piper', sessionId: 'parent', messageId: 'm',
+          text: 'Monday', start: 0, end: 6, before: 0, after: 0 }],
+      ]), () => 'current')
+      const entry = createUserMessage('copy', text, undefined, {
+        forkedFrom: { sessionId: 'parent', messageUuid: 'original' },
+      })
+      expect(asMessage(transformMessages([entry])[0]).content).toEqual({ text, forkedFromSessionId: 'parent' })
+      expect(userRequestText(entry)).toBe('Check “Monday”')
+    })
+
     it('scopes quotes, names and uploads to each queued send in a single runtime turn', () => {
       const send = (id: string, text: string) => appendMentions(
         appendCitations(appendAttachedFiles('@Sam check 〔quote-1〕', ['/' + id]), new Map([
