@@ -60,6 +60,8 @@ export interface HostCalls {
   hostScript: { request: { script: string; scriptType: string }; response: HostScriptOutput }
   /** Answer a request_login call from the user's vault, or say how to leave it for the user. */
   loginRequest: { request: LoginRequestCall; response: LoginDecision }
+  /** Teammate replies live on the host, outside the agent's transcript. */
+  recentlyDiscussedSessions: { request: { agentSlug: string; sessionIds: string[]; cutoff: number }; response: string[] }
   /** Close the session's waits, or one wait by id. True when a wait was closed. */
   stopSessionWaits: { request: { agentSlug: string; sessionId: string; waitId?: string }; response: boolean }
 }

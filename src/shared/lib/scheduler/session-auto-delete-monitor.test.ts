@@ -4,7 +4,7 @@ import '../agent-actor/local-agent-registry'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { SessionInfo } from '@shared/lib/types/agent'
 import { perTestDatabase } from '@shared/lib/db/testing/per-test-database'
-import { messageAuthor, notifications } from '@shared/lib/db/schema'
+import { messageAuthor, notifications, sessionThreadReplies, user } from '@shared/lib/db/schema'
 import { createNotification } from '@shared/lib/services/notification-service'
 
 const database = perTestDatabase()
@@ -148,6 +148,28 @@ describe('SessionAutoDeleteMonitor', () => {
   // Basic lifecycle
   // --------------------------------------------------------------------------
 
+  it('checks teammate activity again under the deletion guard, without retaining inactive threads', async () => {
+    const agentSlug = 'agent-1'
+    mockGetSettings.mockReturnValue({ app: { autoDeleteInactiveDays: 7 } })
+    mockListAgents.mockResolvedValue([agentFixture(agentSlug)])
+    const old = new Date(Date.now() - 30 * 86_400_000)
+    mockListSessions.mockResolvedValue(['active', 'inactive'].map(id => makeSession(id, old, agentSlug)))
+    await database.db.insert(user).values({ id: 'u', name: 'User', email: 'u@example.test' })
+    const reply = (sessionId: string, createdAt: Date) => database.db.insert(sessionThreadReplies).values({
+      id: sessionId, agentSlug, sessionId, parentMessageUuid: 'm', userId: 'u', text: 'hello', createdAt,
+    })
+    await reply('inactive', old)
+    mockReadSessionMetadata.mockResolvedValueOnce({}).mockImplementationOnce(async () => {
+      // Land a reply after the candidate list was collected.
+      await reply('active', new Date())
+      return {}
+    })
+    await startAndTrigger()
+    expect(mockDeleteSessionsBatch).toHaveBeenCalledTimes(1)
+    expect(mockDeleteSessionsBatch).toHaveBeenCalledWith(expect.anything(), ['inactive'])
+    expect(await database.db.select({ id: sessionThreadReplies.id }).from(sessionThreadReplies)).toEqual([{ id: 'active' }])
+  })
+
   it('does not run cleanup immediately on start', async () => {
     mockListAgents.mockResolvedValue([agentFixture('agent-1')])
     await sessionAutoDeleteMonitor.start()
@@ -200,6 +222,22 @@ describe('SessionAutoDeleteMonitor', () => {
     await startAndTrigger()
 
     expect(mockDeleteSessionsBatch).toHaveBeenCalledWith(expect.objectContaining({ slug: 'test-agent' }), ['old'])
+  })
+
+  it('expires an eligible parent with its children and keeps families with protected members', async () => {
+    const old = new Date(Date.now() - 60 * 86_400_000)
+    mockGetSettings.mockReturnValue({ app: { autoDeleteInactiveDays: 30 } })
+    mockListAgents.mockResolvedValue([agentFixture('test-agent')])
+    const keys = ['active', 'starred', 'pending', 'inactive']
+    mockListSessions.mockResolvedValue(keys.flatMap(id => [makeSession(id, old), makeSession('parent-' + id, old)]))
+    mockReadSessionMetadata.mockResolvedValue(Object.fromEntries(keys.map(id => [id, {
+      starred: id === 'starred', sideChat: { parentSessionId: 'parent-' + id, pending: id === 'pending' },
+    }])))
+    mockActiveIds.mockReturnValue(['active'])
+    await startAndTrigger()
+    expect(mockDeleteSessionsBatch).toHaveBeenCalledTimes(2)
+    expect(mockDeleteSessionsBatch).toHaveBeenNthCalledWith(1, expect.objectContaining({ slug: 'test-agent' }), ['inactive'])
+    expect(mockDeleteSessionsBatch).toHaveBeenNthCalledWith(2, expect.objectContaining({ slug: 'test-agent' }), ['parent-inactive'])
   })
 
   it('uses per-agent override over global default', async () => {

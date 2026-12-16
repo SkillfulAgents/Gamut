@@ -103,7 +103,7 @@ class SessionAutoDeleteMonitor implements Service {
     if (toDelete.length === 0) return
 
     // Lets go of each deleted session's stream too.
-    const deletedIds = await actor.sessions.deleteMany(toDelete)
+    const deletedIds = await actor.sessions.deleteMany(toDelete, cutoff)
 
     // What the host keeps about them, as a single delete removes it. Of
     // `deletedIds`, not `toDelete`: a session whose delete failed still

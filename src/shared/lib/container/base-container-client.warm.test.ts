@@ -120,3 +120,42 @@ describe('BaseContainerClient.warmSession', () => {
     await expect(client.warmSession('session-1')).resolves.toBe(false)
   })
 })
+
+describe('bounded forks', () => {
+  afterEach(async () => {
+    await Promise.all(servers.splice(0).map(server => new Promise<void>(resolve => server.close(() => resolve()))))
+  })
+
+  it('never calls the unbounded route on an old image', async () => {
+    const legacy = vi.fn()
+    const app = olderContainerApp()
+    app.post('/sessions/:id/fork', c => { legacy(); return c.json({ id: 'wrong' }) })
+    const client = new PortClient({ status: 'running', port: await listen(app) })
+    await expect(client.forkSession('session-1', { upToMessageId: crypto.randomUUID(), targetId: crypto.randomUUID() })).resolves.toBeNull()
+    await expect(client.forkSession('session-1', { upToMessageId: null, targetId: crypto.randomUUID() })).resolves.toBeNull()
+    expect(legacy).not.toHaveBeenCalled()
+  })
+
+  it('treats an older fork-through schema as unsupported without trying a full fork', async () => {
+    const app = olderContainerApp()
+    const legacy = vi.fn()
+    app.post('/sessions/:id/fork', c => { legacy(); return c.json({ id: 'wrong' }) })
+    app.post('/sessions/:id/fork-through', c => c.json({ error: 'Invalid fork boundary' }, 400))
+    const client = new PortClient({ status: 'running', port: await listen(app) })
+    await expect(client.forkSession('session-1', { upToMessageId: null, targetId: crypto.randomUUID(), defaults: {} })).resolves.toBeNull()
+    expect(legacy).not.toHaveBeenCalled()
+  })
+
+  it('sends the inclusive boundary and distinguishes a missing parent from an old image', async () => {
+    const app = olderContainerApp()
+    const uuid = crypto.randomUUID()
+    app.post('/sessions/:id/fork-through', async c => {
+      if (c.req.param('id') !== 'known') return c.json({ error: 'Session not found' }, 404)
+      const body = await c.req.json()
+      return c.json({ id: body.upToMessageId === uuid ? body.targetId : 'wrong' })
+    })
+    const client = new PortClient({ status: 'running', port: await listen(app) })
+    await expect(client.forkSession('known', { upToMessageId: uuid, targetId: 'child' })).resolves.toEqual({ id: 'child' })
+    await expect(client.forkSession('gone', { upToMessageId: uuid, targetId: 'child' })).rejects.toThrow('Session not found')
+  })
+})

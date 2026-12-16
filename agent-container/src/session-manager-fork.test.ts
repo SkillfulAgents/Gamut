@@ -24,13 +24,22 @@ vi.mock('./session-persistence', () => ({
     getSession(id: string) { return persisted.get(id) ?? null }
     deleteSession(id: string) { persisted.delete(id) }
     updateLastActivity() {}
-    updateSession() {}
+    updateSession(id: string, update: Record<string, unknown>) {
+      persisted.set(id, { ...persisted.get(id), ...update })
+    }
     addSessionCapabilityGrant() {}
     getAllSessions() { return [...persisted.values()] }
   },
 }))
 vi.mock('./browser-state', () => ({ releaseBrowserSession: () => false }))
-vi.mock('./claude-code', () => ({ ClaudeCodeProcess: class {} }))
+const launches = vi.fn()
+vi.mock('./claude-code', () => ({ ClaudeCodeProcess: class extends EventEmitter {
+  constructor(options: unknown) { super(); launches(options) }
+  async start() {}
+  async sendMessage() {}
+  async dispose() {}
+  isRunning() { return false }
+} }))
 
 import { SessionManager } from './session-manager'
 
@@ -83,6 +92,33 @@ describe('SessionManager.forkSession', () => {
     expect(record.sessionCapabilityGrants).toBeUndefined()
     expect(record.createdAt).not.toBe(source.createdAt)
     expect(persisted.get('src-1')).toEqual(source) // source untouched
+  })
+
+  it('prepares a fresh child with the reserved ID without resuming or copying a partial transcript', async () => {
+    persisted.set('src-1', { ...source, maxTurns: 99, customEnvVars: { OLD: 'stale' } })
+    const id = await manager.forkSession('src-1', { upToMessageId: null, targetId: 'child', defaults: { maxTurns: 3 } })
+    expect(id).toBe('child')
+    expect(sdkFork).not.toHaveBeenCalled()
+    expect(persisted.get('child')).toMatchObject({ sessionId: 'child', model: source.model })
+    expect(persisted.get('child')?.sessionCapabilityGrants).toBeUndefined()
+    expect(persisted.get('child')?.maxTurns).toBe(3)
+    expect(persisted.get('child')?.customEnvVars).toBeUndefined()
+    expect(await manager.getSession('child')).toMatchObject({ id: 'child' })
+    expect(launches).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'child', claudeSessionId: undefined }))
+    await manager.sendMessage('child', 'First request')
+    await manager.stopAll()
+    manager = new SessionManager(workDir, { prewarmEnabled: false, idleEvictionMs: -1, automatedIdleEvictionMs: -1 })
+    expect(await manager.getSession('child')).toMatchObject({ id: 'child' })
+    expect(launches).toHaveBeenLastCalledWith(expect.objectContaining({ sessionId: 'child', claudeSessionId: 'child' }))
+  })
+
+  it('refuses to register an unverified bounded fork', async () => {
+    sdkFork.mockResolvedValue({ sessionId: 'unverified' })
+    await expect(manager.forkSession('src-1', { upToMessageId: 'boundary', targetId: 'unverified' })).rejects.toThrow()
+    expect(sdkFork).toHaveBeenCalledWith('src-1', expect.objectContaining({ dir: '/workspace', upToMessageId: 'boundary', sessionStore: expect.anything() }))
+    expect(sdkDelete).not.toHaveBeenCalled()
+    expect(persisted.has('unverified')).toBe(false)
+    expect(persisted.get('src-1')).toEqual(source)
   })
 
   it('does not inherit isAutomated from the source', async () => {

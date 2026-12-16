@@ -391,7 +391,7 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
         // with them. The target's live sessions take any id they are handed, so
         // a third agent's id would get attached to the target's container here —
         // and the target's transcript written under it.
-        if (!(await target.sessions.isKnown(existingSessionId))) {
+        if (!(await target.sessions.isKnown(existingSessionId, { excludeSideChats: true }))) {
           return fail(404, 'Session not found')
         }
         stage = 'ensure_running'

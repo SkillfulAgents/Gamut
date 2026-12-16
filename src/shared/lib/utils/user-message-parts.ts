@@ -1,3 +1,4 @@
+import { parseReference, parseThreadMention, type SideChatReference, type ThreadMention } from './side-chat-reference'
 import type { ApiMessageContent } from '@shared/lib/types/api'
 import { parseCitations, readableCitations, type Citations } from './citations'
 import { parseAttachedFiles, parseMountedFolders } from './attached-files'
@@ -10,6 +11,8 @@ import { parseSenderPrefix } from './sender-prefix'
 export interface UserMessageParts {
   /** Sender lifted from an escaped "\[sender]: " attribution prefix. */
   sender: string | null
+  sideChatReference?: SideChatReference
+  threadMention?: ThreadMention
   /** The people and agents the message @-mentions, drawn as chips where their names stand. */
   mentions: Mention[]
   citations?: Citations
@@ -32,12 +35,28 @@ export function parseComposerMessage(text: string) {
 }
 
 export function parseUserMessageParts(rawText: string, { liftSender = true } = {}): UserMessageParts {
-  const { sender, cleanText: afterSender } = liftSender ? parseSenderPrefix(rawText) : { sender: null, cleanText: rawText }
+  const shared = parseReference(rawText)
+  const invocation = shared ? null : parseThreadMention(rawText)
+  rawText = shared?.cleanText ?? invocation?.cleanText ?? rawText
+  const { sender, cleanText: afterSender } = liftSender
+    ? parseSenderPrefix(rawText)
+    : { sender: null, cleanText: rawText }
   const { cleanText: afterCitations, citations, mentions, silent } = parseComposerMessage(afterSender)
   const { cleanText: afterFiles, attachedFiles } = parseAttachedFiles(afterCitations)
   const { cleanText: afterFolders, mountedFolders } = parseMountedFolders(afterFiles)
   const { cleanText: text, context: dashboardContext } = parseDashboardCommentContext(afterFolders)
-  return { sender, mentions, ...(citations && { citations }), silent, attachedFiles, mountedFolders, dashboardContext, text }
+  return {
+    ...(shared && { sideChatReference: shared.card }),
+    ...(invocation && { threadMention: invocation.mention }),
+    sender,
+    mentions,
+    ...(citations && { citations }),
+    silent,
+    attachedFiles,
+    mountedFolders,
+    dashboardContext,
+    text,
+  }
 }
 
 /** Each send has its own citation numbering and mention names. */
@@ -55,5 +74,8 @@ export function parseUserSends({ text, sendOffsets }: ApiMessageContent): UserMe
 }
 
 export function readableUserSends(sends: UserMessageParts[]) {
-  return sends.map(send => readableCitations(send.text, send.citations)).filter(Boolean).join('\n')
+  return sends
+    .map((send) => readableCitations(send.text, send.citations))
+    .filter(Boolean)
+    .join('\n')
 }

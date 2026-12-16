@@ -191,6 +191,7 @@ export async function readTailLines(
   maxLines: number,
   signal?: AbortSignal,
   maxBytes = Infinity,
+  lowerBound = 0,
 ): Promise<{ lines: Buffer[]; offsets: number[]; reachedStart: boolean }> {
   signal?.throwIfAborted()
   if (maxLines <= 0) return { lines: [], offsets: [], reachedStart: true }
@@ -209,13 +210,13 @@ export async function readTailLines(
     let chunk = READ_CHUNK_MIN
     let readBytes = 0
 
-    while (pos > 0 && newlineCount <= maxLines && readBytes < maxBytes) {
+    while (pos > lowerBound && newlineCount <= maxLines && readBytes < maxBytes) {
       // Check BEFORE each read (an abort landing during open or a prior
       // iteration must not start another read) and AFTER it (an abort
       // landing while the FINAL chunk is in flight has no next iteration to
       // observe it, and would otherwise still pay for the line scan).
       signal?.throwIfAborted()
-      const chunkSize = Math.min(chunk, pos, maxBytes - readBytes)
+      const chunkSize = Math.min(chunk, pos - lowerBound, maxBytes - readBytes)
       readBytes += chunkSize
       chunk = Math.min(chunk * 2, READ_CHUNK_MAX)
       const chunkStart = pos - chunkSize
@@ -267,7 +268,7 @@ export async function readTailLines(
       offsets.push(pos + start)
     }
 
-    const reachedStart = pos === 0 && !truncated
+    const reachedStart = pos <= lowerBound && !truncated
     if (!reachedStart && lines.length > 0) {
       lines.shift()
       offsets.shift()
@@ -306,13 +307,14 @@ export async function* iterateLinesBackward(
   files: StoreFileOps,
   path: string,
   signal?: AbortSignal,
+  lowerBound = 0,
 ): AsyncGenerator<{ line: Buffer; offset: number }> {
   signal?.throwIfAborted()
   const file = await openOrNull(files, path)
   if (!file) return
 
   try {
-    yield* iterateLinesBackwardFrom(file, await file.size(), signal)
+    yield* iterateLinesBackwardFrom(file, await file.size(), signal, lowerBound)
   } finally {
     await file.close()
   }
@@ -327,6 +329,7 @@ export async function* iterateLinesBackwardFrom(
   file: OpenFile,
   end: number,
   signal?: AbortSignal,
+  lowerBound = 0,
 ): AsyncGenerator<{ line: Buffer; offset: number }> {
   let pos = end
   let chunk = READ_CHUNK_MIN
@@ -342,9 +345,9 @@ export async function* iterateLinesBackwardFrom(
   // them as blanks), matching readTailLines.
   let first = true
 
-  while (pos > 0) {
+  while (pos > lowerBound) {
     signal?.throwIfAborted()
-    const chunkSize = Math.min(chunk, pos)
+    const chunkSize = Math.min(chunk, pos - lowerBound)
     chunk = Math.min(chunk * 2, READ_CHUNK_MAX)
     pos -= chunkSize
     const buf = asBuffer(await file.readAt(pos, chunkSize, signal))
@@ -384,7 +387,7 @@ export async function* iterateLinesBackwardFrom(
     const firstLine = Buffer.concat(carryParts)
     carryParts = []
     carryBytes = 0
-    yield { line: firstLine, offset: 0 }
+    yield { line: firstLine, offset: lowerBound }
   }
 }
 

@@ -7,11 +7,13 @@
  */
 import type { JsonlMessageEntry, JsonlSystemEntry } from '@shared/lib/types/agent'
 import { isTaskNotificationMessage, isToolResultOnlyMessage, messageTextContent, parseCommandMessage } from './message-transform'
+import { appendAttachedFiles } from './attached-files'
 import { isSystemMessageText } from './system-message'
 import { parseUserSends, readableUserSends } from './user-message-parts'
 
 export function userRequestText(
   entry: JsonlMessageEntry | JsonlSystemEntry,
+  options?: { includeAttachedFiles?: boolean },
 ): string | null {
   if (
     entry.type !== 'user' ||
@@ -34,5 +36,8 @@ export function userRequestText(
     content.text = command.args ? `/${command.name} ${command.args}` : `/${command.name}`
   }
 
-  return readableUserSends(parseUserSends(content)).trim() || null
+  const sends = parseUserSends(content)
+  const readable = readableUserSends(sends).trim()
+  if (options?.includeAttachedFiles) return appendAttachedFiles(readable, sends.flatMap(send => send.attachedFiles)) || null
+  return readable || null
 }

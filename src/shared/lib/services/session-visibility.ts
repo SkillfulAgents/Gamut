@@ -28,3 +28,8 @@ export function isHiddenAutomatedSession(meta: SessionMetadata | null | undefine
 export function isAgentIntegrationSession(meta: SessionMetadata | null | undefined): boolean {
   return !!(meta?.isAgentIntegrationSession || meta?.agentIntegrationId || meta?.isChatIntegrationSession || meta?.chatIntegrationId)
 }
+
+/** Side chats are interactive, but discovery and unread state belong to their parent drawer. */
+export function isHiddenFromMainSessions(meta: SessionMetadata | null | undefined): boolean {
+  return !!meta?.sideChat || isHiddenAutomatedSession(meta)
+}

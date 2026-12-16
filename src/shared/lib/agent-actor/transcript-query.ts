@@ -6,7 +6,10 @@ import type { TranscriptEntryQuery } from './types'
 export function matchesTranscriptQuery(query: TranscriptEntryQuery): (entry: JsonlMessageEntry | JsonlSystemEntry) => boolean {
   switch (query.kind) {
     case 'user':
-      return (entry) => entry.type === 'user' && entry.uuid === query.uuid
+      return (entry) => entry.type === 'user' &&
+        (entry.uuid === query.uuid || !!(query.includeMerged && entry.mergedSendUuids?.includes(query.uuid)))
+    case 'message':
+      return (entry) => (entry.type === 'assistant' || entry.type === 'user') && entry.uuid === query.uuid
     case 'assistant':
       return (entry) => entry.type === 'assistant'
     case 'user-request':

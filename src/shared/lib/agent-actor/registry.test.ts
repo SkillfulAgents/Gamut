@@ -49,6 +49,7 @@ vi.mock('./db-session-index-storage', async (importOriginal) => {
 vi.mock('@shared/lib/config/settings', () => ({ getSettings: () => ({}), mutateSettings: vi.fn() }))
 vi.mock('@shared/lib/services/session-service', () => ({
   getSessionMetadata: vi.fn(async () => null),
+  readSessionMetadata: vi.fn(async () => ({})),
   readAgentSlashCommands: vi.fn(async () => []),
   deleteSession: vi.fn(),
   deleteSessionsBatch: vi.fn(),

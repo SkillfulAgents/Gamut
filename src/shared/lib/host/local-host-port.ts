@@ -9,6 +9,7 @@
  * and the global feed are handed over synchronously, as they always were.
  */
 import { createLocalHostPort, type ComputerUseCaller, type HostCallHandlers, type HostEventHandlers, type SessionNotification } from '@shared/lib/agent-actor/host-port'
+import { THREAD_REPLIES_UPDATED_EVENT } from '@shared/lib/session-threads/thread-schema'
 import { globalFeed, type GlobalFeedEvent } from '@shared/lib/notifications/global-feed'
 import { notificationManager } from '@shared/lib/notifications/notification-manager'
 import { trackServerEvent } from '@shared/lib/analytics/server-analytics'
@@ -48,6 +49,17 @@ async function computerUseCaller(caller: ComputerUseCaller): Promise<import('@sh
   }
 }
 
+async function recordDiscard({ agentSlug, sessionId, messageUuid }: Extract<SessionNotification, { kind: 'message_discarded' }>) {
+  const { discardThreadRequest } = await import('@shared/lib/session-threads/thread-service')
+  const row = await discardThreadRequest(agentSlug, sessionId, messageUuid)
+  if (!row) return
+  const { agents } = await import('@shared/lib/agent-actor')
+  const actor = await agents.get(agentSlug)
+  await actor?.messages.broadcastEvent(row.sessionId, {
+    type: THREAD_REPLIES_UPDATED_EVENT, parentMessageUuid: row.parentMessageUuid, userId: row.userId ?? 'local',
+  })
+}
+
 function notify(notification: SessionNotification): Promise<void> {
   switch (notification.kind) {
     case 'session_complete':
@@ -70,7 +82,10 @@ function notify(notification: SessionNotification): Promise<void> {
         notification.reviewKind,
       )
     case 'message_discarded':
-      return notificationManager.withdrawSessionMentions(notification.messageUuid)
+      return Promise.all([
+        notificationManager.withdrawSessionMentions(notification.messageUuid),
+        recordDiscard(notification),
+      ]).then(() => {})
   }
 }
 
@@ -125,6 +140,8 @@ export const localHostCalls: HostCallHandlers = {
   computerUseAppIcon: async ({ app }) => (await import('@shared/lib/computer-use/app-icon')).getAppIconBase64(app),
   hostScript: async ({ script, scriptType }) => (await import('./script')).runHostScript(script, scriptType),
   loginRequest: async (request) => (await import('@shared/lib/browser-vault/login-host')).decideLoginRequest(request),
+  recentlyDiscussedSessions: async ({ agentSlug, sessionIds, cutoff }) =>
+    (await import('@shared/lib/session-threads/thread-service')).recentlyDiscussedSessions(agentSlug, sessionIds, cutoff),
   stopSessionWaits: async ({ waitId, ...waiter }) => (await import('@shared/lib/services/x-agent/wait-notices')).stopWaitsOf(waiter, waitId),
 }
 

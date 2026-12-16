@@ -2371,6 +2371,31 @@ describe('exportAgentFull', () => {
     expect(fs.existsSync(path.join(workspaceDir, 'session-metadata.json'))).toBe(false)
   })
 
+  it('does not export a child created after the metadata snapshot as an ordinary transcript', async () => {
+    const workspace = path.join(testDir, 'agents', 'concurrent-export', 'workspace')
+    writeTranscript(workspace, 'unregistered', '2026-03-01T00:00:00.000Z')
+    const { agentRegistry } = await import('@shared/lib/agent-actor/registry')
+    const { sessions } = agentRegistry.get('concurrent-export')
+    const snapshot = sessions.exportMetadata.bind(sessions)
+    const spy = vi.spyOn(sessions, 'exportMetadata').mockImplementationOnce(async () => {
+      const index = await snapshot()
+      await sessions.register('child', 'Late fork', {
+        sideChat: { parentSessionId: 'unregistered', anchorMessageUuid: crypto.randomUUID(), pending: false },
+      })
+      writeTranscript(workspace, 'child', '2026-03-02T00:00:00.000Z')
+      return index
+    })
+    try {
+      const reader = await openZipFromBuffer(await exportAgentFull('concurrent-export'))
+      const names = reader.entries.map(entry => entry.fileName)
+      reader.close()
+      expect(names).toContain('.claude/projects/-workspace/unregistered.jsonl')
+      expect(names).not.toContain('.claude/projects/-workspace/child.jsonl')
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
   it('takes in a session-metadata.json that appeared after the actor first used its index, and exports one file', async () => {
     const workspaceDir = path.join(testDir, 'agents', 'full-agent', 'workspace')
     fs.mkdirSync(workspaceDir, { recursive: true })
@@ -2839,6 +2864,15 @@ describe('importAgentFromTemplate (full mode)', () => {
     await registerSession(source, 'older', 'Older session', { isScheduledExecution: true, scheduledTaskId: 'task-1' })
     await registerSession(source, 'newer', 'Newer session')
     await updateSessionMetadata(source, 'newer', { starred: true })
+    const sideChat = {
+      parentSessionId: 'newer',
+      anchorMessageUuid: crypto.randomUUID(),
+      sourceBoundaryUuid: crypto.randomUUID(),
+      pending: false,
+    }
+    const creationSetup = { userId: 'user', initialMessageUuid: crypto.randomUUID() }
+    fs.writeFileSync(path.join(sessionsDir, 'child.jsonl'), JSON.stringify({ type: 'user', uuid: creationSetup.initialMessageUuid }))
+    await registerSession(source, 'child', 'Child', { sideChat, creationSetup })
     const before = await listSessions(source)
     const zip = await exportAgentFull('sessions-source')
 
@@ -2848,6 +2882,8 @@ describe('importAgentFromTemplate (full mode)', () => {
     const copy = createLocalSessionStore('sessions-copy')
     expect(await listSessions(copy)).toEqual(before.map((session) => ({ ...session, agentSlug: 'sessions-copy' })))
     expect(await readSessionMetadata(copy)).toEqual(await readSessionMetadata(source))
+    expect((await readSessionMetadata(copy)).child).toMatchObject({ sideChat, creationSetup })
+    expect((await listSessions(copy, { excludeAutomated: true })).map(s => s.id)).toEqual(['newer'])
   })
 
   it('takes no session metadata from a template import', async () => {

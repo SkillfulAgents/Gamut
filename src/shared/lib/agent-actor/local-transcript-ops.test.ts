@@ -94,6 +94,21 @@ describe('local transcript ops — containment', () => {
     }
   })
 
+  it('cannot follow a subagent ID or link from a child to another session of the same agent', async () => {
+    const parentDir = path.join(sessionsDirOf(dataDir, AGENT), 'parent', 'subagents')
+    await fs.promises.mkdir(parentDir, { recursive: true })
+    const inherited = path.join(parentDir, 'agent-parent-only.jsonl')
+    await fs.promises.writeFile(inherited, JSON.stringify({ type: 'assistant', private: true }) + '\n')
+    const store = createLocalSessionStore(AGENT)
+    expect(await listSubagents(store, SESSION)).toEqual([])
+    expect(await readSubagentTranscript(store, SESSION, 'parent-only')).toEqual([])
+    await fs.promises.symlink(path.relative(subagentsDir, inherited), path.join(subagentsDir, 'agent-alias.jsonl'))
+    expect(await codeOf(subagentTranscriptFile(store, SESSION, { subagentId: 'alias' }))).toBe('not-found')
+    await fs.promises.rm(subagentsDir, { recursive: true })
+    await fs.promises.symlink(path.relative(path.dirname(subagentsDir), parentDir), subagentsDir)
+    expect(await listSubagents(store, SESSION)).toEqual([])
+  })
+
   it("a link planted in the subagents directory does not read another agent's transcript", async () => {
     await fs.promises.symlink(otherTranscript, path.join(subagentsDir, 'agent-x.jsonl'))
 

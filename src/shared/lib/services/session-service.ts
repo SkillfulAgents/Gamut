@@ -50,10 +50,11 @@ import {
   sortSessionsByActivity,
   type SessionActivityFields,
 } from '@shared/lib/session-ordering'
+import { childMessage, restoreSideChatSend } from './side-chat-context'
 import { replaceInlineMediaWithRefs } from './session-media'
 import { formatPageCursor, parsePageCursor } from './session-page-cursor'
 import { sessionMetadataHolds } from './session-metadata-holds'
-import { isHiddenAutomatedSession, sessionOrigin } from './session-visibility'
+import { isHiddenFromMainSessions, sessionOrigin } from './session-visibility'
 import type { SlashCommandInfo } from '@shared/lib/container/types'
 import {
   SessionInfo,
@@ -62,7 +63,6 @@ import {
   JsonlEntry,
   JsonlMessageEntry,
   JsonlSystemEntry,
-  JsonlAttachmentEntry,
   isQueuedUserPrompt,
   ContentBlock,
 } from '@shared/lib/types/agent'
@@ -146,8 +146,8 @@ export const NEW_SESSION_GRACE_MS = 60 * 60 * 1000
 // ============================================================================
 
 /** What the app keeps about every session of the agent, by session id. */
-export async function readSessionMetadata(store: SessionStore): Promise<SessionMetadataMap> {
-  return store.index.metadata()
+export async function readSessionMetadata(store: SessionStore, sideChatsOf?: string): Promise<SessionMetadataMap> {
+  return store.index.metadata(sideChatsOf)
 }
 
 /**
@@ -295,10 +295,10 @@ function isMessageEntry(entry: JsonlEntry): entry is JsonlMessageEntry {
  * the agent acted on them. Returns the entry unchanged when it isn't a
  * user-typed queued command (task notifications, meta/system injections).
  */
-function normalizeQueuedCommandEntry(entry: JsonlEntry): JsonlEntry {
-  if (!isQueuedUserPrompt(entry)) return entry
+export function normalizeQueuedCommandEntry(entry: JsonlEntry): JsonlEntry {
+  if (!isQueuedUserPrompt(entry)) return entry.type === 'user' ? restoreSideChatSend(entry) : entry
   const { attachment, forkedFrom } = entry
-  return {
+  return restoreSideChatSend({
     type: 'user',
     // source_uuid is the CLI's queue-entry id; prefer it since it's also the
     // uuid the SDK uses when replaying this message on session resume.
@@ -313,7 +313,7 @@ function normalizeQueuedCommandEntry(entry: JsonlEntry): JsonlEntry {
     isQueuedCommand: true,
     // The fork stamp sits on the attachment line; the rebuilt message keeps it.
     ...(forkedFrom && { forkedFrom }),
-  } satisfies JsonlMessageEntry
+  })
 }
 
 // A stored createdAt is a bare string (sessionMetadataSchema is lenient by
@@ -389,6 +389,9 @@ function metadataOnlySession(
   now: number,
 ): 'new' | 'orphaned' | 'unregistered' {
   if (!meta?.createdAt) return 'unregistered'
+  // Missing files cannot disprove acceptance after a lost acknowledgement.
+  // Removing this receipt would allow a retry to run the same tools again.
+  if (meta.sideChat?.pending && meta.creationSetup) return 'new'
   const createdAt = parseStoredDate(meta.createdAt)
   if (!createdAt) return 'new'
   return now - createdAt.getTime() > NEW_SESSION_GRACE_MS ? 'orphaned' : 'new'
@@ -476,6 +479,7 @@ export type SessionSortBy = 'last_activity_at'
 export const SESSIONS_LIST_MAX_LIMIT = 100
 
 export interface ListSessionsOptions {
+  excludeSideChats?: boolean
   excludeAutomated?: boolean
   sortBy?: SessionSortBy
   limit?: number
@@ -537,9 +541,10 @@ export async function listSessions(
   const orphaned: string[] = []
   const now = Date.now()
   for (const entry of await store.index.entries()) {
+    if (options?.excludeSideChats && entry.meta?.sideChat) continue
     const session = sessionOfEntry(store.slug, entry, now)
     if (session === 'orphaned') orphaned.push(entry.sessionId)
-    else if (session && !(options?.excludeAutomated && isHiddenAutomatedSession(entry.meta))) sessions.push(session)
+    else if (session && !(options?.excludeAutomated && isHiddenFromMainSessions(entry.meta))) sessions.push(session)
   }
   pruneOrphanedSessions(store, orphaned)
 
@@ -568,7 +573,7 @@ export async function listSessionsByIds(
         if (!isSessionIdWellFormed(sessionId)) return null
         const entry = await store.index.entry(sessionId)
         const meta = entry?.meta ?? undefined
-        if (options?.excludeAutomated && isHiddenAutomatedSession(meta)) return null
+        if (options?.excludeAutomated && isHiddenFromMainSessions(meta)) return null
         let stat: Awaited<ReturnType<typeof store.files.stat>>
         try {
           stat = await store.files.stat(transcriptPath(store, sessionId))
@@ -865,7 +870,8 @@ async function readTransformedTail(
    * default keeps them inline, which is what pre-`media=ref` clients expect. */
   media?: boolean,
   forkRows?: ForkOwnRows,
-  maxBytes?: number
+  maxBytes?: number,
+  child?: TranscriptFile['child']
 ): Promise<{
   transformed: TransformedItem[]
   entries: (JsonlMessageEntry | JsonlSystemEntry)[]
@@ -873,7 +879,7 @@ async function readTransformedTail(
   /** The line limit, not the byte limit, ended the read before the file start. */
   lineCapped: boolean
 }> {
-  const { lines, offsets, reachedStart } = await readTailLines(store.files, jsonlPath, maxLines, signal, maxBytes)
+  const { lines, offsets, reachedStart } = await readTailLines(store.files, jsonlPath, maxLines, signal, maxBytes, child?.offset)
   const lineCapped = !reachedStart && lines.length >= maxLines
   // An abort landing on the last chunk read still saves the parse/transform
   // below — on large transcripts that is seconds of synchronous work.
@@ -883,7 +889,8 @@ async function readTransformedTail(
     const line = lines[i]!
     const parsed = parseJsonlLine<JsonlEntry>(line)
     if (!parsed) continue
-    const normalized = normalizeQueuedCommandEntry(parsed)
+    const normalized = transcriptRow(parsed, child)
+    if (!normalized) continue
     const own = forkRows?.classify(normalized) ?? 'keep'
     if (own === 'restart') entries.length = 0
     if (own !== 'keep') continue
@@ -1091,7 +1098,7 @@ function classifyExtensionRow(
  * match and re-anchors on every deeper verified occurrence (a resume-replayed
  * transcript otherwise paginates in a cycle, serving the same pages forever).
  * Between matches, lines are only JSON-parsed when their raw bytes contain
- * the quoted cursor id — the search is memchr, not a parse of the transcript.
+ * the cursor id (a queued id can be inside a send marker) — the search is memchr, not a parse of the transcript.
  *
  * When counting stops on a system entry, the scan extends through the rest of
  * the contiguous system run: the transform reorders adjacent system items
@@ -1105,6 +1112,7 @@ async function scanMessagesPageWindow(
     limit: number
     cursor?: string
     cursorOffset?: number
+    child?: TranscriptFile['child']
     byteBudget: number
     signal?: AbortSignal
     /** `'shallowest'`: anchor at the newest verified occurrence of the cursor
@@ -1114,15 +1122,17 @@ async function scanMessagesPageWindow(
     anchor?: 'deepest' | 'shallowest'
   }
 ): Promise<PageWindowScan> {
-  const { limit, cursor, cursorOffset, byteBudget, signal } = opts
+  const { limit, cursor, cursorOffset, byteBudget, signal, child } = opts
+  const lowerBound = child?.offset ?? 0
   const seeking = cursor !== undefined && cursorOffset !== undefined
   // A seek anchors on the validated row only: a deeper copy of the same uuid
   // is a replayed row's original, and re-anchoring on it would skip the
   // history between the two.
   const anchorOnce = opts.anchor === 'shallowest' || seeking
   const hardCap = byteBudget * MESSAGES_PAGE_HARD_CAP_FACTOR
-  const cursorNeedle = cursor !== undefined ? Buffer.from(JSON.stringify(cursor)) : null
+  const cursorNeedle = cursor !== undefined ? Buffer.from(JSON.stringify(cursor).slice(1, -1)) : null
   const stale: PageWindowNotFound = { found: false, reachedStart: false, stale: true }
+  if (seeking && cursorOffset < lowerBound) return stale
   // A seek walks back from the cursor row's end, and finds the grace end
   // forward, since the lines above the row are never walked. One open serves
   // both forward reads and the walk: on network storage every open and every
@@ -1133,7 +1143,7 @@ async function scanMessagesPageWindow(
     try {
       const size = await file.size()
       const rowEnd = (await lineStartAtOrAfter(file, size, rowStart + 1, signal)) ?? size
-      const walk = iterateLinesBackwardFrom(file, rowEnd, signal)
+      const walk = iterateLinesBackwardFrom(file, rowEnd, signal, lowerBound)
       const first = await walk.next()
       if (first.done) return
       yield first.value
@@ -1145,7 +1155,7 @@ async function scanMessagesPageWindow(
       await file.close()
     }
   }
-  const lines = seeking ? seekLines(cursorOffset) : iterateLinesBackward(store.files, jsonlPath, signal)
+  const lines = seeking ? seekLines(cursorOffset) : iterateLinesBackward(store.files, jsonlPath, signal, lowerBound)
   // Items needed below the cursor (or below EOF): the page plus the head
   // item that slicing sacrifices when the window start may cut it.
   const targetItems = limit + 1
@@ -1165,7 +1175,7 @@ async function scanMessagesPageWindow(
   let linesScanned = 0
   let displayCount = 0
   let windowBytes = 0
-  let startOffset = 0
+  let startOffset = lowerBound
   let anchorOffset: number | undefined
   let hitLineCap = false
   // Conservative default: with nothing counted, treat the head as partial.
@@ -1203,7 +1213,7 @@ async function scanMessagesPageWindow(
 
     if (cursorNeedle && line.includes(cursorNeedle)) {
       const parsed = parseJsonlLine<JsonlEntry>(line)
-      const normalized = parsed !== undefined ? normalizeQueuedCommandEntry(parsed) : undefined
+      const normalized = parsed !== undefined ? transcriptRow(parsed, child) : undefined
       if (
         normalized !== undefined &&
         (normalized as { uuid?: string }).uuid === cursor &&
@@ -1228,7 +1238,7 @@ async function scanMessagesPageWindow(
         endOffset = graceEndOffset(lineOffsets!, offset + line.length + 1)
         continue
       }
-      // A quoted-id byte match inside content or parentUuid parses to a
+      // An id inside content or parentUuid parses to a
       // different uuid — not an occurrence.
     }
     if (seeking && !anchored) return stale
@@ -1236,7 +1246,7 @@ async function scanMessagesPageWindow(
     if (mode === 'searching' || mode === 'settled') continue
 
     const parsed = parseJsonlLine<JsonlEntry>(line)
-    const normalized = parsed !== undefined ? normalizeQueuedCommandEntry(parsed) : undefined
+    const normalized = parsed !== undefined ? transcriptRow(parsed, child) : undefined
 
     if (mode === 'extending') {
       const kind = classifyExtensionRow(normalized, state)
@@ -1350,7 +1360,7 @@ async function scanMessagesPageWindow(
     found: true,
     startOffset,
     endOffset,
-    reachedStart: startOffset === 0,
+    reachedStart: startOffset === lowerBound,
     dropHead: deepestCountedIsGroup,
     readBytes: Math.max(0, (readEnd ?? startOffset) - startOffset),
     anchorOffset,
@@ -1370,7 +1380,8 @@ async function readEntriesRange(
   signal?: AbortSignal,
   media?: boolean,
   chunkBytes?: number,
-  forkRows?: ForkOwnRows
+  forkRows?: ForkOwnRows,
+  child?: TranscriptFile['child']
 ): Promise<{
   entries: (JsonlMessageEntry | JsonlSystemEntry)[]
   /** Line-start offset per uuid, oldest occurrence (the transform's dedupe
@@ -1396,7 +1407,8 @@ async function readEntriesRange(
     lineOffset += line.length + 1
     const parsed = parseJsonlLine<JsonlEntry>(line)
     if (!parsed) continue
-    const normalized = normalizeQueuedCommandEntry(parsed)
+    const normalized = transcriptRow(parsed, child)
+    if (!normalized) continue
     const own = forkRows?.classify(normalized) ?? 'keep'
     if (own === 'restart') {
       entries.length = 0
@@ -1446,6 +1458,14 @@ export interface TranscriptFile {
   label: string
   /** A subagent's transcript: when the subagent is a fork, it opens with rows it inherited. */
   subagent?: boolean
+  /** A verified child starts at this byte of the real file. Cursor and media offsets stay absolute. */
+  child?: { first: string; offset: number }
+}
+
+function transcriptRow(raw: JsonlEntry, child?: TranscriptFile['child']) {
+  const row = normalizeQueuedCommandEntry(raw)
+  if (!child) return row
+  return row.type === 'user' || row.type === 'assistant' ? childMessage(row, child.first) : undefined
 }
 
 function sessionTranscriptFile(store: SessionStore, sessionId: string): TranscriptFile {
@@ -1484,7 +1504,7 @@ export async function getTranscriptMessagesPage(
   let rowOffsets: Map<string, number>
   let windowRows: ForkOwnRows | undefined
   try {
-    scan = await scanMessagesPageWindow(store, jsonlPath, { limit, cursor, cursorOffset, byteBudget, signal })
+    scan = await scanMessagesPageWindow(store, jsonlPath, { child: file.child, limit, cursor, cursorOffset, byteBudget, signal })
     signal?.throwIfAborted()
     if (!scan.found && scan.stale) {
       // Deletion, retention or resync rewrote the transcript since the cursor
@@ -1495,7 +1515,7 @@ export async function getTranscriptMessagesPage(
         `in ${file.label}; falling back to the id scan`
       )
       cursorOffset = undefined
-      scan = await scanMessagesPageWindow(store, jsonlPath, { limit, cursor, byteBudget, signal })
+      scan = await scanMessagesPageWindow(store, jsonlPath, { child: file.child, limit, cursor, byteBudget, signal })
       signal?.throwIfAborted()
     }
     if (!scan.found) {
@@ -1519,7 +1539,8 @@ export async function getTranscriptMessagesPage(
       signal,
       opts.media === 'ref',
       readChunkFor(scan.readBytes),
-      windowRows
+      windowRows,
+      file.child
     ))
   } catch (error) {
     if (isAbsentFile(error)) {
@@ -1565,7 +1586,7 @@ export async function getTranscriptMessagesPage(
         `response in ${file.label}; paging from its newest copy`
       )
       try {
-        scan = await scanMessagesPageWindow(store, jsonlPath, { limit, cursor, byteBudget, signal, anchor: 'shallowest' })
+        scan = await scanMessagesPageWindow(store, jsonlPath, { child: file.child, limit, cursor, byteBudget, signal, anchor: 'shallowest' })
         signal?.throwIfAborted()
         if (!scan.found) return { messages: [], nextCursor: null }
         windowRows = forkRows()
@@ -1577,7 +1598,8 @@ export async function getTranscriptMessagesPage(
           signal,
           opts.media === 'ref',
           readChunkFor(scan.readBytes),
-          windowRows
+          windowRows,
+          file.child
         ))
       } catch (error) {
         if (isAbsentFile(error)) return { messages: [], nextCursor: null }
@@ -1717,7 +1739,8 @@ export async function getTranscriptMessagesDelta(
       signal,
       opts.media === 'ref',
       file.subagent ? new ForkOwnRows() : undefined,
-      maxBytes
+      maxBytes,
+      file.child
     )
     // Only the limit that ended the read can let more of the file in: many
     // short rows stop at the line limit long before the byte limit.
@@ -2068,12 +2091,16 @@ export async function sessionExists(
  */
 export async function sessionIsKnown(
   store: SessionStore,
-  sessionId: string
+  sessionId: string,
+  options?: { excludeSideChats?: boolean },
 ): Promise<boolean> {
   if (!isSessionIdWellFormed(sessionId)) return false
   try {
-    if (await transcriptResolves(store, sessionId)) return true
+    const resolves = await transcriptResolves(store, sessionId)
+    if (resolves && !options?.excludeSideChats) return true
     const metadata = await getSessionMetadata(store, sessionId)
+    if (options?.excludeSideChats && metadata?.sideChat) return false
+    if (resolves) return true
     return metadata !== null && metadataOnlySession(metadata, Date.now()) === 'new'
   } catch {
     return false
@@ -2111,13 +2138,14 @@ export async function removeMessage(
   const jsonlPath = transcriptPath(store, sessionId)
   if (!(await transcriptExists(store, jsonlPath))) return false
 
-  // Find the target entry by id. Regular messages match by top-level uuid;
-  // queued (mid-turn) messages surface in the UI with id = the queued_command
-  // attachment's source_uuid (see normalizeQueuedCommandEntry), so match the
-  // underlying attachment entry as well.
-  const matchesTargetId = (e: JsonlEntry): boolean =>
-    ('uuid' in e && e.uuid === messageUuid) ||
-    (e.type === 'attachment' && (e as JsonlAttachmentEntry).attachment?.source_uuid === messageUuid)
+  // Preserve raw and SDK ids and accept the host id shown for a queued share.
+  const matchesTargetId = (e: JsonlEntry): boolean => {
+    if ('uuid' in e && e.uuid === messageUuid) return true
+    if (e.type !== 'attachment') return false
+    if (e.attachment?.source_uuid === messageUuid) return true
+    const entry = normalizeQueuedCommandEntry(e)
+    return entry.type === 'user' && entry.uuid === messageUuid
+  }
 
   // Transcripts run to tens (sometimes hundreds) of MB, so never materialize
   // the whole file: stream once to find the target, once more to collect the

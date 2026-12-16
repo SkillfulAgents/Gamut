@@ -20,6 +20,8 @@ export const sessionMetadataSchema = z
     lastActivity: z.string().min(1),
     // A host delete stopped the process but has not yet confirmed file removal.
     releasedForDeletion: z.boolean().optional(),
+    // Reserved by the host without a transcript to resume on the first send.
+    startFresh: z.boolean().optional(),
     systemPrompt: z.string().optional(),
     availableEnvVars: z.array(z.string()).optional(),
     model: z.string().optional(),
@@ -48,3 +50,15 @@ export const sessionMetadataSchema = z
 export const persistedSessionsFileSchema = z.record(z.string(), z.unknown());
 
 export type SessionMetadata = z.infer<typeof sessionMetadataSchema>;
+
+// The host supplies the current agent limits, even when the parent started
+// under different settings. Never accept session grants or arbitrary metadata.
+export const boundedForkSchema = z.object({
+  upToMessageId: z.string().uuid().nullable(),
+  targetId: z.string().uuid(),
+  defaults: sessionMetadataSchema.pick({
+    maxTurns: true, maxOutputTokens: true, maxThinkingTokens: true,
+    maxBudgetUsd: true, availableEnvVars: true, customEnvVars: true,
+  }).strict().optional(),
+}).strict();
+export type BoundedFork = z.infer<typeof boundedForkSchema>;

@@ -37,7 +37,10 @@ const WORKFLOW_RUN_ID = /^wf_[\w-]+$/
  */
 async function reallyInsideWorkspace(store: SessionStore, target: string): Promise<string> {
   try {
-    await store.files.resolve(target)
+    // A subagent belongs only to the session whose directory holds it.
+    // A link into a different session can stay inside the same workspace.
+    const real = await store.files.resolve(target)
+    if (real !== null && real !== target) throw new WorkspaceFileError('not-found')
   } catch (error) {
     if (error instanceof WorkspaceFileError) throw new WorkspaceFileError('not-found')
     throw error

@@ -30,6 +30,7 @@ import type { XAgentReviewRequest } from '@shared/lib/proxy/x-agent-review'
 import type { AgentAvatar } from '@shared/lib/types/agent-avatar'
 import type {
   ContainerInfo,
+  BoundedFork,
   ContainerSession,
   CreateSessionOptions,
   HealthCheckResult,
@@ -393,7 +394,7 @@ export interface SessionOps {
   /** `sessionExists` */
   exists(sessionId: string): Promise<boolean>
   /** `sessionIsKnown` */
-  isKnown(sessionId: string): Promise<boolean>
+  isKnown(sessionId: string, options?: { excludeSideChats?: boolean }): Promise<boolean>
   /** `isSessionRegistered` */
   isRegistered(sessionId: string): Promise<boolean>
   /** `registerSession` */
@@ -406,13 +407,21 @@ export interface SessionOps {
    * Delete each idle session after its writer has stopped, holding its delivery queue through file removal.
    * Active sessions and sessions whose release cannot be confirmed are kept. Returns the ids deleted.
    */
-  deleteMany(sessionIds: string[]): Promise<string[]>
+  deleteMany(sessionIds: string[], inactiveBefore?: number): Promise<string[]>
+  /** Keep child transcript paths private without transferring metadata over RPC. */
+  isSideChat(sessionId: string): Promise<boolean>
   /** `getSessionMetadata` */
   metadata(sessionId: string): Promise<SessionMetadata | null>
-  /** `readSessionMetadata` — the whole metadata map for the agent. */
-  readMetadata(): Promise<SessionMetadataMap>
+  /** Advance this reader only when the latest visible child turn still matches. */
+  markSideChatRead(sessionId: string, parentSessionId: string, userId: string, throughMessageUuid: string): Promise<boolean>
+  /** `readSessionMetadata` — optionally restricted to the side chats of one parent. */
+  readMetadata(sideChatsOf?: string): Promise<SessionMetadataMap>
   /** `exportSessionMetadata` — the index in its portable form, as a full export carries it. */
-  exportMetadata(): Promise<PortableSessionMetadataMap>
+  exportMetadata(): Promise<{
+    metadata: PortableSessionMetadataMap
+    transcriptsDir: string
+    unregisteredIds: string[]
+  }>
   /** `ingestSessionMetadataFile` — take a `session-metadata.json` an import wrote into the workspace into the index. */
   ingestMetadataFile(): Promise<void>
   /** Record a delivered call on its parent session, atomically merging concurrent calls. */
@@ -470,7 +479,7 @@ export interface SessionOps {
    */
   start(request: StartSessionRequest): Promise<ContainerSession>
   /** `client.forkSession` */
-  fork(sessionId: string): Promise<{ id: string } | null>
+  fork(sessionId: string, bounded?: BoundedFork): Promise<{ id: string } | null>
   /** `client.deleteSession` — the container's copy, not the stored files. */
   deleteLive(sessionId: string): Promise<boolean>
   /** `client.warmSession` — resume the session's CLI ahead of its next message. Best-effort; never throws. */
@@ -499,6 +508,8 @@ export interface SessionOps {
    * so they refetch before their next send.
    */
   broadcastUpdate(sessionId: string): Promise<void>
+  /** Refresh one drawer item on the parent's stream. Never forward a child's message. */
+  notifySideChat(parentSessionId: string, childId: string): Promise<void>
   /**
    * Square the transcript's open tool calls with the session's requests, in
    * one turn: the outcome of each the user already decided, and, while the
@@ -634,6 +645,11 @@ export interface MessageOps {
 
   // Transcript reads and edits — session-service.
 
+  /** One page of visible turns. Shared references additionally pin the inclusive upper bound. */
+  sideChatTurns(sessionId: string, parentSessionId: string, before?: string, throughMessageUuid?: string, assistantOnly?: boolean): Promise<import('@shared/lib/services/side-chat-context').SideChatTurn[]>
+  matchThreadSources(sessionId: string, anchors: string[], search: string): Promise<string[]>
+  /** One bounded handoff for a new side chat, or null for a non-visible anchor. */
+  sideChatContext(sessionId: string, anchorMessageUuid: string): Promise<import('@shared/lib/services/side-chat-context').SideChatContext | null>
   /** `getSessionMessagesWithCompact` */
   withCompact(sessionId: string): Promise<(JsonlMessageEntry | JsonlSystemEntry)[]>
   /** Matching tool uses and results from the complete session. */
@@ -645,10 +661,10 @@ export interface MessageOps {
   /** `getSessionMessagesPage`; with `subagent`, the page of that subagent's transcript. */
   page(
     sessionId: string,
-    opts: { limit: number; cursor?: string; signal?: AbortSignal; byteBudget?: number; media?: 'ref'; subagent?: SubagentTranscriptRef },
+    opts: { limit: number; cursor?: string; signal?: AbortSignal; byteBudget?: number; media?: 'ref'; subagent?: SubagentTranscriptRef; parentSessionId?: string },
   ): Promise<SessionMessagesPage>
   /** `getSessionMessagesDelta`; with `subagent`, the delta of that subagent's transcript. */
-  delta(sessionId: string, opts: { after: string; signal?: AbortSignal; media?: 'ref'; subagent?: SubagentTranscriptRef }): Promise<SessionMessagesDelta>
+  delta(sessionId: string, opts: { after: string; signal?: AbortSignal; media?: 'ref'; subagent?: SubagentTranscriptRef; parentSessionId?: string }): Promise<SessionMessagesDelta>
   /**
    * `findLastSessionEntry`: the last transcript entry `query` names, read
    * from the tail. `endOffset` stops the search at that byte of the transcript.
@@ -669,7 +685,7 @@ export interface MessageOps {
   /** The transcript file's bytes for the debug view, or null when there is no transcript. */
   rawLog(sessionId: string): Promise<{ size: number; stream: ReadableStream<Uint8Array> } | null>
   /** `openMediaBlob` (session-media) — one media item referenced from the transcript, or undefined when it is gone. */
-  media(sessionId: string, ref: MediaRef, signal?: AbortSignal, subagent?: SubagentTranscriptRef): Promise<MediaBlob | undefined>
+  media(sessionId: string, ref: MediaRef, signal?: AbortSignal, scope?: SubagentTranscriptRef | { parentSessionId: string }): Promise<MediaBlob | undefined>
 
   // Fan-out and recovery — the agent's `LiveSessions`.
 
@@ -693,7 +709,9 @@ export interface MessageOps {
 /** Which transcript entry `messages.findLastEntry` looks for. */
 export type TranscriptEntryQuery =
   /** The user message sent with this uuid. */
-  | { kind: 'user'; uuid: string }
+  | { kind: 'user'; uuid: string; includeMerged?: boolean }
+  /** Thread sources can be messages from either side. */
+  | { kind: 'message'; uuid: string }
   /** The last assistant message. */
   | { kind: 'assistant' }
   /** The last message a person wrote (see `userRequestText`). */

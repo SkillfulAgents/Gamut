@@ -45,7 +45,7 @@ export interface SessionIndexEntry {
 export const REMOVE_SESSION = Symbol('remove-session')
 
 /** The metadata fields a session can be looked up by. */
-export type SessionLookupField = 'scheduledTaskId' | 'webhookTriggerId'
+export type SessionLookupField = 'scheduledTaskId' | 'webhookTriggerId' | 'sideChat.parentSessionId'
 
 /**
  * Where an agent's index entries are stored. Every operation is on one
@@ -307,10 +307,16 @@ export class SessionIndex {
   }
 
   /** What the app keeps about every session it knows of. No storage beyond the index is touched. */
-  async metadata(): Promise<SessionMetadataMap> {
+  async metadata(sideChatsOf?: string): Promise<SessionMetadataMap> {
     await this.ready()
-    const entries = await this.storage.list()
-    return Object.fromEntries(entries.flatMap(({ sessionId, meta }) => (meta ? [[sessionId, meta]] : [])))
+    const entries = sideChatsOf === undefined
+      ? await this.storage.list()
+      : await this.storage.findByMeta('sideChat.parentSessionId', sideChatsOf)
+    const matches: [string, SessionMetadata][] = []
+    for (const { sessionId, meta } of entries) {
+      if (meta) matches.push([sessionId, meta])
+    }
+    return Object.fromEntries(matches)
   }
 
   /** Every entry, reconciled with the transcripts directory and carrying all recorded activity. */

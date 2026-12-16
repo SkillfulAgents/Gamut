@@ -18,10 +18,18 @@ describe('matchesTranscriptQuery', () => {
   })
 
   it('finds assistant messages', () => {
+    expect([person, reply].filter(matchesTranscriptQuery({ kind: 'message', uuid: 'a1' }))).toEqual([reply])
+    expect([person, reply].filter(matchesTranscriptQuery({ kind: 'message', uuid: 'u1' }))).toEqual([person])
     expect([person, toolResult, reply].filter(matchesTranscriptQuery({ kind: 'assistant' }))).toEqual([reply])
   })
 
   it('finds what a person wrote, not tool results', () => {
     expect([person, toolResult, reply].filter(matchesTranscriptQuery({ kind: 'user-request' }))).toEqual([person])
   })
+})
+
+it('matches merged send IDs only for readers that resolve the individual block', () => {
+  const merged = { ...person, mergedSendUuids: ['later'] }
+  expect(matchesTranscriptQuery({ kind: 'user', uuid: 'later' })(merged)).toBe(false)
+  expect(matchesTranscriptQuery({ kind: 'user', uuid: 'later', includeMerged: true })(merged)).toBe(true)
 })

@@ -2,6 +2,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   publish: vi.fn(),
+  discard: vi.fn(),
+  withdraw: vi.fn(async () => {}),
+  broadcast: vi.fn(async () => {}),
   afterSessionSettled: vi.fn(),
   sessionStarted: vi.fn(),
   openWidgetRepairSession: vi.fn(async () => ({ started: true, sessionId: 'repair-1' })),
@@ -22,7 +25,9 @@ vi.mock('@shared/lib/agent-integrations/agent-integration-manager', () => ({
   agentIntegrationManager: { sessionStarted: mocks.sessionStarted },
 }))
 vi.mock('@shared/lib/services/x-agent/wait-notices', () => ({ afterCalleeEvent: mocks.afterCalleeEvent, afterCalleeSettled: mocks.afterCalleeSettled }))
-vi.mock('@shared/lib/notifications/notification-manager', () => ({ notificationManager: {} }))
+vi.mock('@shared/lib/notifications/notification-manager', () => ({ notificationManager: { withdrawSessionMentions: mocks.withdraw } }))
+vi.mock('@shared/lib/session-threads/thread-service', () => ({ discardThreadRequest: mocks.discard }))
+vi.mock('@shared/lib/agent-actor', () => ({ agents: { get: async () => ({ messages: { broadcastEvent: mocks.broadcast } }) } }))
 vi.mock('@shared/lib/analytics/server-analytics', () => ({ trackServerEvent: vi.fn() }))
 
 import { localHostPort } from './local-host-port'
@@ -34,6 +39,20 @@ beforeEach(() => {
 })
 
 describe('the local host port: an actor\'s feed events', () => {
+  it('retains a discarded thread reply and refreshes its parent without notifying for ordinary turns', async () => {
+    mocks.discard.mockResolvedValueOnce({ sessionId: 'main', parentMessageUuid: 'discussion', userId: 'member' })
+    localHostPort.send('notification', { kind: 'message_discarded', agentSlug: 'a', sessionId: 'child', messageUuid: 'queued' })
+    await vi.waitFor(() => expect(mocks.broadcast).toHaveBeenCalledWith('main', {
+      type: 'thread_replies_updated', parentMessageUuid: 'discussion', userId: 'member',
+    }))
+    expect(mocks.discard).toHaveBeenCalledWith('a', 'child', 'queued')
+    expect(mocks.withdraw).toHaveBeenCalledWith('queued')
+    localHostPort.send('notification', { kind: 'message_discarded', agentSlug: 'a', sessionId: 'main', messageUuid: 'ordinary' })
+    await vi.waitFor(() => expect(mocks.discard).toHaveBeenCalledTimes(2))
+    expect(mocks.withdraw).toHaveBeenCalledWith('ordinary')
+    expect(mocks.broadcast).toHaveBeenCalledTimes(1)
+  })
+
   it('hands the event to the feed before send returns', () => {
     const event = { type: 'session_active', agentSlug: 'a', sessionId: 's', isActive: true }
 

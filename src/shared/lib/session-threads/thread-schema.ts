@@ -1,0 +1,88 @@
+import { personColorSchema } from '@shared/lib/person-color'
+import { z } from 'zod'
+
+/** Shared threads on messages by either a teammate or the session's agent. */
+
+export const THREAD_REPLY_MAX = 20_000
+/** Faces the reply row draws under the parent message. */
+export const THREAD_SUMMARY_FACES = 3
+
+const userIdSchema = z.string().min(1).max(200)
+
+/** `session_threads.tagged_user_ids`: who the parent message tagged. */
+export const sessionThreadTaggedSchema = z.array(userIdSchema).max(100)
+
+const invocationStatus = z.enum(['pending', 'uncertain', 'delivered', 'failed', 'cancelled'])
+export type ThreadInvocationStatus = z.infer<typeof invocationStatus>
+
+export const threadReplyBodySchema = z.object({
+  anchorMessageUuid: z.uuid(),
+  requestId: z.uuid(),
+  recoverUpload: z.literal(true).optional(),
+  /** Requests initial participation. The host routes follow-ups from the stored child binding. */
+  invokeAgent: z.boolean().optional(),
+  text: z.string().trim().min(1).max(THREAD_REPLY_MAX),
+})
+export const threadReplyAcceptedSchema = z.object({
+  id: z.uuid(),
+  createdAt: z.iso.datetime(),
+  invocationStatus: invocationStatus.optional(),
+  queuedUuid: z.uuid().optional(),
+})
+
+export const threadPersonSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  image: z.string().nullable().optional(),
+  avatarColor: personColorSchema.optional(),
+})
+export type ThreadPerson = z.infer<typeof threadPersonSchema>
+
+export const threadSourceResponseSchema = z.object({
+  message: z.object({
+    id: z.string(),
+    type: z.enum(['user', 'assistant']),
+    sender: threadPersonSchema.extend({ email: z.string() }).optional(),
+    content: z.object({ text: z.string(), sendOffsets: z.array(z.number().int()).optional() }),
+    createdAt: z.string(),
+    toolCalls: z.tuple([]),
+  }),
+})
+
+export const threadReplySchema = z.object({
+  id: z.string(),
+  parentMessageUuid: z.string(),
+  text: z.string(),
+  invokeAgent: z.boolean().optional(),
+  followUp: z.boolean().optional(),
+  invocationStatus: invocationStatus.optional(),
+  queuedUuid: z.uuid().optional(),
+  createdAt: z.string(),
+  /** Null when the person who wrote it is no longer in the directory. */
+  sender: threadPersonSchema.nullable(),
+})
+export type ThreadReply = z.infer<typeof threadReplySchema>
+
+export const threadSummarySchema = z.object({
+  parentMessageUuid: z.string(),
+  anchorMessageUuid: z.string(),
+  childId: z.string().optional(),
+  model: z.string().optional(),
+  replyCount: z.number().int().nonnegative(),
+  unreadCount: z.number().int().nonnegative(),
+  lastReplyId: z.string(),
+  lastReplyAt: z.string(),
+  /** A bounded preview of the latest reply. */
+  lastReplyText: z.string(),
+  /** The latest people to reply, newest first, at most THREAD_SUMMARY_FACES. */
+  repliers: z.array(threadPersonSchema),
+})
+export type ThreadSummary = z.infer<typeof threadSummarySchema>
+
+export const threadSummariesResponseSchema = z.object({ threads: z.array(threadSummarySchema) })
+export const threadRepliesResponseSchema = z.object({ replies: z.array(threadReplySchema), before: z.string().nullable() })
+export const threadReplyQuerySchema = z.object({ before: z.uuid().optional() })
+export const threadReadBodySchema = z.object({ throughReplyId: z.uuid() })
+
+/** The session stream event that tells every viewer a thread changed. */
+export const THREAD_REPLIES_UPDATED_EVENT = 'thread_replies_updated'

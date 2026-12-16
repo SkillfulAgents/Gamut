@@ -207,7 +207,7 @@ export async function getTargetSessions(
 
   let allSessions = excludeAutomated && !alsoIncludeHidden
     ? await target.sessions.list({ excludeAutomated: true })
-    : await target.sessions.list()
+    : await target.sessions.list({ excludeSideChats: true })
   if (excludeAutomated && alsoIncludeHidden) {
     const metadata = await target.sessions.readMetadata()
     allSessions = allSessions.filter((session) => {
@@ -278,7 +278,7 @@ export async function getTargetTranscript(
   if (!policy.allowed) return fail(403, policy.reason ?? 'Forbidden')
 
   // Validate the target/session pair before reading either live state or the transcript.
-  if (!(await target.sessions.isKnown(sessionId))) {
+  if (!(await target.sessions.isKnown(sessionId, { excludeSideChats: true }))) {
     return fail(404, 'Session not found')
   }
 
@@ -328,7 +328,7 @@ export async function openDeliveredFile(
   if (!(await callerHasRoleOnTarget(caller, targetSlug, 'viewer'))) {
     return fail(403, 'Forbidden: caller has no access to target agent')
   }
-  if (!(await target.sessions.isKnown(sessionId))) {
+  if (!(await target.sessions.isKnown(sessionId, { excludeSideChats: true }))) {
     return fail(404, 'Session not found')
   }
 

@@ -1,4 +1,6 @@
 // @libsql-must-pass
+import type { SessionMetadataMap } from '@shared/lib/types/agent'
+import { AgentLocks } from '../agent-actor/agent-locks'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { perTestDatabase } from '@shared/lib/db/testing/per-test-database'
 
@@ -6,11 +8,25 @@ const database = perTestDatabase()
 vi.mock('@shared/lib/db', () => ({ get db() { return database.db } }))
 
 // Which sessions each agent's actor has: its delete answers whether one was there.
-const actors = vi.hoisted(() => ({ sessions: {} as Record<string, Set<string>> }))
+const actors = vi.hoisted(() => ({
+  sessions: {} as Record<string, Set<string>>,
+  metadata: {} as SessionMetadataMap,
+  fail: '',
+}))
+const locks = new AgentLocks()
 vi.mock('@shared/lib/agent-actor', () => ({
   agents: {
     require: (slug: string) => ({
-      sessions: { delete: async (id: string) => actors.sessions[slug]?.delete(id) ?? false },
+      locks: { acquire: (key: string) => locks.acquire(key), release: (key: string, token: string) => locks.release(key, token) },
+      sessions: {
+        readMetadata: async (parent: string) => Object.fromEntries(Object.entries(actors.metadata)
+          .filter(([, meta]) => meta.sideChat?.parentSessionId === parent)),
+        delete: async (id: string) => {
+          if (id === actors.fail) throw Error('Could not release session')
+          delete actors.metadata[id]
+          return actors.sessions[slug]?.delete(id) ?? false
+        },
+      },
     }),
   },
 }))
@@ -33,6 +49,8 @@ const notified = async () =>
 
 beforeEach(async () => {
   actors.sessions = { agent: new Set(['s1', 's2']), other: new Set(['s1']) }
+  actors.metadata = {}
+  actors.fail = ''
   cancelled.length = 0
   for (const [agentSlug, sessionId] of [['agent', 's1'], ['agent', 's2'], ['other', 's1']]) {
     await database.db.insert(messageAuthor).values({
@@ -60,6 +78,30 @@ describe('deleteSessionAndRecords', () => {
     expect(actors.sessions.other).toEqual(new Set(['s1']))
     expect(await authors()).toEqual(['agent/s2', 'other/s1'])
     expect(await notified()).toEqual(['agent/s2', 'other/s1'])
+  })
+
+  it('deletes committed and pending children before the parent, including all host records', async () => {
+    actors.sessions.agent.add('pending')
+    const lineage = { parentSessionId: 's1', anchorMessageUuid: crypto.randomUUID() }
+    actors.metadata.s2 = { sideChat: { ...lineage, pending: false } }
+    actors.metadata.pending = { sideChat: { ...lineage, pending: true } }
+    await markSessionUnread('agent', 's2', 'reader')
+    expect(await deleteSessionAndRecords('agent', 's1')).toBe(true)
+    expect(actors.sessions.agent).toEqual(new Set())
+    expect(await authors()).toEqual(['other/s1'])
+    expect(await notified()).toEqual(['other/s1'])
+    expect(await database.db.select().from(sessionUnreadMarks).all()).toEqual([])
+    expect(cancelled.map(([, id]) => id)).toEqual(['s2', 'pending', 's1'])
+  })
+
+  it('leaves the parent available when a child cannot be released and allows retry', async () => {
+    actors.metadata.s2 = { sideChat: { parentSessionId: 's1', anchorMessageUuid: crypto.randomUUID(), pending: false } }
+    actors.fail = 's2'
+    await expect(deleteSessionAndRecords('agent', 's1')).rejects.toThrow('Could not release')
+    expect(actors.sessions.agent).toEqual(new Set(['s1', 's2']))
+    actors.fail = ''
+    expect(await deleteSessionAndRecords('agent', 's1')).toBe(true)
+    expect(actors.sessions.agent.size).toBe(0)
   })
 
   it('touches nothing for a session the agent does not have', async () => {

@@ -396,6 +396,17 @@ describe('a session read with its metadata', () => {
     expect(await getSessionWithMetadata(store, 'no-such-session')).toBeNull()
   })
 
+  it('keeps unresolved first-turn receipts beyond orphan cleanup even without a visible transcript', async () => {
+    const requestId = crypto.randomUUID()
+    await store.index.update('uncertain', () => ({
+      createdAt: new Date(Date.now() - 2 * 3_600_000).toISOString(),
+      sideChat: { parentSessionId: 'parent', anchorMessageUuid: crypto.randomUUID(), pending: true },
+      creationSetup: { userId: 'alice', requestId, initialMessageUuid: crypto.randomUUID() },
+    }))
+    expect(await getSessionWithMetadata(store, 'uncertain')).toMatchObject({ metadata: { creationSetup: { requestId } } })
+    expect(await listSessions(store, { excludeSideChats: true })).toEqual([])
+  })
+
   it('carries activity recorded since the last listing', async () => {
     writeTranscript('s1', '2026-11-01T09:00:00Z')
     await registerSession(store, 's1', 'One')

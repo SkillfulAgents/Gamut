@@ -7,6 +7,7 @@ import { Session, SDKMessage, CreateSessionRequest, SendOptions } from './types'
 import { agentCapabilityPoliciesSchema, speedLevelSchema } from './capability-policies';
 import { globalInstructionsSchema } from './global-instructions';
 import { ClaudeCodeProcess, type InterruptScope } from './claude-code';
+import type { BoundedFork } from './session-persistence-schema';
 import { SessionPersistence, type SessionUpdate } from './session-persistence';
 import { EventEmitter } from 'events';
 import * as fs from 'fs';
@@ -22,6 +23,7 @@ import {
 } from './warm-profile';
 import { modelContextWindowsSchema, subagentModelCatalogSchema } from './subagent-model-catalog';
 import { knownPreloadToolsets } from './preload-toolsets';
+import { writeBoundedFork } from './bounded-fork';
 import { restoreSourceTimestamps } from './fork-timestamps';
 import { writeFileAtomic } from './atomic-file';
 
@@ -769,7 +771,9 @@ export class SessionManager extends EventEmitter {
       const process = new ClaudeCodeProcess({
         sessionId,
         workingDirectory: persisted.workingDirectory,
-        claudeSessionId: persisted.claudeSessionId,
+        // For a reserved child without inherited history, the SDK must use
+        // --session-id on the first query and --resume on subsequent queries.
+        claudeSessionId: persisted.startFresh ? undefined : persisted.claudeSessionId,
         userSystemPrompt: persisted.systemPrompt,
         availableEnvVars: persisted.availableEnvVars,
         requiresConnectionRuntime,
@@ -965,7 +969,7 @@ export class SessionManager extends EventEmitter {
    * the new id so the first sendMessage resumes it through resumeSession. No
    * process is started. Returns null for an unknown source.
    */
-  async forkSession(sourceId: string): Promise<string | null> {
+  async forkSession(sourceId: string, fork?: BoundedFork): Promise<string | null> {
     const source = this.persistence.getSession(sourceId);
     if (!source) return null;
 
@@ -978,21 +982,39 @@ export class SessionManager extends EventEmitter {
 
     let newId: string;
     try {
-      ({ sessionId: newId } = await sdkForkSession(source.claudeSessionId, { dir: source.workingDirectory }));
+      if (fork) {
+        newId = fork.targetId;
+        if (this.persistence.getSession(newId)) throw new Error('Session already exists');
+        if (fork.upToMessageId !== null) {
+          await writeBoundedFork(this.projectDir(source.workingDirectory), source.workingDirectory,
+            source.claudeSessionId, fork.upToMessageId, newId);
+        } else if (fs.existsSync(`${this.projectDir(source.workingDirectory)}/${newId}.jsonl`)) {
+          throw new Error('Session transcript already exists');
+        }
+      } else {
+        ({ sessionId: newId } = await sdkForkSession(source.claudeSessionId, { dir: source.workingDirectory }));
+      }
     } catch (error) {
       if (isSdkSessionNotFound(error)) return null;
       throw error;
     }
-    await this.restoreForkTimestamps(source.workingDirectory, source.claudeSessionId, newId).catch((error) =>
-      console.error(`forkSession: timestamp restore for ${newId} failed (non-fatal)`, error),
-    );
-
     const now = new Date().toISOString();
     try {
+      if (!fork) await this.restoreForkTimestamps(source.workingDirectory, source.claudeSessionId, newId).catch(error => console.error(`forkSession: timestamp restore for ${newId} failed (non-fatal)`, error));
       this.persistence.saveSessionChecked({
         ...source,
+        // Absent values in the new defaults explicitly clear prior limits.
+        ...(fork?.defaults && {
+          maxTurns: fork.defaults.maxTurns,
+          maxOutputTokens: fork.defaults.maxOutputTokens,
+          maxThinkingTokens: fork.defaults.maxThinkingTokens,
+          maxBudgetUsd: fork.defaults.maxBudgetUsd,
+          availableEnvVars: fork.defaults.availableEnvVars,
+          customEnvVars: fork.defaults.customEnvVars,
+        }),
         sessionId: newId,
         claudeSessionId: newId,
+        startFresh: fork?.upToMessageId === null || undefined,
         createdAt: now,
         lastActivity: now,
         // Session-scoped grants are per-conversation approvals; a fork starts
@@ -1006,6 +1028,7 @@ export class SessionManager extends EventEmitter {
           : undefined,
       });
     } catch (error) {
+      if (fork?.upToMessageId === null) throw error;
       // Leave nothing on disk: the record did not persist, so the SDK file
       // would be an unowned transcript nobody lists.
       await sdkDeleteSession(newId, { dir: source.workingDirectory }).catch((e) =>
@@ -1079,7 +1102,9 @@ export class SessionManager extends EventEmitter {
     // Human input promotes the session to the interactive eviction class so
     // the conversation doesn't pay a cold restart after every turn.
     const persisted: SessionUpdate = {};
-    if (this.persistence.getSession(sessionId)?.releasedForDeletion) persisted.releasedForDeletion = false;
+    const previous = this.persistence.getSession(sessionId);
+    if (previous?.releasedForDeletion) persisted.releasedForDeletion = false;
+    if (previous?.startFresh) persisted.startFresh = undefined;
     if (expectsResponse && !options?.isAutomated && sessionData.session.metadata?.isAutomated) {
       console.log(`[Session ${sessionId}] Promoting automated session to interactive (human message)`);
       sessionData.session.metadata = { ...sessionData.session.metadata, isAutomated: false };

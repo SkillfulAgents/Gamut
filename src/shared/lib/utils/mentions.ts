@@ -56,6 +56,12 @@ function blockStart(text: string): number {
   return text.startsWith(`${MARKER}\n`) ? 0 : -1
 }
 
+/** A bounded list preview may stop halfway through the structured footer. */
+export function mentionPreview(text: string): string {
+  const start = blockStart(text)
+  return start < 0 ? text : text.slice(0, start).trimEnd()
+}
+
 /**
  * Lift the mentions block off the end of message text. The composer writes it
  * last, so a block with anything after it (one quoted in a code block, say)

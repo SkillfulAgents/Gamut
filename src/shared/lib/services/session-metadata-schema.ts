@@ -120,6 +120,21 @@ export const sessionMetadataSchema = z
     // Fork lineage: the session this one was copied from. Provenance only —
     // a fork is a normal user session, never hidden as automated.
     forkedFromSessionId: z.string().optional(),
+    sideChatActivity: z.object({
+      replyCount: z.number().int().nonnegative(),
+      lastMessageUuid: z.string().uuid(),
+      lastActivity: z.string(),
+      preview: z.string().max(200),
+    }).optional(),
+    sideChatReadCounts: z.record(z.string(), z.number().int().nonnegative()).optional(),
+    sideChat: z.object({
+      parentSessionId: z.string().min(1),
+      anchorMessageUuid: z.string().uuid(),
+      discussionId: z.string().uuid().optional(),
+      sourceBoundaryUuid: z.string().uuid().optional(),
+      pending: z.boolean(),
+      preparing: z.boolean().optional(),
+    }).optional(),
   })
   .loose()
 

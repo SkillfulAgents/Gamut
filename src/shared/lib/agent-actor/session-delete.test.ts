@@ -24,6 +24,7 @@ vi.mock('@shared/lib/utils/file-storage', async (importOriginal) => ({
   getAgentWorkspaceDir: () => dir.workspace,
 }))
 
+import { withSessionLifecycle } from '@shared/lib/services/side-chat-lifecycle'
 import * as sessionService from '@shared/lib/services/session-service'
 import * as errorReporting from '@shared/lib/error-reporting'
 import { LocalAgentActor, type LocalActorParts } from './local-agent-actor'
@@ -303,6 +304,40 @@ describe('deleting a session', () => {
 
     expect(await actor.sessions.deleteMany([OTHER, SESSION, THIRD])).toEqual([OTHER, THIRD])
     expect(await listed(actor)).toEqual([SESSION])
+  })
+
+  it('keeps a parent that gained a side chat after the retention sweep selected it', async () => {
+    const actor = new LocalAgentActor('agent', deps())
+    await seed(actor, SESSION)
+    await seed(actor, OTHER)
+    await seed(actor, THIRD)
+    await actor.sessions.updateMetadata(OTHER, {
+      sideChat: { parentSessionId: SESSION, anchorMessageUuid: OTHER, pending: false },
+    })
+    // A concurrent first send must never wait on, or lose its parent to, the sweep.
+    const deleted = await withSessionLifecycle(actor, THIRD, () => actor.sessions.deleteMany([SESSION, THIRD]))
+    expect(deleted).toEqual([])
+    expect(client.releaseSession).not.toHaveBeenCalled()
+    expect(await actor.sessions.deleteMany([THIRD])).toEqual([THIRD])
+    expect(await actor.sessions.deleteMany([OTHER])).toEqual([])
+    expect(await actor.sessions.deleteMany([SESSION, OTHER])).toEqual([OTHER, SESSION])
+  })
+
+  it('retains the entire discussion if a child is active, locked, or fails to release', async () => {
+    const actor = new LocalAgentActor('agent', deps())
+    for (const id of [SESSION, OTHER, THIRD]) await seed(actor, id)
+    for (const id of [OTHER, THIRD]) await actor.sessions.updateMetadata(id, {
+      sideChat: { parentSessionId: SESSION, anchorMessageUuid: OTHER, pending: false },
+    })
+    const sweep = () => actor.sessions.deleteMany([OTHER, THIRD, SESSION])
+    expect(await withSessionLifecycle(actor, THIRD, sweep)).toEqual([])
+    const active = vi.spyOn(actor.state.sessions, 'isActive').mockImplementation(id => id === THIRD)
+    expect(await sweep()).toEqual([])
+    active.mockRestore()
+    client.releaseSession.mockImplementationOnce(async () => false)
+    expect(await sweep()).toEqual([])
+    expect(new Set(await listed(actor))).toEqual(new Set([SESSION, OTHER, THIRD]))
+    expect(new Set(await sweep())).toEqual(new Set([SESSION, OTHER, THIRD]))
   })
 
   it('auto-delete skips a session that turns active while an earlier one is released', async () => {
