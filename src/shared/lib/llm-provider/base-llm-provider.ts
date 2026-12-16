@@ -1,4 +1,4 @@
-import { createMessageProxy } from './llm-proxy'
+import { createMessageProxy, type NativeConfig } from './llm-proxy'
 import type { ProviderUsage } from './usage-schema'
 import type { LlmProxyConfig } from './llm-proxy-schema'
 import type { OAuthCredential } from './oauth-schema'
@@ -79,7 +79,6 @@ export interface ModelAvailabilityOptions {
 
 export interface AgentRequest {
   request: Request
-  body: Record<string, unknown>
   connectionId: string
   agent: AgentIdentity
   settings: ProviderSettings
@@ -309,20 +308,20 @@ export abstract class BaseLlmProvider {
   async getProxyConfig(): Promise<LlmProxyConfig | undefined> { return undefined }
 
   async sendAgentMessages(input: AgentRequest): Promise<Response> {
-    const config = await this.getProxyConfig()
-    if (!config) return this.sendNative(input)
-    if (input.countTokens) return new Response(null, { status: 404 })
+    const config = await this.getProxyConfig() ?? await this.nativeConfig(input)
+    if (!config) return new Response(null, { status: 401 })
+    if (input.countTokens && config.format !== 'native') return new Response(null, { status: 404 })
     const resolve = this.configuration?.resolveCredential
     const proxy = createMessageProxy({
       llmProviderId: input.connectionId, config,
-      ...(resolve && config.credential.expiresAt !== undefined ? {
+      ...(resolve && config.format !== 'native' && config.credential.expiresAt !== undefined ? {
         refreshCredential: (current, rejected) => resolve(rejected ? current.generation : undefined),
       } : {}),
     })
-    return proxy.send(input.request, input.body)
+    return proxy.send(input.request)
   }
 
-  protected async sendNative({ request, body, agent, settings, countTokens }: AgentRequest) {
+  protected async nativeConfig({ request, agent, settings, countTokens }: AgentRequest): Promise<NativeConfig | null> {
     const env = { ...await this.getContainerEnvVars(agent, settings), ...this.configuration?.runtimeEnv }
     const headers = new Headers({ 'content-type': 'application/json', 'anthropic-version': '2023-06-01' })
     for (const name of ['anthropic-version', 'anthropic-beta', 'user-agent', 'x-app', 'x-claude-code-session-id', 'x-superagent-speed']) {
@@ -338,9 +337,10 @@ export abstract class BaseLlmProvider {
     if (env.SUPERAGENT_AGENT_ID) headers.set('x-superagent-agent-id', env.SUPERAGENT_AGENT_ID)
     if (env.SUPERAGENT_AGENT_NAME) headers.set('x-superagent-agent-name', encodeURIComponent(env.SUPERAGENT_AGENT_NAME))
     const base = env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com'
-    const url = new URL(`${base.replace(/\/$/, '')}/v1/messages${countTokens ? '/count_tokens' : ''}`)
-    if (new URL(request.url).searchParams.get('beta') === 'true') url.searchParams.set('beta', 'true')
-    return fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: request.signal, redirect: 'error' })
+    const url = URL.parse(`${base.replace(/\/$/, '')}/v1/messages${countTokens ? '/count_tokens' : ''}`)
+    if (!url) throw new Error('Invalid provider URL')
+    if (URL.parse(request.url)?.searchParams.get('beta') === 'true') url.searchParams.set('beta', 'true')
+    return { format: 'native', url, headers }
   }
 
   sendAgentMedia?(path: string, request: Request): Promise<Response>

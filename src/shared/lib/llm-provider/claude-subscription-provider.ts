@@ -36,14 +36,14 @@ export class ClaudeSubscriptionLlmProvider extends BaseLlmProvider {
 
   getBuiltinCatalog() { return CLAUDE_BARE_CATALOG }
 
-  protected override async sendNative(input: AgentRequest) {
-    const token = this.effectiveApiKeyFrom()
-    if (!token) return new Response(null, { status: 401 })
-    const headers = new Headers(input.request.headers)
-    const beta = new Set(headers.get('anthropic-beta')?.split(',').filter(Boolean))
+  protected override async nativeConfig(input: AgentRequest) {
+    if (!this.effectiveApiKeyFrom()) return null
+    const config = await super.nativeConfig(input)
+    if (!config) return null
+    const beta = new Set(config.headers.get('anthropic-beta')?.split(',').filter(Boolean))
     beta.add('oauth-2025-04-20')
-    headers.set('anthropic-beta', [...beta].join(','))
-    return super.sendNative({ ...input, request: new Request(input.request.url, { headers, signal: input.request.signal }) })
+    config.headers.set('anthropic-beta', [...beta].join(','))
+    return config
   }
 
   async getContainerEnvVars(): Promise<Record<string, string | undefined>> {

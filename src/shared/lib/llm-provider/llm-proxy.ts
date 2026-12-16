@@ -15,14 +15,28 @@ export interface LlmProxyAdapter {
   request?(body: Json): Json
   upstreamRequest?(body: Json): Json
 }
+export type NativeConfig = { format: 'native'; url: URL; headers: Headers }
+
+function postMessages(url: string | URL, headers: HeadersInit, body: BodyInit, signal: AbortSignal) {
+  const init: RequestInit & { duplex: 'half' } = { method: 'POST', headers, body, signal, redirect: 'error', duplex: 'half' }
+  return fetch(url, init)
+}
+
 export interface LlmProxyOptions {
   llmProviderId: string
-  config: LlmProxyConfig
+  config: LlmProxyConfig | NativeConfig
   adapter?: LlmProxyAdapter
   refreshCredential?: (current: ProxyCredential, rejected: boolean) => Promise<ProxyCredential>
 }
 export function createMessageProxy(options: LlmProxyOptions) {
-  const config = llmProxyConfigSchema.parse(options.config)
+  const target = options.config
+  if (target.format === 'native') {
+    return { send: async (req: Request) => {
+      if (!req.body) return sendError(400, 'Missing Messages request')
+      return postMessages(target.url, target.headers, req.body, req.signal)
+    } }
+  }
+  const config = llmProxyConfigSchema.parse(target)
   let credential = config.credential
   let refreshing: Promise<ProxyCredential> | undefined
   let refreshFailure: { error: CredentialRefreshError; generation: number; retryAt: number } | undefined
@@ -41,7 +55,8 @@ export function createMessageProxy(options: LlmProxyOptions) {
     }).finally(() => { refreshing = undefined })
     await refreshing
   }
-  async function send(req: Request, parsed: unknown): Promise<Response> {
+  async function send(req: Request): Promise<Response> {
+    const parsed: unknown = await req.json().catch(() => null)
     const abort = new AbortController()
     const signal = AbortSignal.any([req.signal, abort.signal])
     try {
@@ -87,18 +102,16 @@ export function createMessageProxy(options: LlmProxyOptions) {
         if (config.adapter === 'grok') upstreamBody = normalizeGrokResponses(upstreamBody)
         const codexCache = config.adapter === 'codex' ? codexCacheId(sessionId, upstreamBody.instructions) : undefined
         if (config.adapter === 'codex') upstreamBody = normalizeCodexRequest(upstreamBody, req.headers.get('x-superagent-speed') === 'fast', codexCache)
-        return fetch(`${config.baseUrl.replace(/\/$/, '')}${path}`, {
-          method: 'POST', redirect: 'error', signal,
-          headers: { 'content-type': 'application/json', ...(format === 'messages' ? { 'anthropic-version': '2023-06-01' } : {}),
+        return postMessages(`${config.baseUrl.replace(/\/$/, '')}${path}`, {
+            'content-type': 'application/json', ...(format === 'messages' ? { 'anthropic-version': '2023-06-01' } : {}),
             ...config.headers, ...(config.adapter === 'codex' && credential.accountId ? { 'ChatGPT-Account-ID': credential.accountId } : {}),
             ...(config.adapter === 'grok' && grokClientVersion.current ? { 'x-grok-client-version': grokClientVersion.current } : {}),
             ...(codexCache ? { 'session-id': codexCache } : {}),
             // Grok CLI pins a conversation to the server holding its cache with this header.
             ...(config.adapter === 'grok' && sessionId ? { 'x-grok-conv-id': sessionId } : {}),
             ...(config.credentialHeader ? { [config.credentialHeader]: credential.accessToken } : {}),
-            authorization: `Bearer ${credential.accessToken}` },
-          body: JSON.stringify(upstreamBody),
-        })
+            authorization: `Bearer ${credential.accessToken}`,
+          }, JSON.stringify(upstreamBody), signal)
       }
       if (credential.expiresAt !== undefined && credential.expiresAt <= Date.now() + 30_000) await refresh(credential, false)
       const sent = credential

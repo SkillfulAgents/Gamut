@@ -81,8 +81,10 @@ it('reuses a Grok version learned by an earlier agent request', async () => {
     return version === '10.0.1' ? Response.json(reply) : Response.json({ error: 'Update to version 10.0.1 or later' }, { status: 426 })
   })
   for (let i = 0; i < 2; i++) {
-    const response = await provider().sendAgentMessages({ request: new Request('http://host/v1/messages'),
-      agent: { id: 'alpha' }, body: prompt, settings: {}, connectionId: 'grok', countTokens: false })
+    const response = await provider().sendAgentMessages({
+      request: new Request('http://host/v1/messages', { method: 'POST', body: JSON.stringify(prompt) }),
+      agent: { id: 'alpha' }, settings: {}, connectionId: 'grok', countTokens: false,
+    })
     expect(response.status).toBe(200)
   }
   expect(versions).toEqual([previous, '10.0.1', '10.0.1'])

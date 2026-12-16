@@ -86,7 +86,9 @@ export class BedrockLlmProvider extends BaseLlmProvider {
     return BEDROCK_CATALOG
   }
 
-  protected override async sendNative({ request, body, settings, countTokens }: AgentRequest) {
+  override async sendAgentMessages({ request, settings, countTokens }: AgentRequest) {
+    const body = await request.json().catch(() => null)
+    if (typeof body?.model !== 'string' || !Array.isArray(body.messages)) return new Response(null, { status: 400 })
     const client = await this.createClientFrom(settings)
     const options = { signal: request.signal, maxRetries: 0 }
     const beta = request.headers.get('anthropic-beta')

@@ -40,7 +40,8 @@ export class QwenSubscriptionLlmProvider extends BaseLlmProvider {
   protected readonly settingsKeyField = 'planApiKey' as const
   protected readonly envVarName = ''
   // International (Singapore) plan endpoint; keys are region-specific.
-  protected readonly baseUrl = 'https://token-plan.ap-southeast-1.maas.aliyuncs.com/apps/anthropic'
+  private readonly origin = 'https://token-plan.ap-southeast-1.maas.aliyuncs.com'
+  protected readonly baseUrl = `${this.origin}/apps/anthropic`
   override async sendAgentMedia(path: string, request: Request) {
     const video = '/api/v1/services/aigc/video-generation/video-synthesis'
     const allowed = request.method === 'POST'
@@ -51,7 +52,7 @@ export class QwenSubscriptionLlmProvider extends BaseLlmProvider {
     if (!key) return new Response(null, { status: 401 })
     const headers: Record<string, string> = { authorization: `Bearer ${key}` }
     if (path === video) headers['X-DashScope-Async'] = 'enable'
-    return sendMedia(request, new URL(this.baseUrl).origin + path, async () => ({ headers }))
+    return sendMedia(request, this.origin + path, async () => ({ headers }))
   }
   override readonly mediaPrompt = QWEN_MEDIA_PROMPT
 

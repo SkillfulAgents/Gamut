@@ -49,7 +49,8 @@ function relay(response: Response) {
 }
 
 routes.all('/platform/v1/*', async c => {
-  const url = new URL(c.req.url)
+  const url = URL.parse(c.req.url)
+  if (!url) return c.notFound()
   const path = url.pathname.slice(url.pathname.indexOf('/platform/v1/') + '/platform'.length)
   if (!/^\/v1\/(?:replicate|exa|apollo|x|openai\/audio)\/[a-zA-Z0-9_./:-]+$/.test(path)) return c.notFound()
   const slug = c.get('agentSlug' as never) as string
@@ -78,7 +79,8 @@ async function sessionProvider(slug: string, sessionId: string) {
   return row ? { id, provider: providerForConnection(row), settings } : null
 }
 
-routes.use('/s/*', bodyLimit({ maxSize: 32 * 1024 * 1024 }))
+const maxBodyBytes = 32 * 1024 * 1024
+routes.use('/s/:sessionId/media/*', bodyLimit({ maxSize: maxBodyBytes }))
 routes.on(['GET', 'POST'], '/s/:sessionId/*', async c => {
   const slug = c.get('agentSlug' as never) as string
   const sessionId = c.req.param('sessionId')
@@ -93,12 +95,28 @@ routes.on(['GET', 'POST'], '/s/:sessionId/*', async c => {
     return relay(await session.provider.sendAgentMedia(path.slice(5), c.req.raw))
   }
   if (session.id !== c.req.header('x-gamut-connection')) return c.json({ error: 'Session connection changed' }, 409)
-  const body = await c.req.json().catch(() => null)
-  if (!body || typeof body.model !== 'string' || !Array.isArray(body.messages)) return c.json({ error: 'Invalid Messages request' }, 400)
-  const name = session.provider.id === 'platform' ? (await agents.get(slug))?.name : undefined
-  return relay(await session.provider.sendAgentMessages({
-    request: c.req.raw, body, connectionId: session.id, agent: { id: slug, name }, settings: session.settings, countTokens,
+  const raw = c.req.raw
+  if (!raw.body) return c.json({ error: 'Missing Messages request' }, 400)
+  if (Number(raw.headers.get('content-length')) > maxBodyBytes) return c.body(null, 413)
+  let bytes = 0
+  const body = raw.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, controller) {
+      bytes += chunk.byteLength
+      if (bytes > maxBodyBytes) throw new Error('Messages request too large')
+      controller.enqueue(chunk)
+    },
   }))
+  const init: RequestInit & { duplex: 'half' } = { body, duplex: 'half' }
+  const name = session.provider.id === 'platform' ? (await agents.get(slug))?.name : undefined
+  try {
+    const response = await session.provider.sendAgentMessages({
+      request: new Request(raw, init), connectionId: session.id, agent: { id: slug, name }, settings: session.settings, countTokens,
+    })
+    return bytes > maxBodyBytes ? c.body(null, 413) : relay(response)
+  } catch (error) {
+    if (bytes > maxBodyBytes) return c.body(null, 413)
+    throw error
+  }
 })
 
 routes.post('/resolve', async (c) => {

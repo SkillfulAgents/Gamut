@@ -47,7 +47,9 @@ export class MinimaxSubscriptionLlmProvider extends BaseLlmProvider {
       ? ['/v1/image_generation', '/v1/t2a_v2', '/v2/video_generation', '/v1/video_generation'].includes(path)
       : ['/v1/query/video_generation', '/v1/files/retrieve'].includes(path)
     if (!allowed) return new Response(null, { status: 404 })
-    return sendMedia(request, this.apiBase + path + new URL(request.url).search, async generation => {
+    const url = URL.parse(request.url)
+    if (!url) return new Response(null, { status: 400 })
+    return sendMedia(request, this.apiBase + path + url.search, async generation => {
       const credential = await this.credential(generation)
       return { generation: credential.generation, headers: { authorization: `Bearer ${credential.accessToken}` } }
     }, fetch, async response => {

@@ -8,7 +8,7 @@ export async function startLlmProxy(options: LlmProxyOptions) {
   const key = randomUUID()
   const server = serve({ port: 0, hostname: '127.0.0.1', fetch: async req => {
     if (req.headers.get('authorization') !== `Bearer ${key}` && req.headers.get('x-api-key') !== key) return new Response(null, { status: 401 })
-    return proxy.send(req, await req.json())
+    return proxy.send(req)
   } })
   await once(server, 'listening')
   const address = server.address()

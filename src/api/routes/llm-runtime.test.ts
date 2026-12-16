@@ -166,7 +166,8 @@ it.each([
     expect(headers.get('x-gamut-connection')).toBeNull()
     if (subscription) betas.push('oauth-2025-04-20')
     expect(headers.get('anthropic-beta')).toBe(betas.join(','))
-    expect(init?.body).toBe(JSON.stringify(body))
+    expect(init?.body).toBeInstanceOf(ReadableStream)
+    expect(await new Response(init?.body).text()).toBe(JSON.stringify(body))
   } finally { upstream.mockRestore() }
 })
 
@@ -260,6 +261,33 @@ it('binds a new SDK session once before its metadata exists', async () => {
   try {
     expect((await send()).status).toBe(200)
     expect(new Headers(upstream.mock.calls[0][1]?.headers).get('authorization')).toBe('Bearer static-key')
+  } finally { upstream.mockRestore() }
+})
+
+it('streams a native request before the client finishes uploading it', async () => {
+  const upload = new TransformStream<Uint8Array, Uint8Array>()
+  const writer = upload.writable.getWriter()
+  const encoder = new TextEncoder()
+  const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    const body = new Request(url, init).body!
+    const reader = body.getReader()
+    expect((await reader.read()).value).toEqual(encoder.encode('{ "model": "model",'))
+    const rest = encoder.encode(' "messages": [] }')
+    await writer.write(rest)
+    await writer.close()
+    expect((await reader.read()).value).toEqual(rest)
+    expect((await reader.read()).done).toBe(true)
+    return Response.json({ ok: true })
+  })
+  try {
+    const init: RequestInit & { duplex: 'half' } = {
+      method: 'POST', headers: { authorization: 'Bearer agent-test-token', 'x-gamut-connection': state.currentId },
+      body: upload.readable, duplex: 'half',
+    }
+    const response = app.request('/runtime/s/own-session/v1/messages', init)
+    await writer.write(encoder.encode('{ "model": "model",'))
+    expect((await response).status).toBe(200)
+    expect(upstream).toHaveBeenCalledOnce()
   } finally { upstream.mockRestore() }
 })
 
