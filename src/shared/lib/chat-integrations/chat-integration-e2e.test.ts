@@ -156,7 +156,7 @@ import { registerTasks } from '@shared/lib/background-work/testing/register-task
 
 beforeEach(() => registerTasks(agentIntegrationManager))
 import { createAgentIntegration, getAgentIntegration, updateAgentIntegration } from '@shared/lib/services/agent-integration-service'
-import { listAgentIntegrationSessions } from '@shared/lib/services/agent-integration-session-service'
+import { getAgentIntegrationSession, listAgentIntegrationSessions } from '@shared/lib/services/agent-integration-session-service'
 import { approveChatAccess, revokeChatAccess } from '@shared/lib/services/chat-integration-access-service'
 import { MockContainerClient, UserInputRequestScenario } from '@shared/lib/container/mock-container-client'
 import { userInputRequestManager } from '@shared/lib/agent-actor/testing/routers/request-manager'
@@ -192,6 +192,24 @@ function waitForCondition(
     }
     void poll()
   })
+}
+
+function waitForMockReplies(count: number) {
+  return waitForCondition(() => [
+    ...mockConnector.sentMessages.map((m) => m.message.text ?? ''),
+    ...mockConnector.finalizedMessages.map((m) => m.finalText),
+  ].filter((text) => text.includes('This is a mock response')).length === count, 3000)
+}
+
+async function startChatSession(integrationId: string) {
+  mockConnector.simulateIncomingMessage('Hello', 'chat-1', 'user-1')
+  await waitForMockReplies(1)
+  expect(MockContainerClient.createSessionCalls).toHaveLength(1)
+
+  // The mock container can restore older transcripts. Use the session this chat routes to.
+  const session = await getAgentIntegrationSession(integrationId, 'chat-1')
+  if (!session) throw new Error('Expected an active session for chat-1')
+  return session.sessionId
 }
 
 // ── Setup / teardown ───────────────────────────────────────────────────
@@ -353,25 +371,19 @@ describe('Chat integration E2E', () => {
       const integrationId = await createTestIntegration()
       await agentIntegrationManager.addIntegration(integrationId)
 
-      // First message establishes a real session: DB row + live container session.
-      mockConnector.simulateIncomingMessage('Hello', 'chat-1', 'user-1')
-      await waitForCondition(() => MockContainerClient.createSessionCalls.length === 1)
-      await waitForCondition(
-        () => mockConnector.sentMessages.length > 0 || mockConnector.finalizedMessages.length > 0,
-        3000,
-      )
+      const deadSessionId = await startChatSession(integrationId)
 
       // Simulate the container EVICTING the session (e.g. dev container recreated):
       // the DB row stays non-archived but the container no longer has the session,
       // so the next sendMessage 404s with "Session not found".
-      const deadSessionId = [...(mockContainerClient as any).sessions.keys()][0] as string
       await mockContainerClient.deleteSession(deadSessionId)
 
       // Next message to the same chat — the manager should self-heal: archive the
       // dead row and transparently start a fresh session with the same message,
       // instead of dead-ending on every future message.
       mockConnector.simulateIncomingMessage('Still there?', 'chat-1', 'user-1')
-      await waitForCondition(() => MockContainerClient.createSessionCalls.length === 2)
+      await waitForMockReplies(2)
+      expect(MockContainerClient.createSessionCalls).toHaveLength(2)
 
       // The user's message was carried into the fresh session as its first message.
       expect(MockContainerClient.createSessionCalls[1].initialMessage).toBe('Still there?')
@@ -393,11 +405,7 @@ describe('Chat integration E2E', () => {
       const phantomSessionId = await agentIntegrationManager.ensureSession(integrationId, 'chat-1')
 
       mockConnector.simulateIncomingMessage('Yes, go ahead', 'chat-1', 'user-1')
-      const replies = () => [
-        ...mockConnector.sentMessages.map((m) => m.message.text ?? ''),
-        ...mockConnector.finalizedMessages.map((m) => m.finalText),
-      ]
-      await waitForCondition(() => replies().some((t) => t.includes('This is a mock response')), 3000)
+      await waitForMockReplies(1)
 
       expect(MockContainerClient.createSessionCalls.map((c) => c.initialMessage)).toEqual(['Yes, go ahead'])
       const rows = (await listAgentIntegrationSessions(integrationId)).filter((r) => r.externalChatId === 'chat-1')
@@ -409,14 +417,7 @@ describe('Chat integration E2E', () => {
       const integrationId = await createTestIntegration()
       await agentIntegrationManager.addIntegration(integrationId)
 
-      mockConnector.simulateIncomingMessage('Hello', 'chat-1', 'user-1')
-      await waitForCondition(() => MockContainerClient.createSessionCalls.length === 1)
-      await waitForCondition(
-        () => mockConnector.sentMessages.length > 0 || mockConnector.finalizedMessages.length > 0,
-        3000,
-      )
-
-      const liveSessionId = [...(mockContainerClient as any).sessions.keys()][0] as string
+      const liveSessionId = await startChatSession(integrationId)
 
       // Next send fails with a TRANSIENT error (not "session not found").
       const sendSpy = vi
@@ -427,12 +428,13 @@ describe('Chat integration E2E', () => {
       const sentBefore = mockConnector.sentMessages.length
       mockConnector.simulateIncomingMessage('Transient please', 'chat-1', 'user-1')
 
-      await waitForCondition(() => sendSpy.mock.calls.length === 2, 3000)
+      // A retry can be accepted before the mock writes its transcript. Drain it before teardown.
+      await waitForMockReplies(2)
+      expect(sendSpy).toHaveBeenCalledTimes(2)
       expect(mockConnector.sentMessages.slice(sentBefore).some(m => /could not deliver/i.test(m.message.text))).toBe(false)
       expect(MockContainerClient.createSessionCalls.length).toBe(createBefore)
 
-      const rows = (await listAgentIntegrationSessions(integrationId)).filter((r) => r.externalChatId === 'chat-1')
-      expect(rows.find((r) => r.sessionId === liveSessionId)?.archivedAt).toBeFalsy()
+      expect((await getAgentIntegrationSession(integrationId, 'chat-1'))?.sessionId).toBe(liveSessionId)
 
       sendSpy.mockRestore()
     })
@@ -455,15 +457,7 @@ describe('Chat integration E2E', () => {
 
       await agentIntegrationManager.addIntegration(integrationId)
 
-      // Establish a real session for the approved chat.
-      mockConnector.simulateIncomingMessage('Hello', 'chat-1', 'user-1')
-      await waitForCondition(() => MockContainerClient.createSessionCalls.length === 1)
-      await waitForCondition(
-        () => mockConnector.sentMessages.length > 0 || mockConnector.finalizedMessages.length > 0,
-        3000,
-      )
-
-      const deadSessionId = [...(mockContainerClient as any).sessions.keys()][0] as string
+      const deadSessionId = await startChatSession(integrationId)
 
       // The next send 404s with "Session not found" (→ self-heal) AND a revoke
       // lands during that same await. The self-heal must re-check access before
@@ -708,31 +702,13 @@ describe('Chat integration E2E', () => {
       const integrationId = await createTestIntegration()
       await agentIntegrationManager.addIntegration(integrationId)
 
-      // Establish a session first
-      mockConnector.simulateIncomingMessage('Hello', 'chat-1', 'user-1')
-      await waitForCondition(() => MockContainerClient.createSessionCalls.length === 1)
-      await waitForCondition(
-        () => mockConnector.sentMessages.length > 0 || mockConnector.finalizedMessages.length > 0,
-        3000,
-      )
-
-      // Get the session ID that was created
-      const sessionId = MockContainerClient.createSessionCalls[0]
-      expect(sessionId).toBeDefined()
-
-      // Now simulate an outbound MCP send — call sendMessage with shouldQuery: false
-      // This is what x-agent-chat /send route does
-      const createdSessionId = (await mockContainerClient.getSession(
-        [...(mockContainerClient as any).sessions.keys()][0],
-      ))?.id
-
-      expect(createdSessionId).toBeDefined()
+      const createdSessionId = await startChatSession(integrationId)
 
       const callCountBefore = MockContainerClient.sendMessageCalls.length
       const outgoingCountBefore = mockConnector.sentMessages.length + mockConnector.finalizedMessages.length
 
       await mockContainerClient.sendMessage(
-        createdSessionId!,
+        createdSessionId,
         '<<SYSTEM>> A message was sent to the user on your behalf: Hi from another agent',
         undefined,
         { shouldQuery: false },
