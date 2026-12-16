@@ -6,10 +6,11 @@ export const githubPathSchema = z.string().max(4096).refine(value => value === '
 const nameSchema = z.string().min(1).refine(value => value !== '.' && value !== '..' && !/[/\\\0]/.test(value))
 const branchSchema = z.string().min(1).max(1024).refine(value => [...value].every(char => char.charCodeAt(0) > 32 && char.charCodeAt(0) !== 127))
 export const githubOidSchema = z.string().regex(/^[0-9a-f]{40,64}$/)
+// Not strict: the stored config also carries the drive's sync state (`github-drive.ts`), which parsing drops.
 export const githubVolumeConfigSchema = z.object({
   accountId: z.string().min(1), repoId: z.number().int().positive(), owner: nameSchema, repo: nameSchema,
   branch: branchSchema, path: githubPathSchema,
-}).strict()
+})
 export type GithubVolumeConfig = z.infer<typeof githubVolumeConfigSchema>
 export const githubBrowseSchema = z.object({
   accountId: z.string().min(1), repoId: z.coerce.number().int().positive().optional(),
@@ -32,35 +33,14 @@ export const githubTreeSchema = z.object({
   tree: z.array(githubTreeEntrySchema.extend({ path: z.string() }))
     .transform(entries => entries.filter(entry => !/[\\\0]/.test(entry.path)))
     .pipe(z.array(githubTreeEntrySchema)),
-  sha: githubOidSchema.optional(),
   truncated: z.boolean(),
 })
-/** Folder listings a walk of a repository too large for one listing can reuse, by tree SHA. */
-export const githubTreesSchema = z.object({ version: z.literal(1), trees: z.record(githubOidSchema, z.array(githubTreeEntrySchema)) })
-const githubFileSchema = z.object({ sha: githubOidSchema, mode: z.string(), size: z.number().int().nonnegative().optional() })
-export type GithubFile = z.infer<typeof githubFileSchema>
-export const githubSyncStateSchema = z.object({
-  version: z.literal(1), base: githubOidSchema.nullable(), files: z.record(githubPathSchema, githubFileSchema),
-})
-export type SyncState = z.infer<typeof githubSyncStateSchema>
-export const githubCommitReplySchema = z.object({
-  data: z.object({ createCommitOnBranch: z.object({ commit: z.object({ oid: githubOidSchema }).nullable() }).nullable() }).nullable().optional(),
+const githubPersonSchema = z.object({ name: z.string(), email: z.string(), date: z.iso.datetime() })
+export const githubCommitInfoSchema = z.object({ tree: z.object({ sha: githubOidSchema }), message: z.string(), author: githubPersonSchema, committer: githubPersonSchema })
+export const githubRepoNodeSchema = z.object({ node_id: z.string().min(1) })
+export const githubShaSchema = z.object({ sha: githubOidSchema })
+export const githubUpdateRefsReplySchema = z.object({
+  data: z.object({ updateRefs: z.object({}).passthrough().nullable() }).nullable().optional(),
   errors: z.array(z.object({ message: z.string() })).optional(),
 })
 
-/** Paths the agent changed and GitHub does not have yet, conflicts it must resolve, and why pushes stopped. */
-export const githubEditsSchema = z.object({
-  version: z.literal(1),
-  unpushed: z.record(z.string(), z.object({
-    agents: z.array(z.string()), n: z.number().int(), sha: githubOidSchema.nullable(), group: z.string().optional(),
-  })),
-  held: z.record(z.string(), z.object({ reason: z.string(), behind: githubOidSchema.nullable().optional() })),
-  stopped: z.string().nullable(),
-  ignores: z.array(z.object({ dir: z.string(), sha: githubOidSchema })),
-  links: z.array(z.string()).default([]),
-  /** Paths GitHub has that the pull could not place, and why: something on the drive stands where they go. */
-  blocked: z.record(z.string(), z.string()).default({}),
-  /** The marker labels the drive wrote into each file and the file still holds. Only these hold a push. */
-  markers: z.record(z.string(), z.array(z.string())).default({}),
-})
-export type GithubEdits = z.infer<typeof githubEditsSchema>

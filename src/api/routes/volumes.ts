@@ -1,5 +1,7 @@
 import { Hono, type Context } from 'hono'
+import { z } from 'zod'
 import { IsAgent } from '../middleware/auth'
+import { readLimitedJsonBody } from '../lib/read-limited-json-body'
 import { WorkspaceFileError } from '@shared/lib/agent-actor/workspace-path'
 import { VolumeError } from '@shared/lib/volumes/volume-error'
 import { servedRange } from '@shared/lib/utils/http-range'
@@ -7,6 +9,10 @@ import { resolveVolume } from '@shared/lib/services/mount-service'
 import { depthOf, destinationOf, multistatus, statusOf, volumePathOf } from '@shared/lib/volumes/webdav'
 import type { HttpBindings } from '@hono/node-server'
 import { allowStreamingUpload } from '@shared/lib/streaming-upload-timeout'
+import { GithubMountableVolume } from '@shared/lib/volumes/github-mountable-volume'
+import { infoRefs, receivePack, requestBody, uploadPack } from '@shared/lib/volumes/git/server'
+import { reportGithubDrive } from '@shared/lib/volumes/github-drive'
+import { globalFeed } from '@shared/lib/notifications/global-feed'
 
 const RCLONE_FIRST_CHUNK_BYTES = 128 * 1024 * 1024
 // Allowlisted, so a method added later is refused on a read-only mount.
@@ -91,6 +97,62 @@ async function serve(c: Context<Env>, volumeId: string): Promise<Response> {
   }
 }
 
+/** A push's request body, which receive-pack must read whole before it can parse the pack. */
+const PUSH_REQUEST_BYTES = 20_000_000
+
+async function bodyUpTo(stream: ReadableStream<Uint8Array> | null, max: number): Promise<Buffer | null> {
+  const chunks: Uint8Array[] = []
+  let total = 0
+  for await (const chunk of stream ?? []) {
+    total += chunk.length
+    if (total > max) return null
+    chunks.push(chunk)
+  }
+  return Buffer.concat(chunks)
+}
+
+// Git smart HTTP for a GitHub drive, under its attachment as WebDAV is. The service decides access:
+// upload-pack reads, receive-pack writes. Any other drive answers the path as WebDAV.
+async function git(c: Context<Env>, volumeId: string, service: string): Promise<Response> {
+  const mount = await resolveVolume(c.get('agentSlug'), volumeId)
+  if (!mount || !(mount.ops instanceof GithubMountableVolume)) return serve(c, volumeId)
+  if (service !== 'git-upload-pack' && service !== 'git-receive-pack') return c.body(null, 404)
+  // Git prints a text/plain error body as the remote's message.
+  if (service === 'git-receive-pack' && mount.readOnly) return c.text('this drive is read-only', 403)
+  const granted = mount.ops.gitRepo()
+  // Access can change while a push uploads: it is read again right before publishing.
+  const repo = { ...granted, publish: async (previous: string, next: string) => {
+    const now = await resolveVolume(c.get('agentSlug'), volumeId)
+    return now && !now.readOnly ? granted.publish(previous, next) : 'this drive is read-only'
+  } }
+  try {
+    if (c.req.method === 'GET') return await infoRefs(repo, service)
+    const raw = await bodyUpTo(c.req.raw.body, PUSH_REQUEST_BYTES)
+    if (!raw) return c.text(`the push is over ${PUSH_REQUEST_BYTES / 1_000_000} MB`, 413)
+    const body = requestBody(raw, c.req.header('Content-Encoding'), PUSH_REQUEST_BYTES)
+    return service === 'git-upload-pack' ? await uploadPack(repo, body) : await receivePack(repo, body)
+  } catch (error) {
+    if (error instanceof VolumeError) return c.text(error.message, error.status)
+    if (error instanceof WorkspaceFileError) return c.text(error.message, 403)
+    throw error
+  }
+}
+
+const count = z.number().int().min(0)
+const driveStateSchema = z.object({ ahead: count, behind: count, dirty: count })
+
+// Where the agent's copy of a GitHub drive stands, sent when it changes: the drive card and the detach and delete warnings show it.
+volumes.post('/:volumeId/git/state', async (c) => {
+  const mount = await resolveVolume(c.get('agentSlug'), c.req.param('volumeId'))
+  if (!mount || !(mount.ops instanceof GithubMountableVolume)) return c.body(null, 404)
+  const state = driveStateSchema.safeParse(await readLimitedJsonBody(c.req.raw, 1_000).catch(() => null))
+  if (!state.success) return c.body(null, 400)
+  await reportGithubDrive(c.get('agentSlug'), mount.ops.volumeId, state.data)
+  globalFeed.publish({ type: 'volume_attention_changed' })
+  return c.body(null, 204)
+})
+volumes.get('/:volumeId/git/info/refs', (c) => git(c, c.req.param('volumeId'), c.req.query('service') ?? ''))
+volumes.post('/:volumeId/git/:service', (c) => git(c, c.req.param('volumeId'), c.req.param('service')))
 volumes.all('/:volumeId', (c) => serve(c, c.req.param('volumeId')))
 volumes.all('/:volumeId/*', (c) => serve(c, c.req.param('volumeId')))
 

@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { vfsItemSchema, volumesEnvSchema, type ContainerMount } from './volume-mounts-schema';
 import { withinStopDeadline } from './stop-deadline';
 import { createVolumeCache, preserveVolumeCache } from './volume-recovery';
+import { detachGitDrive, gitDriveState, mountGitDrive, refreshGitDrive, reportGitDrive, shareGitDriveAuth } from './git-drive';
 
 const execFileAsync = promisify(execFile);
 
@@ -16,6 +17,10 @@ const INDEX_MAX_CHARS = 20_000;
 const INJECT_END = '<!-- inject:end -->';
 // Same budget as a stop gives its drain.
 const REMOVE_DRAIN_MS = 15_000;
+// The host cuts a live sync's post at 30 s, and the index read after a mount takes up to 10 s.
+const LIVE_GIT_MOUNT_MS = 20_000;
+// How often git drives move to the branch ArtifactFS fetched, as often as it fetches.
+const GIT_REFRESH_MS = 30_000;
 
 /** A folder's root INDEX.md as the system prompt shows it. */
 export interface VolumeIndex {
@@ -23,7 +28,9 @@ export interface VolumeIndex {
   truncated: boolean;
 }
 
-let mounted: (ContainerMount & { rclone: ChildProcess; cache: string; index?: VolumeIndex })[] = [];
+// A git drive has no rclone and no cache: ArtifactFS mounts it, its data lives in /workspace, and nothing of it stops.
+// `reported` is the git drive's state the host last took.
+let mounted: (ContainerMount & { rclone?: ChildProcess; cache?: string; index?: VolumeIndex; reported?: string })[] = [];
 let finished: Promise<{ drained: boolean; recovered: number; recoveryErrors: number }> | undefined;
 
 export function parseVolumes(raw: string | undefined): ContainerMount[] {
@@ -141,6 +148,8 @@ export async function readIndex(mountPath: string): Promise<VolumeIndex | undefi
   const deadline = new AbortController();
   const timer = setTimeout(() => deadline.abort(), MOUNT_TIMEOUT_MS);
   try {
+    // A git drive can hold INDEX.md as a link: only the file itself goes into the prompt.
+    if (!(await withinStopDeadline(fs.promises.lstat(indexPath(mountPath)), deadline.signal)).isFile()) return undefined;
     const raw = await withinStopDeadline(fs.promises.readFile(indexPath(mountPath), 'utf8'), deadline.signal);
     return raw.trim() ? fitIndex(raw) : undefined;
   } catch (error) {
@@ -151,9 +160,19 @@ export async function readIndex(mountPath: string): Promise<VolumeIndex | undefi
   }
 }
 
-async function mountVolume(volume: ContainerMount): Promise<(typeof mounted)[number] | undefined> {
-  const { volumeId, name, cacheMode, caseInsensitive, ignoreSize, dirCacheSeconds, readOnly } = volume;
+async function mountVolume(volume: ContainerMount, gitTimeoutMs?: number): Promise<(typeof mounted)[number] | undefined> {
+  const { volumeId, name, cacheMode, caseInsensitive, ignoreSize, dirCacheSeconds, readOnly, git } = volume;
   const mountPath = path.join(MOUNTS_DIR, name);
+  if (git) {
+    try {
+      const author = { id: process.env.SUPERAGENT_AGENT_ID ?? '', name: process.env.SUPERAGENT_AGENT_NAME || (process.env.SUPERAGENT_AGENT_ID ?? '') };
+      await mountGitDrive({ volumeId, mountPath, git, readOnly }, `${process.env.SUPERAGENT_HOST_API_URL ?? ''}/volumes/${volumeId}/git`, author, gitTimeoutMs);
+      return volume;
+    } catch (error) {
+      console.error(`[volumes] Leaving out ${mountPath}:`, error);
+      return undefined;
+    }
+  }
   let rclone: ChildProcess | undefined;
   let timer: NodeJS.Timeout | undefined;
   const stop = new AbortController();
@@ -192,11 +211,54 @@ async function mountVolume(volume: ContainerMount): Promise<(typeof mounted)[num
 }
 
 export async function mountVolumes(mounts: ContainerMount[]): Promise<void> {
-  const processes = await Promise.all(mounts.map(mountVolume));
+  // Before any session starts: a session's CLI keeps the env it started with, and a live sync can add a git drive later.
+  shareGitDriveAuth(process.env, process.env.SUPERAGENT_HOST_API_URL ?? '', process.env.PROXY_TOKEN ?? '');
+  const processes = await Promise.all(mounts.map((v) => mountVolume(v)));
   // Read after the mount settles, so a slow index never delays noticing that rclone exited.
   mounted = await Promise.all(processes.filter((m): m is NonNullable<typeof m> => m !== undefined)
     .map(async (m) => ({ ...m, index: await readIndex(path.join(MOUNTS_DIR, m.name)) })));
   finished = undefined;
+  // Every 30 s, open sessions or not, as other drives change when their source does. A live sync can add a git drive later.
+  refreshTimer ??= setInterval(() => { void refreshGitDrives(); }, GIT_REFRESH_MS).unref();
+}
+
+let refreshTimer: NodeJS.Timeout | undefined;
+let refreshing: Promise<void> | undefined;
+
+/**
+ * Moves each git drive to its branch, one at a time, rereads the index of each that moved for the next session's
+ * prompt, and tells the host each state it does not have yet.
+ */
+export function refreshGitDrives(): Promise<void> {
+  return refreshing ??= (async () => {
+    for (const { volumeId, name, git, readOnly } of mounted) {
+      if (!git) continue;
+      const mountPath = path.join(MOUNTS_DIR, name);
+      const moved = await refreshGitDrive(mountPath, { git, readOnly }, AbortSignal.timeout(GIT_REFRESH_MS))
+        .catch((error) => { console.warn(`[volumes] Could not update ${mountPath}:`, error); return false; });
+      // A sync may have replaced the entry while this one updated.
+      const current = () => mounted.find((m) => m.volumeId === volumeId);
+      if (moved) {
+        const index = await readIndex(mountPath);
+        const entry = current();
+        if (entry) entry.index = index;
+      }
+      await reportGitDriveOnce(volumeId, mountPath, git, current, AbortSignal.timeout(GIT_REFRESH_MS));
+    }
+  })().finally(() => { refreshing = undefined; });
+}
+
+async function reportGitDriveOnce(volumeId: string, mountPath: string, git: { branch: string }, current: () => (typeof mounted)[number] | undefined, signal: AbortSignal): Promise<void> {
+  try {
+    const state = await gitDriveState(mountPath, git, signal);
+    const key = JSON.stringify(state);
+    if (current()?.reported === key) return;
+    await reportGitDrive(volumeId, state, signal);
+    const entry = current();
+    if (entry) entry.reported = key;
+  } catch (error) {
+    console.warn(`[volumes] Could not report ${mountPath}'s state:`, error);
+  }
 }
 
 function rc(volumeId: string, command: string, params: object = {}): Promise<unknown> {
@@ -263,7 +325,7 @@ function drainUploads(volumeId: string, deadline: number): Promise<boolean> {
 export async function drainVolumeUploads(deadline: number): Promise<boolean> {
   // A sync in flight changes what is mounted: let it land first.
   await syncing;
-  const drained = await Promise.all(mounted.map(({ volumeId }) => drainUploads(volumeId, deadline)));
+  const drained = await Promise.all(mounted.filter((m) => m.rclone).map(({ volumeId }) => drainUploads(volumeId, deadline)));
   return drained.every(Boolean);
 }
 
@@ -288,6 +350,7 @@ export function finishVolumeStop(drained: boolean): Promise<{ drained: boolean; 
   return finished ??= (async () => {
     const result = { drained, recovered: 0, recoveryErrors: 0 };
     await Promise.all(mounted.map(async ({ rclone, cache }) => {
+      if (!rclone || !cache) return;
       await stopRclone(rclone);
       try {
         if (await settleCache(cache, drained) === 'recovered') result.recovered++;
@@ -303,6 +366,11 @@ export function finishVolumeStop(drained: boolean): Promise<{ drained: boolean; 
 
 export async function unmountVolumes(deadline: number): Promise<void> {
   if (finished) { await finished; return; }
+  // The host warns from the last state it took, and a stopped agent sends no more. Local git and one request: a
+  // second past the drain's deadline at most.
+  await Promise.all(mounted.flatMap(({ volumeId, name, git }) => git
+    ? [reportGitDriveOnce(volumeId, path.join(MOUNTS_DIR, name), git, () => mounted.find((m) => m.volumeId === volumeId), AbortSignal.timeout(Math.max(deadline - Date.now(), 1_000)))]
+    : []));
   const drained = await drainVolumeUploads(deadline);
   const result = await finishVolumeStop(drained);
   if (!result.drained) console.error('[volumes] Unfinished uploads preserved in the workspace:', result);
@@ -335,6 +403,12 @@ export async function cacheHoldsUnsent(cache: string): Promise<boolean> {
 // A live removal keeps the agent's sessions running, so a write can land after the drain: rclone's own record decides once it has stopped.
 async function removeVolume(volume: (typeof mounted)[number]): Promise<'removed' | 'recovered' | 'failed'> {
   const mountPath = path.join(MOUNTS_DIR, volume.name);
+  if (!volume.rclone || !volume.cache) {
+    if (volume.git) await detachGitDrive(volume.volumeId, mountPath, volume.git, AbortSignal.timeout(REMOVE_DRAIN_MS))
+      .catch((error) => console.warn(`[volumes] ${mountPath} stays in ArtifactFS:`, error));
+    await fs.promises.rm(mountPath, { force: true });
+    return 'removed';
+  }
   // rclone's control socket can stop answering. The deadline holds then too, and the cache is kept.
   const drained = await withinStopDeadline(drainUploads(volume.volumeId, Date.now() + REMOVE_DRAIN_MS), AbortSignal.timeout(REMOVE_DRAIN_MS)).catch(() => false);
   await stopRclone(volume.rclone);
@@ -373,10 +447,10 @@ async function reconcile(volumes: ContainerMount[], leave: Set<string>): Promise
   const removed = await Promise.all(drop.map(removeVolume));
   mounted = mounted.filter((m) => !drop.includes(m)).map((m) => {
     const want = wanted.get(m.volumeId);
-    return want ? { ...want, rclone: m.rclone, cache: m.cache, index: m.index } : m;
+    return want ? { ...want, rclone: m.rclone, cache: m.cache, index: m.index, reported: m.reported } : m;
   });
   // A folder another mount holds waits for a restart: a failed mount over it would take the other down.
-  const added = await Promise.all(volumes.filter((v) => !mounted.some((m) => m.volumeId === v.volumeId || m.name === v.name)).map(mountVolume));
+  const added = await Promise.all(volumes.filter((v) => !mounted.some((m) => m.volumeId === v.volumeId || m.name === v.name)).map((v) => mountVolume(v, LIVE_GIT_MOUNT_MS)));
   mounted.push(...await Promise.all(added.filter((m): m is NonNullable<typeof m> => m !== undefined)
     .map(async (m) => ({ ...m, index: await readIndex(path.join(MOUNTS_DIR, m.name)) }))));
   return {

@@ -7,7 +7,6 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { createTestDatabase, type TestDatabase } from '@shared/lib/db/testing/create-test-database'
 import { agents, user, volumeDefinitions } from '@shared/lib/db/schema'
-import { removeGithubSync } from '@shared/lib/volumes/github-sync'
 import { closeLocalFolders, setFolderAccessStarter } from '@shared/lib/volumes/local-folder-access'
 import { attachMount, getMountsWithHealth, removeMount, resolveVolume } from './mount-service'
 import { createVolumeDefinition, deleteVolumeDefinition, listVolumeDefinitions, reconnectLocalVolume, releaseVolume, updateVolumeDefinition } from './volume-service'
@@ -31,7 +30,6 @@ beforeEach(async () => {
 afterEach(async () => {
   declareServerCapabilities(null)
   vi.restoreAllMocks()
-  await removeGithubSync('github-volume')
   await handle.close()
   fs.rmSync(folder, { recursive: true, force: true })
   vi.unstubAllEnvs()

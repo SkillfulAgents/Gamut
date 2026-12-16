@@ -4,7 +4,8 @@ import { getAccountProviderByName } from '@shared/lib/account-providers/provider
 import { WorkspaceFileError } from '@shared/lib/agent-actor/workspace-path'
 import { writeProxyAuditEntry } from '@shared/lib/proxy/audit'
 import {
-  githubBlobSchema, githubBranchesSchema, githubCommitReplySchema, githubErrorSchema, githubHeadSchema, githubOidSchema, githubPathSchema, githubRepoSchema, githubReposSchema, githubTreeSchema,
+  githubBlobSchema, githubBranchesSchema, githubCommitInfoSchema, githubErrorSchema, githubHeadSchema, githubOidSchema, githubPathSchema, githubRepoNodeSchema,
+  githubRepoSchema, githubReposSchema, githubShaSchema, githubTreeSchema, githubUpdateRefsReplySchema,
   type GithubTreeEntry, type GithubVolumeConfig,
 } from './github-schema'
 import { requireAccount, withRemoteAttribution } from './remote-account'
@@ -30,15 +31,18 @@ async function responseError(response: Response): Promise<Error> {
   if (response.status === 401 || response.status === 403) {
     return new WorkspaceFileError('not-accessible', 'GitHub refused access. Check the account connection and branch permissions.')
   }
-  if (response.status >= 500) return unavailable(503)
+  if (response.status >= 500 || response.status === 408) return unavailable(503)
   const error = githubErrorSchema.safeParse(await response.json().catch(() => null))
   return new WorkspaceFileError('not-accessible', error.success ? error.data.errors?.find(detail => detail.message)?.message ?? error.data.message : response.statusText)
 }
 
-/** A request with a body is a mutation, so the pacer never replays it. `observe` sees each answer's HTTP status. */
-export async function githubRequest(accountId: string, path: string, body?: unknown, observe?: (status: number) => void): Promise<Response> {
+/** A request with a body is a mutation, so the pacer never replays it. `observe` sees each answer's HTTP status.
+ * With `etag`, GitHub answers 304 when nothing changed, and that answer is returned, not thrown. */
+export async function githubRequest(accountId: string, path: string, body?: unknown,
+  { observe, etag }: { observe?: (status: number) => void; etag?: string } = {}): Promise<Response> {
   const headers = new Headers({ Accept: 'application/vnd.github+json' })
   if (body !== undefined) headers.set('Content-Type', 'application/json')
+  if (etag) headers.set('If-None-Match', etag)
   const bytes = body === undefined ? null : new TextEncoder().encode(JSON.stringify(body)).buffer
   return withRemoteAttribution(accountId, 'github', account => pacer.run(accountId, body === undefined, async () => {
     let response: Response
@@ -50,7 +54,7 @@ export async function githubRequest(accountId: string, path: string, body?: unkn
       })
     } catch { throw unavailable(503) }
     observe?.(response.status)
-    if (!response.ok) throw await responseError(response)
+    if (!response.ok && !(etag && response.status === 304)) throw await responseError(response)
     return response
   }))
 }
@@ -67,7 +71,7 @@ export async function githubRepo(config: Pick<GithubVolumeConfig, 'accountId' | 
 export async function githubCreateRepo(accountId: string, name: string) {
   let status: number | undefined
   try {
-    return await json(await githubRequest(accountId, 'user/repos', { name, private: true, auto_init: true }, code => { status = code }), githubRepoSchema)
+    return await json(await githubRequest(accountId, 'user/repos', { name, private: true, auto_init: true }, { observe: code => { status = code } }), githubRepoSchema)
   } catch (error) {
     if (status === 422 && error instanceof Error && error.message.includes('already exists')) throw new WorkspaceFileError('already-exists', `“${name}” is already used here.`)
     throw error
@@ -79,6 +83,19 @@ export async function githubHead(config: Pick<GithubVolumeConfig, 'accountId' | 
   return (await json(response, githubHeadSchema)).object.sha
 }
 
+/** A commit's tree, message, author and committer, as REST reports them (dates in UTC). */
+export async function githubCommitInfo(config: Pick<GithubVolumeConfig, 'accountId' | 'repoId'>, sha: string) {
+  return json(await githubRequest(config.accountId, `repositories/${config.repoId}/git/commits/${githubOidSchema.parse(sha)}`), githubCommitInfoSchema)
+}
+
+/** The branch head and its ETag, or null when the head still matches `etag`. GitHub does not count a 304 against the rate limit. */
+export async function githubHeadIfChanged(config: Pick<GithubVolumeConfig, 'accountId' | 'repoId' | 'branch'>, etag: string | null) {
+  const response = await githubRequest(config.accountId,
+    `repositories/${config.repoId}/git/ref/heads/${encodeURIComponent(config.branch)}`, undefined, etag ? { etag } : {})
+  if (response.status === 304) return null
+  return { sha: (await json(response, githubHeadSchema)).object.sha, etag: response.headers.get('etag') }
+}
+
 async function tree(config: Pick<GithubVolumeConfig, 'accountId' | 'repoId'>, oid: string, recursive = false) {
   const listing = await json(await githubRequest(config.accountId,
     `repositories/${config.repoId}/git/trees/${githubOidSchema.parse(oid)}${recursive ? '?recursive=1' : ''}`), githubTreeSchema)
@@ -86,40 +103,36 @@ async function tree(config: Pick<GithubVolumeConfig, 'accountId' | 'repoId'>, oi
   return listing
 }
 
-export async function githubFolder(config: Pick<GithubVolumeConfig, 'accountId' | 'repoId' | 'path'>, sha: string): Promise<GithubTreeEntry[]> {
-  const root = githubPathSchema.parse(config.path)
-  const parts = root ? root.split('/') : []
-  for (let level = 0; ; level++) {
-    const listing = await tree(config, sha)
-    if (level === parts.length) return listing.tree.map(entry => ({ ...entry, path: root ? `${root}/${entry.path}` : entry.path }))
-    const folder = listing.tree.find(entry => entry.type === 'tree' && entry.path === parts[level])
-    if (!folder) throw new WorkspaceFileError('not-a-directory', 'Select a GitHub folder')
-    sha = folder.sha
-  }
+/** One folder's entries, by its tree SHA or a commit's. */
+export async function githubTreeEntries(config: Pick<GithubVolumeConfig, 'accountId' | 'repoId'>, sha: string): Promise<GithubTreeEntry[]> {
+  return (await tree(config, sha)).tree
 }
 
-/** Folder listings by tree SHA. A SHA names one listing, so a folder whose SHA is known needs no request. */
-export type GithubTrees = Map<string, GithubTreeEntry[]>
+/** The drive folder's tree SHA inside commit or tree `sha`, or undefined when GitHub has no such folder. */
+export async function githubFolderSha(config: Pick<GithubVolumeConfig, 'accountId' | 'repoId' | 'path'>, sha: string): Promise<string | undefined> {
+  const root = githubPathSchema.parse(config.path)
+  let folder: string | undefined = sha
+  for (const part of root ? root.split('/') : []) {
+    folder = folder && (await tree(config, folder)).tree.find(entry => entry.type === 'tree' && entry.path === part)?.sha
+  }
+  return folder
+}
+
+export async function githubFolder(config: Pick<GithubVolumeConfig, 'accountId' | 'repoId' | 'path'>, sha: string): Promise<GithubTreeEntry[]> {
+  const root = githubPathSchema.parse(config.path)
+  const folder = await githubFolderSha(config, sha)
+  if (!folder) throw new WorkspaceFileError('not-a-directory', 'Select a GitHub folder')
+  return (await tree(config, folder)).tree.map(entry => ({ ...entry, path: root ? `${root}/${entry.path}` : entry.path }))
+}
 
 const under = (prefix: string, entry: GithubTreeEntry) => ({ ...entry, path: prefix ? `${prefix}/${entry.path}` : entry.path })
 
 /**
  * Every entry under the drive's folder, and the entries beside each folder above it. A folder that fits one
- * recursive listing costs one request. A larger one is listed folder by folder, 8 at a time, skipping folders
- * whose listing `known` holds. On return `known` holds this walk's folders, or nothing when one listing sufficed.
+ * recursive listing costs one request. A larger one is listed folder by folder, 8 at a time.
  */
-export async function githubTree(config: Pick<GithubVolumeConfig, 'accountId' | 'repoId' | 'path'>, sha: string, known: GithubTrees = new Map()): Promise<GithubTreeEntry[]> {
-  const seen: GithubTrees = new Map()
-  const list = async (folderSha: string) => {
-    let children = known.get(folderSha)
-    if (!children) {
-      const listing = await tree(config, folderSha)
-      children = listing.tree
-      folderSha = listing.sha ?? folderSha
-    }
-    seen.set(folderSha, children)
-    return children
-  }
+export async function githubTree(config: Pick<GithubVolumeConfig, 'accountId' | 'repoId' | 'path'>, sha: string): Promise<GithubTreeEntry[]> {
+  const list = async (folderSha: string) => (await tree(config, folderSha)).tree
   const root = githubPathSchema.parse(config.path)
   const entries: GithubTreeEntry[] = []
   // Each folder above the drive is listed alone: a subfolder drive needs only the files beside its path.
@@ -132,11 +145,8 @@ export async function githubTree(config: Pick<GithubVolumeConfig, 'accountId' | 
     sha = folder.sha
     prefix = prefix ? `${prefix}/${part}` : part
   }
-  // A folder walked before is walked again, without first asking for the listing GitHub truncated last time.
-  if (!known.size) {
-    const recursive = await tree(config, sha, true)
-    if (!recursive.truncated) return entries.concat(recursive.tree.map(entry => under(prefix, entry)))
-  }
+  const recursive = await tree(config, sha, true)
+  if (!recursive.truncated) return entries.concat(recursive.tree.map(entry => under(prefix, entry)))
   const limit = pLimit(8)
   let failed = false
   const walk = async (folderSha: string, path: string): Promise<void> => {
@@ -150,8 +160,6 @@ export async function githubTree(config: Pick<GithubVolumeConfig, 'accountId' | 
     }))
   }
   await walk(sha, prefix).finally(() => limit.clearQueue())
-  known.clear()
-  for (const [folderSha, children] of seen) known.set(folderSha, children)
   return entries
 }
 
@@ -163,6 +171,65 @@ export async function githubBlob(config: Pick<GithubVolumeConfig, 'accountId' | 
   const response = await githubRequest(config.accountId, `repositories/${config.repoId}/git/blobs/${githubOidSchema.parse(sha)}`)
   const blob = await json(response, githubBlobSchema)
   return Buffer.from(blob.content, 'base64')
+}
+
+export async function githubCreateBlob(config: Pick<GithubVolumeConfig, 'accountId' | 'repoId'>, contents: Buffer): Promise<string> {
+  const response = await githubRequest(config.accountId, `repositories/${config.repoId}/git/blobs`, { content: contents.toString('base64'), encoding: 'base64' })
+  return (await json(response, githubShaSchema)).sha
+}
+
+/** `base_tree` with `entries` on top: a null `sha` deletes that path. */
+export async function githubCreateTree(config: Pick<GithubVolumeConfig, 'accountId' | 'repoId'>, baseTree: string,
+  entries: { path: string; mode: string; type: 'blob'; sha: string | null }[]): Promise<string> {
+  const response = await githubRequest(config.accountId, `repositories/${config.repoId}/git/trees`, { base_tree: baseTree, tree: entries })
+  return (await json(response, githubShaSchema)).sha
+}
+
+export async function githubCreateCommit(config: Pick<GithubVolumeConfig, 'accountId' | 'repoId'>, commit: {
+  message: string; tree: string; parents: string[]; author: { name: string; email: string; date: string }
+}): Promise<string> {
+  const response = await githubRequest(config.accountId, `repositories/${config.repoId}/git/commits`, commit)
+  return (await json(response, githubShaSchema)).sha
+}
+
+/** GraphQL names a repository by its node id, which REST reports beside the numeric id. */
+export async function githubRepoNodeId(config: Pick<GithubVolumeConfig, 'accountId' | 'repoId'>): Promise<string> {
+  return (await json(await githubRequest(config.accountId, `repositories/${config.repoId}`), githubRepoNodeSchema)).node_id
+}
+
+/** Moves the branch from `before` to `after` only if it is still at `before`. GitHub refuses a stale `before`
+ * with an `errors` list inside an HTTP 200, which this throws as a WorkspaceFileError: the caller re-reads the
+ * head. Each agent whose changes the move carries gets one audit row, as a Dropbox or Google Drive write does. */
+export async function githubUpdateRef(config: GithubVolumeConfig, repositoryId: string, before: string, after: string, agents: string[] = []): Promise<void> {
+  await audited(config, agents, async observe => {
+    const response = await githubRequest(config.accountId, 'graphql', {
+      query: 'mutation($i:UpdateRefsInput!){updateRefs(input:$i){clientMutationId}}',
+      variables: { i: { repositoryId, refUpdates: [{ name: `refs/heads/${config.branch}`, beforeOid: before, afterOid: after }] } },
+    }, { observe })
+    const reply = await json(response, githubUpdateRefsReplySchema)
+    if (reply.errors?.length || !reply.data?.updateRefs) {
+      throw new WorkspaceFileError('not-accessible', `GitHub refused the push: ${reply.errors?.[0]?.message ?? 'the branch did not move'}`)
+    }
+  })
+}
+
+async function audited<T>(config: GithubVolumeConfig, agents: string[], run: (observe: (status: number) => void) => Promise<T>): Promise<T> {
+  const start = Date.now()
+  let statusCode: number | undefined
+  let errorMessage: string | undefined
+  try {
+    return await run(status => { statusCode = status })
+  } catch (error) {
+    errorMessage = error instanceof Error ? error.message : 'GitHub drive push failed'
+    throw error
+  } finally {
+    for (const agentSlug of agents) {
+      await writeProxyAuditEntry({
+        agentSlug, accountId: config.accountId, toolkit: 'github', targetHost: HOST, targetPath: 'graphql', method: 'POST',
+        statusCode, durationMs: Date.now() - start, policyDecision: 'allow', ...(errorMessage ? { errorMessage } : {}),
+      }, { analytics: false })
+    }
+  }
 }
 
 async function pages<T>(accountId: string, endpoint: string, schema: z.ZodType<T[]>): Promise<T[]> {
@@ -180,42 +247,4 @@ export async function githubRepos(accountId: string) {
 
 export async function githubBranches(config: Pick<GithubVolumeConfig, 'accountId' | 'repoId'>) {
   return pages(config.accountId, `repositories/${config.repoId}/branches?per_page=100`, githubBranchesSchema)
-}
-
-/** Lands one commit on the branch only if its head is still `expectedHeadOid`. A refusal throws a
- * WorkspaceFileError, and a lost or failed reply throws a VolumeError: the caller re-reads the head
- * to tell a moved branch from a real refusal. Each agent whose changes it carries gets one audit row,
- * as a Dropbox or Google Drive write does. */
-export async function githubCommit(config: GithubVolumeConfig, expectedHeadOid: string,
-  changes: { path: string; contents: Buffer | null }[], headline: string, agents: string[] = []): Promise<string> {
-  const start = Date.now()
-  let statusCode: number | undefined
-  let errorMessage: string | undefined
-  try {
-    const response = await githubRequest(config.accountId, 'graphql', {
-      query: 'mutation($i:CreateCommitOnBranchInput!){createCommitOnBranch(input:$i){commit{oid}}}',
-      variables: { i: {
-        branch: { repositoryNameWithOwner: `${config.owner}/${config.repo}`, branchName: config.branch },
-        message: { headline }, expectedHeadOid,
-        fileChanges: {
-          additions: changes.flatMap(change => change.contents ? [{ path: change.path, contents: change.contents.toString('base64') }] : []),
-          deletions: changes.flatMap(change => change.contents ? [] : [{ path: change.path }]),
-        },
-      } },
-    }, status => { statusCode = status })
-    const reply = await json(response, githubCommitReplySchema)
-    const oid = reply.data?.createCommitOnBranch?.commit?.oid
-    if (oid) return oid
-    throw new WorkspaceFileError('not-accessible', `GitHub refused the push: ${reply.errors?.[0]?.message ?? 'no commit returned'}`)
-  } catch (error) {
-    errorMessage = error instanceof Error ? error.message : 'GitHub drive push failed'
-    throw error
-  } finally {
-    for (const agentSlug of agents) {
-      await writeProxyAuditEntry({
-        agentSlug, accountId: config.accountId, toolkit: 'github', targetHost: HOST, targetPath: 'graphql', method: 'POST',
-        statusCode, durationMs: Date.now() - start, policyDecision: 'allow', ...(errorMessage ? { errorMessage } : {}),
-      }, { analytics: false })
-    }
-  }
 }

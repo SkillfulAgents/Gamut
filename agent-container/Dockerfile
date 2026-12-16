@@ -82,6 +82,30 @@ RUN GNUPGHOME="$(mktemp -d)" && export GNUPGHOME && \
     apt-get install -y --no-install-recommends nodejs=22.24.0-1nodesource1 && \
     rm -rf /var/lib/apt/lists/* /tmp/nodesource.asc /tmp/nodesource.keys "$GNUPGHOME"
 
+# Jammy's git 2.34 fetches every missing file one by one when ArtifactFS builds a GitHub drive's index after its
+# blobless clone, so a drive of a few hundred files misses its mount deadline. The git maintainers' archive does not.
+# Its apt source goes once git is in, so images built on this one never fetch from it.
+RUN GNUPGHOME="$(mktemp -d)" && export GNUPGHOME && \
+    curl -fsSL -o /tmp/git-core.asc 'https://keyserver.ubuntu.com/pks/lookup?op=get&search=0xF911AB184317630C59970973E363C90F8F1B6217' && \
+    gpg --batch --show-keys --with-colons /tmp/git-core.asc > /tmp/git-core.keys && \
+    fpr="$(awk -F: '$1 == "pub" { want = 1; next } want && $1 == "fpr" { print $10; want = 0 }' /tmp/git-core.keys)" && \
+    if [ "$fpr" != "F911AB184317630C59970973E363C90F8F1B6217" ]; then \
+      echo "Unexpected git-core signing key: $fpr" >&2; exit 1; \
+    fi && \
+    gpg --batch --dearmor -o /usr/share/keyrings/git-core.gpg /tmp/git-core.asc && \
+    chmod 644 /usr/share/keyrings/git-core.gpg && \
+    printf '%s\n' 'Types: deb' 'URIs: https://ppa.launchpadcontent.net/git-core/ppa/ubuntu' 'Suites: jammy' \
+      'Components: main' 'Signed-By: /usr/share/keyrings/git-core.gpg' \
+      > /etc/apt/sources.list.d/git-core.sources && \
+    apt-get update && \
+    apt-get install -y --no-install-recommends git && \
+    version="$(dpkg-query -W -f='${Version}' git)" && \
+    if ! dpkg --compare-versions "$version" ge 1:2.56; then \
+      echo "git $version is older than 2.56" >&2; exit 1; \
+    fi && \
+    rm -rf /var/lib/apt/lists/* /etc/apt/sources.list.d/git-core.sources /usr/share/keyrings/git-core.gpg \
+      /tmp/git-core.asc /tmp/git-core.keys "$GNUPGHOME"
+
 # Jammy's python3.11 package is still a prerelease. Install the distro's
 # Python package, then provide stable 3.11 through uv below.
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -232,6 +256,16 @@ COPY tsconfig.json ./
 COPY src ./src
 RUN npm run build
 
+# ---- artifact-fs: the FUSE filesystem GitHub drives mount with ----
+# A static Go binary, built from a pinned commit; only the binary ships.
+# Its SQLite files live in /workspace, which desktop runners share from the host. There, WAL's shared memory and a
+# deleted journal fail when two processes write (disk I/O errors, SIGBUS), so the journal file is kept instead.
+FROM golang:1.26-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff AS artifact-fs
+RUN git clone -q https://github.com/cloudflare/artifact-fs /src && cd /src && git checkout -q 2b87a48691ef4ae82d391b7bbe4976c06c7fadf7 \
+    && sed -i 's/PRAGMA journal_mode=WAL;/PRAGMA journal_mode=PERSIST;/' internal/meta/sqlite.go \
+    && grep -q 'journal_mode=PERSIST' internal/meta/sqlite.go \
+    && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/artifact-fs ./cmd/artifact-fs
+
 # ---- runtime ----
 FROM base AS runtime
 
@@ -331,6 +365,9 @@ COPY --chown=root:root --chmod=0755 fusermount-helper.py /usr/local/lib/gamut/fu
 # fusermount3 unmounts for a non-root user only with /etc/mtab, which Docker
 # creates at run time and Apple Container does not.
 RUN ln -sf /proc/self/mounts /etc/mtab
+# GitHub drives mount under /drives, outside /workspace, and /mounts/<name> links to them.
+COPY --from=artifact-fs /out/artifact-fs /usr/local/bin/artifact-fs
+RUN install -d -o claude -g claude /drives
 # Volumes show every file as executable, so git in a repo under /mounts ignores the executable bit.
 COPY --chown=root:root git.sh /usr/local/bin/git
 COPY --chown=root:root start.sh /usr/local/bin/gamut-start

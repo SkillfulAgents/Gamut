@@ -124,6 +124,10 @@ describe('SQLite mount attachments', () => {
     expect((await listVolumes('test-agent')).volumes[0]).toMatchObject({ sourceLabel: 'Repo · team', agentNote: 'Writes are commits.' })
     await setMountReadOnly('test-agent', mount.id, true, viewer)
     expect((await listVolumes('test-agent')).volumes[0]).not.toHaveProperty('agentNote')
+    vi.spyOn(BaseMountableVolume.prototype, 'readOnlyNote', 'get').mockReturnValue('Do not commit.')
+    expect((await listVolumes('test-agent')).volumes[0]).toMatchObject({ readOnly: true, agentNote: 'Do not commit.' })
+    await setMountReadOnly('test-agent', mount.id, false, viewer)
+    expect((await listVolumes('test-agent')).volumes[0].agentNote).toBe('Writes are commits.')
   })
   it('attaches read-only when asked, an attachment the agent already had included', async () => {
     const mount = await add(folder('brain'))

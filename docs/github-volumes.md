@@ -4,103 +4,84 @@ Choose GitHub in the drive dialog, connect an account, then select a repository,
 Selecting the branch root includes the whole repository.
 Only the connected account's owner can browse repositories or create the drive.
 The definition stores the repository's numeric ID, branch and folder, plus display names.
-Reads use that ID, so a repository rename or transfer preserves its identity.
-Commits name the repository by the owner and name saved at creation, which GitHub's GraphQL API resolves after a rename.
-The label uses names saved at creation.
-Agents' changes are committed straight to the selected branch.
-An attachment set to read only mounts with rclone's `--read-only` option.
+GitHub calls use that ID, so a repository rename or transfer preserves its identity.
 
-## Copy and refresh
+The host keeps one git copy per drive, shared by every agent that mounts it.
+The agent's container mounts it with ArtifactFS, which speaks git to the host.
+The host talks to GitHub over REST through the connected account, so no GitHub token reaches the container or the host.
 
-The first health check, list or read starts copying the selected folder in the background.
-Until staging finishes, the drive reports `preparing` through the existing mount-status path.
-Initial staging writes directly into `copy/`.
-A staging failure reports its reason and removes the partial copy.
-A container start, and a drive sync on a running agent, wait up to 20 seconds for a drive still making its first copy.
-A drive that misses that wait is mounted once its copy lands, with no restart.
-Attachments share one copy at `getDataDir()/volumes/<volume id>/copy/`.
-Validated `sync.json` records the base commit and each path's blob SHA and mode.
-The app writes that state atomically.
-It records the new base after publication finishes.
-Missing or null-base state causes a fresh copy, unless `edits.json` holds changes GitHub does not have: then the drive refuses to copy again rather than lose them.
+## The host copy
 
-List and read operations check the branch when the previous check is over 30 seconds old.
-A read waits up to 5 seconds for that check, so it shows what a teammate pushed meanwhile; every read waiting on one check shares those 5 seconds.
-After the wait, the read serves the current copy and the check finishes in the background.
-A changed branch pulls only changed paths, including additions and deletions.
-Up to 32 added or changed files totalling at most 8 MB come one by one through the blobs endpoint.
-More, or larger, stream one tarball into a temporary pull folder; either way only changed paths are published.
-Unchanged and delete-only pulls download nothing.
-Initial staging follows the same rule, checked against the tree from the same commit.
+Objects live in the blob store, one key per object at `git/<volume id>/<sha>`, holding git's header and the deflated body.
+The drive's `sync` state, kept in its definition's config, holds the host head, the GitHub commit it mirrors, the ref's ETag, the last check, import progress and status.
+A folder drive's copy is the folder's subtree, so its tree IDs match git's own for that folder.
 
-The tree comes from one recursive listing of the drive's folder.
-A subfolder drive lists each folder above it alone, never the whole repository.
-A folder too large for one listing (about 50,000 entries) is listed folder by folder, 8 at a time.
-`trees.json` keeps that walk's listings by tree SHA, so the next walk asks GitHub only for folders whose SHA changed.
-It is a cache: missing or unreadable means a full walk.
-Every listing completes before any change applies.
-Files omitted by `export-ignore` or rewritten by `export-subst` are fetched by blob SHA through the base64 blobs endpoint.
-SHA verification preserves file contents exactly.
+The ref listing, the app's drive view and the drive's health check run the same check, at most once every 30 seconds per drive. Object requests never reach GitHub.
+The check sends the ETag, and GitHub answers an unchanged branch with a 304 that costs no rate limit.
+A moved branch queues an import job (`github-drive.import`) and the listing waits up to 10 seconds for it.
+The import lists GitHub's tree, then fetches only blobs whose folder changed since the host's copy.
+The first copy, and a change over 32 files or 8 MB, read one tarball instead.
+It then writes one snapshot commit on top of the host head, with GitHub's message, author and a `GitHub-Commit:` trailer.
+Snapshots are deterministic, so importing the same GitHub commit twice makes the same commit.
+An agent's start waits up to 20 seconds for a drive's first copy, and mounts the drive once the copy is done, up to 2 minutes later.
 
-Each incoming tree must fit the host disk's case rules, including parent folder names.
-A clash refuses initial staging or stops a pull before changing the copy.
-The access error names both colliding paths.
-Mount health reports `not accessible`.
-A deleted branch or revoked account stops pulling and logs the reason.
-The drive continues serving its last copy in those cases.
-Transient failures use the existing request pacer's backoff and can retry on a later read or listing.
-Health checks also retry failed first copies.
+A refused check (revoked account, deleted branch) marks the drive `paused` and serves the copy as it is.
+An import whose five quick retries (about 2 minutes) run out does the same, with its error, and keeps retrying with a doubling, jittered wait up to 15 minutes until it lands or GitHub moves. GitHub refusing access pauses the drive at once, on the same retry schedule.
+The app queues pending imports again when it starts.
+While GitHub is rate limiting or down, the host serves the copy and checks again next interval.
+The drive card shows `Sync paused` with GitHub's reason.
 
-## Writes and pushes
+## The git route
 
-A write, delete or move changes the copy at once and records the path in validated `edits.json`, which the app writes atomically.
-A push follows 15 seconds after the last change, or 2 minutes after the first unpushed one.
-Each commit goes through `createCommitOnBranch` with the base commit as its expected head, so it lands only if the branch has not moved.
-Changes are split into commits of at most 700 KB; a move's two sides travel together.
-The commit message names the agents whose changes it carries, and each of them gets one proxy audit row for it.
+The container reaches `/api/volumes/<attachment id>/git`, the attachment WebDAV uses, with its agent token.
+`git-upload-pack` reads and `git-receive-pack` writes, so a read-only attachment refuses pushes.
+Fetches speak protocol v2 with `filter=blob:none`, so a clone gets commits and trees.
+Packs carry whole objects with no deltas.
+Pushes speak protocol v0, and must be one fast-forward of the drive's branch, merges included.
+A push body is read whole, up to 20 MB, then its pack is capped at 50,000 objects and 16 MB inflated, checked as each object inflates.
 
-When the branch moved, the drive pulls, merges, and tries again, up to three times.
-A lost reply is told from a refusal by reading the head again.
-A refusal at an unmoved head (a protected branch, a revoked account) stops pushes and shows `Sync stopped`; the next use of the drive retries it.
-A branch that cannot be read shows `Sync stopped` too; it clears once the branch reads again and nothing is left that GitHub could refuse.
+## Publishing a push
 
-A write merges three ways against the first version that mount was served since its last write, or what it last sent, so a teammate's change pulled meanwhile survives.
-A container start begins that record afresh, since the new mount holds nothing the old one read.
-The same holds when a pull meets a path with unpushed changes.
-Overlapping lines become conflict markers labelled with how to resolve them, and the agent gets a hint when it reads or edits the file.
-rclone reads each upload's entry back and treats any other size as corruption: it would delete the file and send its own bytes again, undoing the merge.
-So once a write is stored merged or marked, that mount's stat of the file shows the size it sent, dated a second earlier, until it reads the file again or its container restarts (at most an hour, as long as rclone keeps a written file's bytes); a rename carries this to the new path.
-That matches the bytes rclone holds; its listings show the stored file, so its next open finds the file changed and downloads it.
-A rename over an existing file arrives from rclone as a delete and then a move, so it replaces the file rather than merging.
-The drive records each label it writes in `edits.json`, and a push holds a file only while one of those labels is still in it: the same text in any other file pushes.
-An edit against a delete on either side, and a binary file changed on both sides, are held without markers.
-Deleting a conflicted file keeps GitHub's version, as of the moment it is restored.
+The host diffs the pushed tree against its head and refuses the whole push, naming each path, when it changes files over 700 KB, links, submodules, `.github/workflows/`, or adds a path a `.gitignore` excludes, including one `git add -f` forced past the drive's own.
+A push with over 3,000 changed paths, 100 new files or 10 MB is refused before any GitHub write.
+Deleting a link or submodule is refused too, as main refused it.
+Otherwise the host sends the new blobs, then one tree call with only the changed paths on GitHub's own tree, checks GitHub built the pushed folder, and creates one commit with the tip's message and author.
+Paths the host does not hold stay as GitHub has them.
+Write access is read again before publishing, so access removed during the upload refuses the push.
+A per-drive lease then covers only the last three steps: read GitHub's ref, move it with GraphQL `updateRefs` and `beforeOid`, and write the row.
+GitHub moved since the copy: the push is refused with "run git pull (merge) and push again", and the host checks GitHub so that pull brings the new commit.
+The pushing agent gets one proxy audit row for the ref move.
 
-Paths a `.gitignore` matches (including those above a subfolder drive) and `.git` folders stay local and are never recorded as changes.
-Changes under `.github/workflows/`, files over 700 KB, and paths GitHub tracks as links or submodules stay local and show as not synced.
-GitHub keeps an edited file's mode, so an executable stays executable; a new file lands as 100644, since the mount carries no modes.
-An unpushed file over 700 KB is never merged: a change GitHub makes to it waits as a conflict.
-A path GitHub has that the pull cannot place waits instead of pausing the drive: a local file GitHub has just added too (a conflict), or a folder where GitHub now has a file, or the reverse.
-The rest of the pull applies, edits at, under or over such a path wait with it, and it is tried again once the way is clear or the agent edits it.
+## In the container
 
-A version GitHub lacks that a later merge may need waits in `versions/` under the drive's folder until nothing names it or GitHub has it.
-None is held in memory, and the folder is cleared on load.
+ArtifactFS fetches each drive from the host every 30 seconds and never moves its branch.
+After each round the container fast-forwards a drive that has no local changes or unpushed commits, and rereads its INDEX.md.
+A read-only drive drops the agent's edits every round and is reset to its branch instead.
+Making a GitHub drive read-only asks first, since the agent's uncommitted edits go.
+After a drive mounts, the container downloads its branch's files in the background, in batches, so `git status` rarely fetches them one at a time.
+Files of earlier commits download only when read.
+ArtifactFS keeps its data under `/workspace`, so unpushed commits survive a restart.
 
-On a disk that ignores case, each part of a written path takes the spelling GitHub tracks or the copy already has, so a push never adds a second spelling of a folder.
+## People and the app
 
-The drive card's status pill replaces OK with `N conflicts`, `N not synced`, `Sync paused` or `Sync stopped`, and its tooltip lists the files and why.
-A change to the pill or its tooltip reaches open pages as a `volume_attention_changed` event, at most once a second; edits waiting to push change neither.
-Deleting a drive with changes GitHub does not have says how many files will be lost.
+The drive page lists and reads the host copy, after the same 30-second check.
+Writes from the app are refused: the drive changes only by an agent's push.
 
-## Access and lifecycle
+## Lifecycle
 
-The driver delegates listing, stat and streaming reads to `LocalMountableVolume`.
-Reads support byte ranges; reading an unpushed file under 700 KB keeps its version for a later merge.
-Credentials remain on the host, and GitHub calls use the existing connected-account provider and request pacer.
-The drive uses the local cache mode, whose directory listings expire after one second.
+Deleting a drive deletes its row and queues `github-drive.delete`, which removes every object reachable from its last head.
+Each attachment has its own copy in the agent, so detaching loses the agent's unpushed commits and uncommitted changes.
 
-Detaching keeps the copy and its unpushed changes.
-Deleting an unattached definition stops its sync owner and removes its folder.
-Symlinks and submodules are omitted.
-Git LFS files contain their repository pointer text.
-The copy has no `.git` directory.
+## Unpushed work
+
+After each 30-second round, and when it stops, the container sends the host each drive's state when it changed: commits not on the branch, commits it is behind, and changed paths not committed.
+The host keeps one report per agent and drive, and drops it when the attachment goes.
+The drive card shows `Unpushed` with the counts, and the detach dialog says how much the agent would lose.
+A read-only drive keeps commits made while it was writable, and stays behind its branch until they are pushed.
+
+## Moving from the old engine
+
+Before git, the desktop app kept a file copy per drive at `getDataDir()/volumes/<volume id>/`, pushing writes on a timer.
+That folder stays as the drive's recovery copy, as it was at the upgrade: nothing in it is pushed.
+While its `edits.json` names files GitHub may lack, the drive card shows `Unsynced files` with the folder's path, and the agent is told to tell the person.
+Deleting the drive deletes the recovery copy, and the delete dialog counts its files.

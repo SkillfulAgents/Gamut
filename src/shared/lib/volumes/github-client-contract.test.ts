@@ -5,7 +5,7 @@ vi.mock('@shared/lib/db', () => ({ db: { select: () => ({ from: () => ({ where: 
 vi.mock('@shared/lib/account-providers/provider-factory', () => ({ getAccountProviderByName: () => ({ makeApiCall: forward }) }))
 vi.mock('@shared/lib/platform-attribution', () => ({ attribution: { fromResourceCreator: owner }, runWithAttribution: (_owner: unknown, run: () => unknown) => run() }))
 vi.mock('@shared/lib/proxy/audit', () => ({ writeProxyAuditEntry: audit }))
-import { githubBlob, githubBranches, githubCommit, githubCreateRepo, githubFolder, githubHead, githubRepo, githubRepos, githubRequest, githubTree, requireGithubAccount, type GithubTrees } from './github-client'
+import { githubBlob, githubBranches, githubCreateRepo, githubFolder, githubHead, githubHeadIfChanged, githubRepo, githubRepos, githubRequest, githubTree, githubUpdateRef, requireGithubAccount } from './github-client'
 import { GithubMountableVolume, prepareGithubVolume } from './github-mountable-volume'
 import { withRemoteAccount } from './remote-account'
 import { githubVolumeConfigSchema } from './github-schema'
@@ -32,40 +32,26 @@ describe('GitHub responses', () => {
   })
   afterEach(() => { vi.useRealTimers() })
 
-  it('sends one commit on the expected head, never replays it, and turns a GraphQL refusal into a refusal', async () => {
-    forward.mockResolvedValueOnce(Response.json({ data: { createCommitOnBranch: { commit: { oid: childSha } } } }))
-    expect(await githubCommit(config, sha, [{ path: 'a.txt', contents: Buffer.from('a') }, { path: 'gone.txt', contents: null }], 'Update 2 files from agent')).toBe(childSha)
-    const [call] = forward.mock.calls[0]
-    expect(call).toMatchObject({ method: 'POST', targetUrl: 'https://api.github.com/graphql' })
-    expect(JSON.parse(new TextDecoder().decode(call.body)).variables.i).toEqual({
-      branch: { repositoryNameWithOwner: 'team/project', branchName: 'release/docs' }, message: { headline: 'Update 2 files from agent' }, expectedHeadOid: sha,
-      fileChanges: { additions: [{ path: 'a.txt', contents: 'YQ==' }], deletions: [{ path: 'gone.txt' }] },
-    })
-    forward.mockResolvedValueOnce(Response.json({ data: { createCommitOnBranch: null }, errors: [{ type: 'FORBIDDEN', message: 'is at x but expected y' }] }))
-    await expect(githubCommit(config, sha, [], 'x')).rejects.toMatchObject({ code: 'not-accessible', message: 'GitHub refused the push: is at x but expected y' })
-    forward.mockResolvedValueOnce(new Response('busy', { status: 502 }))
-    await expect(githubCommit(config, sha, [], 'x')).rejects.toMatchObject({ status: 503 })
-    expect(forward).toHaveBeenCalledTimes(3)
-    expect(audit).not.toHaveBeenCalled()
+  it('asks for the head with its ETag and returns null on a 304', async () => {
+    forward.mockResolvedValueOnce(Response.json({ object: { sha } }, { headers: { etag: 'W/"1"' } }))
+      .mockResolvedValueOnce(new Response(null, { status: 304 }))
+    expect(await githubHeadIfChanged(config, null)).toEqual({ sha, etag: 'W/"1"' })
+    expect(forward.mock.calls[0][0].headers.has('if-none-match')).toBe(false)
+    expect(await githubHeadIfChanged(config, 'W/"1"')).toBeNull()
+    expect(forward.mock.calls[1][0].headers.get('if-none-match')).toBe('W/"1"')
   })
 
-  it('audits a commit once for each agent whose changes it carries, with the refusal when there is one', async () => {
-    forward.mockResolvedValueOnce(Response.json({ data: { createCommitOnBranch: { commit: { oid: childSha } } } }))
-    await githubCommit(config, sha, [{ path: 'a.txt', contents: Buffer.from('a') }], 'Update a.txt from Writer, Reviewer', ['writer', 'reviewer'])
-    const row = { accountId: config.accountId, toolkit: 'github', targetHost: 'api.github.com', targetPath: 'graphql', method: 'POST', policyDecision: 'allow' }
-    expect(audit.mock.calls).toEqual([
-      [expect.objectContaining({ ...row, agentSlug: 'writer', statusCode: 200 }), { analytics: false }],
-      [expect.objectContaining({ ...row, agentSlug: 'reviewer', statusCode: 200 }), { analytics: false }],
-    ])
-    expect(audit.mock.calls[0][0]).not.toHaveProperty('errorMessage')
-    audit.mockClear()
-    forward.mockResolvedValueOnce(Response.json({ data: { createCommitOnBranch: null }, errors: [{ message: 'Changes must be made through a pull request.' }] }))
-    await expect(githubCommit(config, sha, [], 'x', ['writer'])).rejects.toMatchObject({ code: 'not-accessible' })
-    expect(audit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ ...row, agentSlug: 'writer', statusCode: 200, errorMessage: 'GitHub refused the push: Changes must be made through a pull request.' }), { analytics: false })
-    audit.mockClear()
-    forward.mockResolvedValueOnce(Response.json({ message: 'Must have admin rights' }, { status: 403 }))
-    await expect(githubCommit(config, sha, [], 'x', ['writer'])).rejects.toMatchObject({ code: 'not-accessible' })
-    expect(audit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentSlug: 'writer', statusCode: 403, errorMessage: expect.stringContaining('GitHub refused access') }), { analytics: false })
+  it('moves the branch only from the expected head, and turns a refusal inside a 200 into a refusal', async () => {
+    forward.mockResolvedValueOnce(Response.json({ data: { updateRefs: { clientMutationId: null } } }))
+    await githubUpdateRef(config, 'R_node', sha, childSha, ['writer'])
+    expect(JSON.parse(new TextDecoder().decode(forward.mock.calls[0][0].body)).variables.i).toEqual({
+      repositoryId: 'R_node', refUpdates: [{ name: 'refs/heads/release/docs', beforeOid: sha, afterOid: childSha }],
+    })
+    expect(audit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ agentSlug: 'writer', statusCode: 200 }), { analytics: false })
+    forward.mockResolvedValueOnce(Response.json({ data: { updateRefs: null }, errors: [{ message: 'Expected branch to point to x' }] }))
+    await expect(githubUpdateRef(config, 'R_node', sha, childSha)).rejects.toMatchObject({
+      code: 'not-accessible', message: 'GitHub refused the push: Expected branch to point to x',
+    })
   })
 
   it.each(['reset', 'retry-after'])('retries a rate-limited 403 with %s but refuses an ordinary 403', async header => {
@@ -86,6 +72,14 @@ describe('GitHub responses', () => {
   it.each(['{', '{}'])('maps malformed provider JSON %s to availability, not configuration failure', async body => {
     forward.mockResolvedValueOnce(new Response(body))
     await expect(githubRepo(config)).rejects.toMatchObject({ status: 503, message: 'GitHub is temporarily unavailable. Please try again.' })
+  })
+
+  it('retries a 408 as a passing failure, not a refusal', async () => {
+    forward.mockResolvedValueOnce(Response.json({ message: 'Request Timeout' }, { status: 408 })).mockResolvedValueOnce(Response.json(repo))
+    const pending = githubRepo(config)
+    await vi.runAllTimersAsync()
+    expect(await pending).toEqual(repo)
+    expect(forward).toHaveBeenCalledTimes(2)
   })
 
   it('maps a 404 to not-found without retrying', async () => {
@@ -155,23 +149,6 @@ describe('GitHub responses', () => {
       `https://api.github.com/repositories/123/git/trees/${childSha}?recursive=1`,
       `https://api.github.com/repositories/123/git/trees/${childSha}`,
     ])
-  })
-
-  it('walks a repository too large for one listing again through only the folders whose SHA changed', async () => {
-    const [a, b, b2, next] = ['c', 'd', 'e', 'f'].map(c => c.repeat(40))
-    const folder = (path: string, folderSha: string) => ({ path, sha: folderSha, mode: '040000', type: 'tree' })
-    const listings: Record<string, unknown[]> = {
-      [sha]: [folder('a', a), folder('b', b)], [next]: [folder('a', a), folder('b', b2)],
-      [a]: [{ path: 'one', sha, mode: '100644', type: 'blob' }], [b]: [{ path: 'two', sha, mode: '100644', type: 'blob' }], [b2]: [{ path: 'three', sha, mode: '100644', type: 'blob' }],
-    }
-    forward.mockImplementation(async ({ targetUrl }: { targetUrl: string }) => targetUrl.endsWith('?recursive=1')
-      ? Response.json({ tree: [], truncated: true }) : Response.json({ tree: listings[targetUrl.split('/').at(-1)!], truncated: false }))
-    const known: GithubTrees = new Map()
-    expect((await githubTree(config, sha, known)).map(entry => entry.path).sort()).toEqual(['a', 'a/one', 'b', 'b/two'])
-    forward.mockClear()
-    expect((await githubTree(config, next, known)).map(entry => entry.path).sort()).toEqual(['a', 'a/one', 'b', 'b/three'])
-    expect(forward.mock.calls.map(([call]) => call.targetUrl.split('/').at(-1))).toEqual([next, b2])
-    expect([...known.keys()].sort()).toEqual([a, b2, next].sort())
   })
 
   it('lists every folder of a truncated tree when listings finish out of order', async () => {

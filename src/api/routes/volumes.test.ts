@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { runtimeCapabilities } from '@shared/lib/facts/capabilities'
 import { declareServerCapabilities } from '@shared/lib/facts/server-facts'
 import { Hono } from 'hono'
+import { eq } from 'drizzle-orm'
 import { createTestDatabase, type TestDatabase } from '@shared/lib/db/testing/create-test-database'
 import { agents, agentVolumes, volumeDefinitions } from '@shared/lib/db/schema'
 
@@ -24,12 +25,21 @@ vi.mock('@shared/lib/services/mount-service', async (importOriginal) => {
   return { ...actual, resolveVolume: (agentSlug: string, volumeId: string) => mockVolume.ops ? { ops: mockVolume.ops, readOnly: false } : actual.resolveVolume(agentSlug, volumeId) }
 })
 
-import { addMount, setMountReadOnly } from '@shared/lib/services/mount-service'
+// A test can stand in for the push protocol, to act while a push uploads.
+const mockReceive = vi.hoisted(() => ({ run: null as ((repo: { publish(previous: string, next: string): Promise<string | null> }) => Promise<Response>) | null }))
+vi.mock('@shared/lib/volumes/git/server', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@shared/lib/volumes/git/server')>()
+  return { ...actual, receivePack: (repo: Parameters<typeof actual.receivePack>[0], body: Buffer) => mockReceive.run ? mockReceive.run(repo) : actual.receivePack(repo, body) }
+})
+
+import { addMount, removeMount, setMountReadOnly } from '@shared/lib/services/mount-service'
+import { instantiateVolume } from '@shared/lib/volumes/volume-factory'
+import { readGithubDriveReports, reportGithubDrive } from '@shared/lib/volumes/github-drive'
 import type { BaseMountableVolume, VolumeFile } from '@shared/lib/volumes/base-mountable-volume'
 import volumes from './volumes'
 
 function volumeReading(file: VolumeFile): BaseMountableVolume<unknown> {
-  return { id: 'stand-in', name: 'stand-in', type: 'local', cacheMode: 'local', caseInsensitive: false, ignoreSize: false, readOnly: false, dirCacheSeconds: null, config: null, mountPath: '/mounts/stand-in', hostPath: null, sourceLabel: null, attention: null, agentNote: null, list: vi.fn(), stat: vi.fn(), health: vi.fn(), whenReady: vi.fn(async () => {}), remounted: vi.fn(), read: vi.fn(async () => file), write: vi.fn(), delete: vi.fn(), mkdir: vi.fn(), move: vi.fn() }
+  return { id: 'stand-in', name: 'stand-in', type: 'local', cacheMode: 'local', caseInsensitive: false, ignoreSize: false, readOnly: false, dirCacheSeconds: null, git: null, config: null, mountPath: '/mounts/stand-in', hostPath: null, sourceLabel: null, attention: null, agentNote: null, readOnlyNote: null, driveNote: null, list: vi.fn(), stat: vi.fn(), health: vi.fn(), whenReady: vi.fn(async () => {}), read: vi.fn(async () => file), write: vi.fn(), delete: vi.fn(), mkdir: vi.fn(), move: vi.fn() }
 }
 
 function request(url: string, init: RequestInit & { headers?: Record<string, string> } = {}) {
@@ -65,6 +75,46 @@ describe('/api/volumes', () => {
     await handle.close()
     fs.rmSync(tmpDir, { recursive: true, force: true })
     delete process.env.SUPERAGENT_DATA_DIR
+  })
+
+  it("takes a GitHub drive's state from its agent, shows it on the drive and the attachment, and drops it with the attachment", async () => {
+    const config = { accountId: 'a', repoId: 1, owner: 'o', repo: 'r', branch: 'main', path: '' }
+    await handle.db.insert(volumeDefinitions).values({ id: 'gh', visibility: 'public', name: 'repo', type: 'github', config: JSON.stringify(config), createdAt: new Date(), updatedAt: new Date() }).run()
+    await handle.db.insert(agentVolumes).values({ id: 'm-gh', agentSlug: 'agent-a', volumeId: 'gh', name: 'repo', createdAt: new Date() }).run()
+    const post = (body: string) => request('m-gh/git/state', { method: 'POST', body, headers: { 'Content-Type': 'application/json' } })
+    expect((await post(JSON.stringify({ ahead: 2, behind: 1, dirty: 3 }))).status).toBe(204)
+    expect((await post(JSON.stringify({ ahead: -1, behind: 0, dirty: 0 }))).status).toBe(400)
+    expect((await post(JSON.stringify({ ahead: 1, behind: 0, dirty: 0, pad: 'x'.repeat(2_000) }))).status).toBe(400)
+    // An agent that does not have the drive (deleted, or never attached) is not counted.
+    await reportGithubDrive('deleted-agent', 'gh', { ahead: 5, behind: 0, dirty: 0 })
+    const definition = { id: 'gh', name: 'repo', type: 'github' as const, config }
+    expect(instantiateVolume(definition)?.attention).toEqual({ badge: { label: 'Unpushed', tone: 'warning' }, detail: '1 agent has 2 unpushed commits and 3 uncommitted changes.', unsynced: 5 })
+    expect(instantiateVolume({ ...definition, id: 'm-gh', volumeId: 'gh' } as typeof definition, 'agent-a')?.attention?.detail)
+      .toBe('This agent has 2 unpushed commits and 3 uncommitted changes.\nIt is 1 commit behind GitHub until the agent pushes or pulls.')
+    expect(instantiateVolume({ ...definition, id: 'm-gh', volumeId: 'gh' } as typeof definition, 'agent-b')?.attention).toBeNull()
+    expect(await removeMount('agent-a', 'm-gh', { userId: null, admin: true })).toBe(true)
+    expect(await readGithubDriveReports('gh')).toEqual([])
+    // A report that lands after the detach, or while the drive is global, counts only while the agent has the drive.
+    await reportGithubDrive('agent-a', 'gh', { ahead: 1, behind: 0, dirty: 0 })
+    expect(await readGithubDriveReports('gh')).toEqual([])
+    await handle.db.update(volumeDefinitions).set({ globalAccess: 'read' }).where(eq(volumeDefinitions.id, 'gh')).run()
+    expect((await readGithubDriveReports('gh')).map(report => report.agentSlug)).toEqual(['agent-a'])
+    await handle.db.update(volumeDefinitions).set({ globalAccess: null }).where(eq(volumeDefinitions.id, 'gh')).run()
+    expect(await readGithubDriveReports('gh')).toEqual([])
+
+    await handle.db.insert(agentVolumes).values({ id: 'm-ro', agentSlug: 'agent-a', volumeId: 'gh', name: 'repo', readOnly: true, createdAt: new Date() }).run()
+    const refused = await request('m-ro/git/git-receive-pack', { method: 'POST', body: '0000' })
+    expect(refused.status).toBe(403)
+    expect(await refused.text()).toBe('this drive is read-only')
+
+    // Made read-only while the push uploads: the push is refused before it publishes.
+    await setMountReadOnly('agent-a', 'm-ro', false, { userId: null, admin: true })
+    mockReceive.run = async repo => {
+      await setMountReadOnly('agent-a', 'm-ro', true, { userId: null, admin: true })
+      return new Response(await repo.publish('a', 'b'))
+    }
+    expect(await (await request('m-ro/git/git-receive-pack', { method: 'POST', body: '0000' })).text()).toBe('this drive is read-only')
+    mockReceive.run = null
   })
 
   it('401s without a token, and 403s a volume attached to another agent', async () => {

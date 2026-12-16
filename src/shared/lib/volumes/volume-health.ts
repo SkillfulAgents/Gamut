@@ -6,8 +6,9 @@ import { LocalMountableVolume } from './local-mountable-volume'
 import { background } from '@shared/lib/background'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 
-export function volumeSummary(row: StoredVolume): VolumeSummary {
-  const volume = instantiateVolume(row)
+/** With `agentSlug`, as that agent's attachment shows it. */
+export function volumeSummary(row: StoredVolume, agentSlug?: string): VolumeSummary {
+  const volume = instantiateVolume(row, agentSlug)
   return {
     id: row.id, name: row.name, type: row.type, hostPath: volume?.hostPath ?? null,
     ...(volume?.sourceLabel ? { sourceLabel: volume.sourceLabel } : {}),

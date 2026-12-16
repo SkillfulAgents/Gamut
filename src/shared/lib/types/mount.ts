@@ -14,7 +14,7 @@ export interface StoredVolume {
 export interface VolumeAttention {
   badge?: { label: string; tone: 'warning' | 'error' } // shown in place of the health badge
   detail?: string // the badge's tooltip
-  unsynced: number // files a delete of the drive would lose
+  unsynced: number // changes a delete of the drive would lose, or for an agent's attachment, its own
 }
 
 /** A volume as the API returns it: no config, only the host folder the card shows. */
@@ -100,9 +100,11 @@ export interface ContainerVolume {
   dirCacheSeconds?: number
   /** Older hosts omit this, and the volume mounts read and write. */
   readOnly?: boolean
+  /** Set for a GitHub drive the container mounts as git from the host: its branch. A folder drive's repository is that folder. */
+  git?: { branch: string }
   /** Where a drive with an agent note lives. Read-only drives omit it. */
   sourceLabel?: string
-  /** The drive type's agent note. Read-only drives omit it. */
+  /** The drive type's agent note, then any note about this one drive. A read-only drive sends only the latter. */
   agentNote?: string
 }
 

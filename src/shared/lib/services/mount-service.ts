@@ -8,6 +8,7 @@ import type { AgentMountSummary, ContainerVolume, MountedVolume, NotMountedVolum
 import { parseMountPath } from '@shared/lib/utils/workspace-path'
 import { WorkspaceFileError } from '@shared/lib/agent-actor/workspace-path'
 import { instantiateVolume } from '@shared/lib/volumes/volume-factory'
+import { forgetGithubDriveReport } from '@shared/lib/volumes/github-drive'
 import { volumeHealth, volumeProblem, volumeSummary } from '@shared/lib/volumes/volume-health'
 import { prepareVolumeDefinition, reusableVolume, selectableVolumes, storedDefinition, VolumeError, type VolumeViewer } from './volume-service'
 
@@ -171,8 +172,12 @@ export async function canRemoveMount(slug: string, mountId: string, viewer: Volu
 
 /** False when the agent has no such attachment, including a global drive. Checks again at the write. */
 export async function removeMount(slug: string, mountId: string, viewer: VolumeViewer, agentRole?: AgentRole | null): Promise<boolean> {
+  const attachment = await db.select({ volumeId: agentVolumes.volumeId }).from(agentVolumes).where(and(eq(agentVolumes.agentSlug, slug), eq(agentVolumes.id, mountId))).get()
   const result = await db.delete(agentVolumes).where(removableAttachment(slug, mountId, viewer, agentRole)).run()
-  return changesOf(result) > 0
+  if (changesOf(result) === 0) return false
+  // A GitHub drive's copy in the agent is per attachment, so what it reported went with it.
+  if (attachment) await forgetGithubDriveReport(slug, attachment.volumeId)
+  return true
 }
 
 /** The mount `getMounts(slug)` lists under this id, without listing the rest. An attachment is read by its
@@ -207,18 +212,6 @@ async function judgeVolumes(slug: string) {
   return Promise.all((await getMounts(slug)).map(async row => ({ row, reason: await volumeProblem(row, slug) })))
 }
 
-/** The agent's container just mounted its drives, each with an empty cache. Returns the attachments it read. */
-export async function remounted(slug: string): Promise<MountedVolume[]> {
-  const rows = await getMounts(slug)
-  remountedRows(slug, rows)
-  return rows
-}
-
-/** The same for mounts already read, with no await between the caller's check and the reset. */
-export function remountedRows(slug: string, rows: MountedVolume[]): void {
-  for (const row of rows) instantiateVolume(row, slug)?.remounted()
-}
-
 /** Settles once each of the agent's drives that is copied first has a copy, or has stopped trying for now. */
 export async function firstCopies(slug: string): Promise<void> {
   await Promise.all((await getMounts(slug)).map(row => instantiateVolume(row, slug)?.whenReady()))
@@ -236,11 +229,14 @@ export async function listVolumes(slug: string, beforeRead?: () => void): Promis
     volumes: judged.flatMap(({ row, reason }) => {
       if (reason !== null) return []
       const driver = instantiateVolume(row)
+      const driveNote = driver?.driveNote
       return [{ volumeId: row.id, name: row.name, volumeName: row.volumeName, cacheMode: driver?.cacheMode ?? 'local',
         ...(driver?.caseInsensitive ? { caseInsensitive: true } : {}),
         ...(driver?.ignoreSize ? { ignoreSize: true } : {}),
         ...(driver?.dirCacheSeconds ? { dirCacheSeconds: driver.dirCacheSeconds } : {}),
-        ...(row.readOnly || driver?.readOnly ? { readOnly: true } : driver?.agentNote && driver.sourceLabel ? { sourceLabel: driver.sourceLabel, agentNote: driver.agentNote } : {}) }]
+        ...(driver?.git ? { git: driver.git } : {}),
+        ...(row.readOnly || driver?.readOnly ? { readOnly: true, ...(driver?.readOnlyNote || driveNote ? { agentNote: [driver?.readOnlyNote, driveNote].filter(Boolean).join(' ') } : {}) }
+          : driver?.agentNote && driver.sourceLabel ? { sourceLabel: driver.sourceLabel, agentNote: [driver.agentNote, driveNote].filter(Boolean).join(' ') } : {}) }]
     }),
     notMounted: judged.flatMap(({ row, reason }) => reason === null ? [] : [{ name: row.name, reason, driveId: row.volumeId }]),
   }
@@ -257,7 +253,7 @@ export async function getMountsWithHealth(slug: string, viewer: VolumeViewer): P
     if (!ids.has(row.volumeId)) return { restricted: true as const, id: row.id, volumeName: row.volumeName }
     const reason = await volumeProblem(row, slug)
     return {
-      ...volumeSummary(row), volumeId: row.volumeId, volumeName: row.volumeName, readOnly: row.readOnly, health: volumeHealth(reason),
+      ...volumeSummary(row, slug), volumeId: row.volumeId, volumeName: row.volumeName, readOnly: row.readOnly, health: volumeHealth(reason),
       ...(row.global ? { global: true as const } : {}),
     }
   }))
