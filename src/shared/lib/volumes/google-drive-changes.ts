@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { background } from '../background'
+import { background, currentRequest, type RequestLifetime } from '../background'
 import { driveRequest } from './google-drive-client'
 import { DRIVE_FILE_FIELDS, driveFileSchema, driveIdSchema, type DriveFile } from './google-drive-schema'
 import type { RemoteListingCache } from './remote-listing-cache'
@@ -46,7 +46,7 @@ interface Feed { token: string; coveredFrom: number; polledAt: number; history: 
  * own checks: a vouched listing is never young enough for them. */
 export class GoogleDriveChangeFeed {
   private readonly feeds = new Map<string, Feed>()
-  private readonly polls = new Map<string, Promise<void>>()
+  private readonly polls = new Map<string, { request: RequestLifetime | undefined; poll: Promise<void> }>()
   private readonly firstSeen = new Map<string, number>()
   private readonly triedAt = new Map<string, number>()
 
@@ -65,7 +65,7 @@ export class GoogleDriveChangeFeed {
     const poll = (feed && feed.polledAt > now - IDLE_MS ? this.poll(accountId, feed) : this.start(accountId))
       .catch((error: unknown) => console.warn(`[volumes] Google Drive change feed: ${error instanceof Error ? error.message : String(error)}`))
       .finally(() => this.polls.delete(accountId))
-    this.polls.set(accountId, poll)
+    this.polls.set(accountId, { request: currentRequest(), poll })
     // Later listings wait on it (revalidate), so a Worker must not cancel it when this request answers.
     background(poll, { name: 'google-drive.change-feed-poll' })
   }
@@ -73,7 +73,9 @@ export class GoogleDriveChangeFeed {
   /** Wait for the poll in flight when the listing under `key` expired but the feed can still vouch for it, so
    * a slow poll costs a wait instead of reading the folder again. */
   async revalidate(accountId: string, key: string): Promise<void> {
-    const poll = this.polls.get(accountId)
+    const inFlight = this.polls.get(accountId)
+    // On Workers a poll another request started cannot be awaited once that request ends: read the folder instead.
+    const poll = inFlight?.request === currentRequest() ? inFlight?.poll : undefined
     const feed = this.feeds.get(accountId)
     const listing = this.listings.recent(key, Infinity)
     if (poll && feed && listing && listing.checkedAt >= feed.coveredFrom && this.listings.cached(key) === undefined) await poll
