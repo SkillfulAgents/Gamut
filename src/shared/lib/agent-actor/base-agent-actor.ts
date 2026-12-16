@@ -575,10 +575,10 @@ function createMessageOps(
       return result
     },
 
-    sideChatTurns: async (sessionId, parentSessionId, before, throughMessageUuid, assistantOnly) => {
+    sideChatTurns: async (sessionId, parentSessionId, before, through, assistantOnly) => {
       const file = await childTranscript(sessionId, parentSessionId)
       return file?.child
-        ? readChildPage(store, sessionId, file.child.first, before, throughMessageUuid, assistantOnly, file.child.offset)
+        ? readChildPage(store, sessionId, file.child.first, before, through, assistantOnly, file.child.offset)
         : []
     },
     matchThreadSources: (sessionId, anchors, search) =>

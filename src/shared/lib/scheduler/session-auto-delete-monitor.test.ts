@@ -156,7 +156,7 @@ describe('SessionAutoDeleteMonitor', () => {
     mockListSessions.mockResolvedValue(['active', 'inactive'].map(id => makeSession(id, old, agentSlug)))
     await database.db.insert(user).values({ id: 'u', name: 'User', email: 'u@example.test' })
     const reply = (sessionId: string, createdAt: Date) => database.db.insert(sessionThreadReplies).values({
-      id: sessionId, agentSlug, sessionId, parentMessageUuid: 'm', userId: 'u', text: 'hello', createdAt,
+      id: sessionId, agentSlug, sessionId, discussionId: 'm', userId: 'u', text: 'hello', createdAt,
     })
     await reply('inactive', old)
     mockReadSessionMetadata.mockResolvedValueOnce({}).mockImplementationOnce(async () => {

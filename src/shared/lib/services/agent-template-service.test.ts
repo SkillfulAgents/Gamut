@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll } from 'vitest'
 import crypto from 'crypto'
 import * as fs from 'fs'
 import * as path from 'path'
@@ -43,7 +43,18 @@ vi.mock('@shared/lib/services/agent-service', () => ({
   writeAgentIdentityProjection: vi.fn(),
 }))
 
-// No database here: each agent's session index is kept in memory.
+import { createTestDatabase, type TestDatabase } from '../db/testing/create-test-database'
+import { user } from '../db/schema'
+import { appendMentions } from '../utils/mentions'
+import { agentFixture } from '../agent-actor/testing/agent-fixture'
+import { addThreadReply, bindThreadChild, finishThreadInvocation, getThread, getThreadReply, getThreadSource, hasPendingJoin, threadReplyPage } from '../session-threads/thread-service'
+
+let historyDb: TestDatabase
+vi.mock('@shared/lib/db', () => ({ get db() { return historyDb.db } }))
+beforeAll(async () => { historyDb = await createTestDatabase() })
+afterAll(async () => { await historyDb.close() })
+
+// The thread tables use real SQL. Keep each agent's session index in memory.
 vi.mock('@shared/lib/agent-actor/db-session-index-storage', async () =>
   (await import('@shared/lib/agent-actor/testing/in-memory-session-index-storage')).inMemorySessionIndexModule())
 
@@ -2884,6 +2895,114 @@ describe('importAgentFromTemplate (full mode)', () => {
     expect(await readSessionMetadata(copy)).toEqual(await readSessionMetadata(source))
     expect((await readSessionMetadata(copy)).child).toMatchObject({ sideChat, creationSetup })
     expect((await listSessions(copy, { excludeAutomated: true })).map(s => s.id)).toEqual(['newer'])
+  })
+
+  it.each(['bound', 'accepted before binding'])('restores ordered siblings and a child %s without reviving work', async phase => {
+    const slug = 'thread-source-' + crypto.randomUUID()
+    const workspace = setupAgentMock(slug)
+    fs.writeFileSync(path.join(workspace, 'AGENTS.md'), MINIMAL_INSTRUCTIONS)
+    const sessionsDir = path.join(workspace, '.claude', 'projects', '-workspace')
+    fs.mkdirSync(sessionsDir, { recursive: true })
+    const source = createLocalSessionStore(slug)
+    const sessionId = 'parent'
+    const anchorMessageUuid = crypto.randomUUID()
+    const mixed = { agentSlug: slug, sessionId, discussionId: crypto.randomUUID() }
+    const human = { ...mixed, discussionId: crypto.randomUUID() }
+    const userId = crypto.randomUUID()
+    await historyDb.db.insert(user).values({ id: userId, name: 'Alice', email: userId + '@example.com' })
+    const send = (key: typeof mixed, text: string, invokeAgent = false) => addThreadReply({
+      ...key, userId, taggedUserIds: [userId], anchorMessageUuid, requestId: crypto.randomUUID(),
+      text, invokeAgent, runtime: { model: 'original' },
+    })
+    const first = await send(mixed, '@Scout question', true)
+    if (phase === 'bound') {
+      await finishThreadInvocation(mixed, first.id, 'delivered')
+      await bindThreadChild(mixed, 'child')
+    }
+    await send(human, appendMentions('@Alice hello', [{ kind: 'user', id: userId, name: 'Alice' }]))
+    // Cross a ZIP page inside one thread.
+    for (let i = 0; i < 102; i++) await send(human, String(i))
+    await send(mixed, 'Pending', true)
+    const creationSetup = { userId, initialMessageUuid: crypto.randomUUID(), requestId: first.id }
+    const sideChat = { parentSessionId: sessionId, anchorMessageUuid, discussionId: mixed.discussionId, pending: false }
+    for (const [id, uuid] of [[sessionId, anchorMessageUuid], ['child', creationSetup.initialMessageUuid]]) {
+      fs.writeFileSync(path.join(sessionsDir, id + '.jsonl'), JSON.stringify({
+        type: 'user', uuid, sessionId: id, timestamp: new Date().toISOString(), message: { content: 'Original' },
+      }) + '\n')
+    }
+    await registerSession(source, sessionId, 'Parent')
+    await registerSession(source, 'child', 'Child', { sideChat, creationSetup, createdByUserId: userId })
+    // Queue acceptance can outlive pickup in SQL. Only a persisted send
+    // should remain delivered in a copy with no running queue.
+    const queue = async (text: string) => {
+      const reply = await addThreadReply({
+        ...mixed, userId, taggedUserIds: [], anchorMessageUuid, requestId: crypto.randomUUID(),
+        text, invokeAgent: true, followUp: true,
+      })
+      const uuid = (await getThreadReply(mixed, reply.id))!.deliveryUuid!
+      await finishThreadInvocation(mixed, reply.id, 'delivered', uuid)
+      return { uuid, id: reply.id }
+    }
+    const pickedUp = await queue('Picked up')
+    await queue('Still waiting')
+    fs.appendFileSync(path.join(sessionsDir, 'child.jsonl'), JSON.stringify({
+      type: 'user', uuid: pickedUp.uuid, sessionId: 'child', timestamp: new Date().toISOString(),
+      message: { content: 'Picked up' },
+    }) + '\n')
+    const archive = await exportAgentFull(slug)
+    for (const agentSlug of [slug + '-copy', slug + '-second']) {
+      setupAgentMock(agentSlug)
+      await importAgentFromTemplate(archive, undefined, 'full')
+      const key = { ...mixed, agentSlug }
+      expect(await getThread(key)).toMatchObject({ childId: 'child', anchorMessageUuid, runtime: { model: 'original' } })
+      const { replies } = await threadReplyPage(key)
+      expect(replies).toMatchObject([
+        { text: '@Scout question', id: first.id, sender: { name: 'Alice' }, invocationStatus: 'delivered' },
+        { text: 'Pending', invocationStatus: 'cancelled' },
+        { text: 'Picked up', invocationStatus: 'delivered' },
+        { text: 'Still waiting', invocationStatus: 'cancelled' },
+      ])
+      expect((await getThreadReply(key, pickedUp.id))?.deliveryUuid).toBe(pickedUp.uuid)
+      expect(replies[0].sender?.id).not.toBe(userId)
+      expect(await hasPendingJoin(key)).toBe(false)
+      const restored = await readSessionMetadata(createLocalSessionStore(agentSlug))
+      expect(restored.child.sideChat).toMatchObject(sideChat)
+      expect(restored.child.createdByUserId).toBeUndefined()
+      const history = await threadReplyPage({ ...human, agentSlug }, undefined, 110)
+      expect(history.replies.map(r => r.text)).toEqual(['@Alice hello', ...Array.from({ length: 102 }, (_, i) => String(i))])
+      vi.stubEnv('AUTH_MODE', 'true')
+      try {
+        expect(await getThreadSource(agentFixture(agentSlug), sessionId, anchorMessageUuid)).toMatchObject({ author: null })
+        expect(await getThreadSource(agentFixture(slug), sessionId, anchorMessageUuid)).toBeNull()
+      } finally {
+        vi.unstubAllEnvs()
+      }
+      await send(key, 'Continue')
+      expect((await threadReplyPage(key)).replies.map(r => r.text)).toEqual(['@Scout question', 'Pending', 'Picked up', 'Still waiting', 'Continue'])
+    }
+    expect((await threadReplyPage(mixed)).replies).toHaveLength(4)
+  })
+
+  it('rejects active work and foreign child bindings and leaves thread data out of templates', async () => {
+    const createdAt = new Date().toISOString()
+    const header = {
+      sessionId: 'main', discussionId: crypto.randomUUID(), anchorMessageUuid: crypto.randomUUID(), childId: 'child', createdAt,
+    }
+    const zip = (status: string) => makeZip({
+      'AGENTS.md': MINIMAL_INSTRUCTIONS,
+      [transcriptEntry('main')]: '{"type":"user"}\n',
+      '.gamut-threads/0.json': JSON.stringify([{
+        thread: header, id: crypto.randomUUID(), text: 'Archived reply', importedAuthor: 'Teammate',
+        createdAt, invocationStatus: status, deliveryUuid: null,
+      }]),
+    })
+    setupAgentMock('invalid-status')
+    await expect(importAgentFromTemplate(await zip('queued'), undefined, 'full')).rejects.toThrow('Invalid thread history page')
+    setupAgentMock('invalid-child')
+    await expect(importAgentFromTemplate(await zip('delivered'), undefined, 'full')).rejects.toThrow('Invalid thread binding')
+    const workspace = setupAgentMock('template-only')
+    await importAgentFromTemplate(await zip('queued'), undefined, 'template')
+    expect(fs.existsSync(path.join(workspace, '.gamut-threads'))).toBe(false)
   })
 
   it('takes no session metadata from a template import', async () => {

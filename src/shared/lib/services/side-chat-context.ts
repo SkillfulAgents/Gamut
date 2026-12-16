@@ -7,6 +7,7 @@ import { userRequestText } from '@shared/lib/utils/user-request-text'
 import { parseThreadMention } from '@shared/lib/utils/side-chat-reference'
 
 const DIGEST_LIMIT = 8_000
+export const THREAD_PAGE_CHARACTERS = 24_000
 const ANCHOR_LIMIT = 4_000
 const uuid = z.string().uuid()
 
@@ -48,18 +49,21 @@ export async function matchThreadSources(
   search: string,
 ) {
   const wanted = new Set(anchors)
-  const groups = new Map<string, string>()
+  const groups = new Map<string, { anchor: string; tail: string }>()
   const matches = new Set<string>()
   const needle = search.toLowerCase()
   for await (const row of entries) {
     if (row.type === 'system') continue
     const group = row.type === 'assistant' && row.message.id
-    const id = wanted.has(row.uuid) ? row.uuid : group && groups.get(group)
+    const earlier = group ? groups.get(group) : undefined
+    const id = wanted.has(row.uuid) ? row.uuid : earlier?.anchor
     if (!id || matches.has(id) || !visibleThreadSource(row)) continue
-    if (group) groups.set(group, id)
     const content = messageTextContent(row)
     const text = row.type === 'user' ? readableUserSends(parseUserSends(content)) : content.text
-    if (text.toLowerCase().includes(needle)) matches.add(id)
+    const span = (earlier?.tail ?? '') + text.toLowerCase()
+    if (span.includes(needle)) matches.add(id)
+    // A word can span SDK blocks. Retain only the tail needed for the next match.
+    else if (group) groups.set(group, { anchor: id, tail: span.slice(Math.max(0, span.length - needle.length + 1)) })
     if (matches.size === wanted.size) break
   }
   return [...matches]
@@ -67,10 +71,7 @@ export async function matchThreadSources(
 
 function visibleText(row: JsonlMessageEntry) {
   if (row.type === 'user') return userRequestText(row, { includeAttachedFiles: true })
-  const { content } = row.message
-  return typeof content === 'string'
-    ? content
-    : content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n')
+  return messageTextContent(row).text
 }
 
 function append(digest: string, role: string, text: string): string {
@@ -124,7 +125,7 @@ export async function readSideChatContext(
     const text = visibleText(row)
     if (!text?.trim()) continue
     if (row.uuid === anchorMessageUuid || (row.type === 'assistant' && anchorGroup && id === anchorGroup)) {
-      anchor = (anchor ? anchor + '\n' + text : text).slice(0, ANCHOR_LIMIT)
+      anchor = (anchor + text).slice(0, ANCHOR_LIMIT)
     } else {
       recent = append(recent, row.type, text)
       afterBoundary = append(afterBoundary, row.type, text)
@@ -158,7 +159,11 @@ const SIDE_CHAT_PREAMBLE = [
   'Work on the new request. If it needs a newer result, check authorized parent history first.',
 ].join('\n')
 
+export type ThreadThrough = string | { uuid: string; textEnd: number }
+
 export interface SideChatTurn {
+  /** UTF-16 offset of this fragment in a turn larger than one tool page. */
+  textStart?: number
   uuid: string
   type: 'user' | 'assistant'
   timestamp: string
@@ -235,6 +240,37 @@ function isReadableTurn(row: JsonlMessageEntry) {
     !row.isApiErrorMessage && row.message.model !== SYNTHETIC_MODEL && uuid.safeParse(row.uuid).success
 }
 
+// Walk the same assistant response spans as the rich transcript pager, newest
+// first. The earliest block owns the ID and timestamp, even when it contains
+// only thinking. A queued send can sit between two blocks of the same answer.
+export async function* groupedChildRows(newestFirst: AsyncIterable<Entry> | Iterable<Entry>, first: string) {
+  let head: JsonlMessageEntry | undefined
+  const blocks = new Map<string, string>()
+  function merged(firstBlock: JsonlMessageEntry) {
+    const content = [...blocks.values()].reverse().join('')
+    blocks.clear()
+    return { ...firstBlock, message: { ...firstBlock.message, content } }
+  }
+  for await (const row of newestFirst) {
+    if (row.type === 'system' || (!isChildOpening(row, first) && (row.isSidechain || row.isMeta || row.forkedFrom))) continue
+    if (row.type === 'user' && row.isQueuedCommand && !isChildOpening(row, first)) {
+      yield row
+      continue
+    }
+    const id = row.type === 'assistant' && row.message?.id
+    if (head && head.message.id !== id) {
+      yield merged(head)
+      head = undefined
+    }
+    if (!id) yield row
+    else if (row.uuid !== first && isReadableTurn(row)) {
+      head = row
+      blocks.set(row.uuid, messageTextContent(row).text)
+    }
+  }
+  if (head) yield merged(head)
+}
+
 export function sideChatTurn(entry: Entry, initialMessageUuid: string): SideChatTurn | undefined {
   const row = childMessage(entry, initialMessageUuid)
   if (!row || !isReadableTurn(row)) return
@@ -245,7 +281,7 @@ export function sideChatTurn(entry: Entry, initialMessageUuid: string): SideChat
     uuid: row.uuid,
     type: row.type,
     timestamp: row.timestamp,
-    text: text.slice(0, DIGEST_LIMIT),
+    text,
     ...(mention && mention.messageUuid === row.uuid && { threadReplyId: mention.replyId }),
   }
 }
@@ -267,32 +303,53 @@ function deliveryTurn(row: Entry, first: string, through?: string) {
   return sideChatTurn(row, first)
 }
 
+function splitsPair(text: string, index: number) {
+  const code = text.charCodeAt(index)
+  return code >= 0xdc00 && code <= 0xdfff && index > 0
+}
+
 /** Only a reader bounded by the verified first request can stop at a full page. */
 export async function readSideChatTurns(
   newestFirst: AsyncIterable<Entry> | Iterable<Entry>,
   initialMessageUuid: string,
   before?: string,
-  throughMessageUuid?: string,
+  through?: ThreadThrough,
   assistantOnly = false,
   verifiedOpening = false,
 ): Promise<SideChatTurn[]> {
   const turns: SideChatTurn[] = []
+  const throughMessageUuid = typeof through === 'string' ? through : through?.uuid
   let withinReference = throughMessageUuid === undefined
   let withinPage = before === undefined
-  for await (const row of newestFirst) {
+  let chars = 0
+  let full = false
+  for await (const row of groupedChildRows(newestFirst, initialMessageUuid)) {
     // Once full, only the opening proof can affect this page. Its validity
     // is independent of whether it has readable prose.
     const opening = isChildOpening(row, initialMessageUuid)
-    if (turns.length === SIDE_CHAT_PAGE_SIZE && !opening) continue
+    if (full && !opening) continue
     const turn = assistantOnly && row.type !== 'assistant' ? undefined : deliveryTurn(row, initialMessageUuid, throughMessageUuid)
     if (turn) {
       if (turn.uuid === throughMessageUuid) withinReference = true
       if (turn.uuid === before) {
         if (!withinReference) return []
         withinPage = true
-      } else if (withinReference && withinPage && turns.length < SIDE_CHAT_PAGE_SIZE) {
+      } else if (withinReference && withinPage && !full) {
+        const until = typeof through === 'object' && turn.uuid === through.uuid ? through.textEnd : undefined
+        if (until !== undefined && (until <= 0 || until >= turn.text.length || splitsPair(turn.text, until))) return []
+        if (until !== undefined || turn.text.length > THREAD_PAGE_CHARACTERS) {
+          const end = until ?? turn.text.length
+          let start = Math.max(0, end - THREAD_PAGE_CHARACTERS)
+          if (splitsPair(turn.text, start)) start++
+          turn.textStart = start
+          turn.text = turn.text.slice(start, end)
+        }
         turns.push(turn)
-        if (verifiedOpening && turns.length === SIDE_CHAT_PAGE_SIZE) return turns.reverse()
+        chars += turn.text.length
+        // Keep lookahead for the next mixed cursor without sending 50
+        // oversized turns across the actor boundary.
+        full = turns.length === SIDE_CHAT_PAGE_SIZE || chars > 2 * THREAD_PAGE_CHARACTERS
+        if (verifiedOpening && full) return turns.reverse()
       }
     }
     if (opening) {

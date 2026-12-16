@@ -58,6 +58,14 @@ it('pairs tools before accepting a later boundary and omits their inputs and res
   expect(context?.recent).not.toContain('secret')
 })
 
+it('searches across text blocks with the same visible text as the drawer', async () => {
+  const first = entry('assistant', [{ type: 'text', text: 'The discuss' }])
+  const next = entry('assistant', [{ type: 'text', text: 'ion is open' }])
+  const rows = [first, next].map(row => ({ ...row, message: { ...row.message, id: 'one-response' } }))
+  expect(await matchThreadSources(rows, [first.uuid], 'DISCUSSION')).toEqual([first.uuid])
+  expect((await readSideChatContext(rows, first.uuid))?.anchor).toBe('The discussion is open')
+})
+
 it('allows a human anchor including file-only requests without using an incomplete fork boundary', async () => {
   const { appendAttachedFiles } = await import('@shared/lib/utils/attached-files')
   for (const text of ['What is the plan?', appendAttachedFiles('', ['budget.pdf'])]) {
