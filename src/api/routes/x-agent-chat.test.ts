@@ -127,6 +127,8 @@ import { chatDefinitions } from '@shared/lib/chat-integrations/definitions'
 import { agentIntegrationRegistry } from '@shared/lib/agent-integrations/registry'
 import { agentRegistry } from '@shared/lib/agent-actor/registry'
 import { answerSetupRequests } from '@shared/lib/agent-integrations/setup-request'
+// Loaded up front: the host reaches it through a lazy import, and two first loads at once can hand one caller the module half-initialized.
+import '@shared/lib/services/user-requests'
 import type { AgentIntegrationRecord } from '@shared/lib/agent-integrations/types'
 import { z } from 'zod'
 import { workspaceFilesGoByPath } from '@shared/lib/workspace-confinement/testing'
