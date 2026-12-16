@@ -63,13 +63,12 @@ class Workspace(Operations):
         if path == '/':
             return {'kind': 'dir', 'mode': 0o755, 'size': 0}
         folder, name = os.path.split(path)
-        children = self.directory(folder)
-        if children is not None:
-            if name not in children:
-                raise FuseOSError(errno.ENOENT)
-            if children[name] is not None:
-                return children[name]
-        # R2's delimited prefixes don't include directory permissions.
+        children, cursor = self.directory(folder)
+        if children.get(name) is not None:
+            return children[name]
+        if not cursor and name not in children:
+            raise FuseOSError(errno.ENOENT)
+        # A prefix lacks permissions, and a miss on page one may still exist later.
         return self.request('/stat?' + urllib.parse.urlencode({'path': path[1:]}))
 
     def getattr(self, path, fh=None):
@@ -98,36 +97,32 @@ class Workspace(Operations):
 
     @functools.lru_cache(maxsize=64)
     def cached_directory(self, path):
-        children = {}
-        for name, item in self.list_children(path):
-            # A saved leaf hides a folder at the same path, even on another page.
-            if children.get(name) is None or (item is not None and item['kind'] != 'dir'):
-                children[name] = item
-            # Never infer absence from a partial listing. Use /stat for oversized directories.
-            if len(children) > 4096:
-                return None
-        return children
+        return self.directory_page(path)
 
-    def list_children(self, path):
+    def directory_page(self, path, cursor=None):
         folder = path[1:] + '/' if path != '/' else ''
         query = {'folder': folder}
-        for _ in range(4096):
-            page = self.request('/list?' + urllib.parse.urlencode(query))
-            for key in page['folders']:
-                if key != folder:
-                    yield child_name(folder, key), None
-            for obj in page['objects']:
-                if obj['key'] != folder:
-                    yield child_name(folder, obj['key']), listed_entry(obj)
-            if not page.get('cursor'):
-                return
-            query['cursor'] = page['cursor']
-        raise FuseOSError(errno.EOVERFLOW)
+        if cursor:
+            query['cursor'] = cursor
+        page = self.request('/list?' + urllib.parse.urlencode(query))
+        children = {child_name(folder, key): None for key in page['folders'] if key != folder}
+        for obj in page['objects']:
+            if obj['key'] == folder:
+                continue
+            name = child_name(folder, obj['key'])
+            if children.get(name) is None or not obj['key'].endswith('/'):
+                children[name] = listed_entry(obj)
+        return children, page.get('cursor')
 
     def readdir(self, path, fh):
-        children = self.directory(path)
-        names = children if children is not None else {name for name, _ in self.list_children(path)}
-        return ['.', '..', *sorted(names)]
+        children, cursor = self.directory(path)
+        names = set(children)
+        for _ in range(4096):
+            if not cursor:
+                return ['.', '..', *sorted(names)]
+            page, cursor = self.directory_page(path, cursor)
+            names.update(page)
+        raise FuseOSError(errno.EOVERFLOW)
 
     def listxattr(self, path):
         return ['user.gamut.origin'] if self.entry(path)['kind'] == 'dir' else []

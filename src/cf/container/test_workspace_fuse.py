@@ -58,15 +58,26 @@ class DirectoryCacheTest(unittest.TestCase):
         self.assertEqual(self.fs.read('/.claude/settings.json', 3, 0, None), b'abc')
         self.fs.request.assert_called_with('/files/.claude/settings.json', 3, 0)
 
-    def test_incomplete_listing_is_never_cached(self):
-        page = {'folders': ['notes/'], 'objects': [], 'cursor': 'next'}
-        self.fs.request = Mock(side_effect=[page, OSError(errno.EIO, 'read failed'), page,
-                                            {'folders': [], 'objects': [{'key': 'notes', 'size': 9}]}])
+    def test_lookup_does_not_follow_directory_cursors(self):
+        first = {'folders': [], 'objects': [{'key': 'first', 'size': 1}], 'cursor': 'next'}
+        later = {'kind': 'file', 'mode': 0o644, 'size': 9}
+        self.fs.request = Mock(side_effect=[first, later, OSError(errno.ENOENT, 'missing')])
+        self.assertEqual(self.fs.getattr('/first')['st_size'], 1)
+        self.assertEqual(self.fs.getattr('/last')['st_size'], 9)
+        with self.assertRaises(OSError) as error:
+            self.fs.getattr('/missing')
+        self.assertEqual(error.exception.errno, errno.ENOENT)
+        self.assertEqual([call.args[0] for call in self.fs.request.call_args_list],
+                         ['/list?folder=', '/stat?path=last', '/stat?path=missing'])
+
+    def test_readdir_retries_a_failed_page_without_returning_partial_names(self):
+        first = {'folders': ['notes/'], 'objects': [], 'cursor': 'next'}
+        last = {'folders': ['notes/'], 'objects': [{'key': 'report', 'size': 9}]}
+        self.fs.request = Mock(side_effect=[first, OSError(errno.EIO, 'read failed'), last])
         with self.assertRaises(OSError):
-            self.fs.getattr('/notes')
-        self.assertEqual(self.fs.getattr('/notes')['st_size'], 9)
-        self.assertEqual(self.fs.readdir('/', None), ['.', '..', 'notes'])
-        self.assertEqual(self.fs.request.call_count, 4)
+            self.fs.readdir('/', None)
+        self.assertEqual(self.fs.readdir('/', None), ['.', '..', 'notes', 'report'])
+        self.assertEqual(self.fs.request.call_count, 3)
 
     def test_directory_prefix_needs_only_one_permission_lookup(self):
         self.fs.request = Mock(side_effect=[{'folders': ['private/'], 'objects': []},
@@ -78,7 +89,8 @@ class DirectoryCacheTest(unittest.TestCase):
         self.assertEqual(self.fs.request.call_count, 2)
 
     def test_large_directory_does_not_hide_later_entries(self):
-        page = {'folders': [], 'objects': [{'key': f'file-{i}', 'size': 1} for i in range(4097)]}
+        page = {'folders': [], 'objects': [{'key': f'file-{i}', 'size': 1} for i in range(1000)],
+                'cursor': 'more'}
         self.fs.request = Mock(side_effect=[page, {'kind': 'file', 'size': 1, 'mode': 0o644}])
         self.assertEqual(self.fs.getattr('/file-4096')['st_size'], 1)
         self.fs.request.assert_called_with('/stat?path=file-4096')
