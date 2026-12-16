@@ -3,7 +3,7 @@ import { newDiscussionId } from '@renderer/hooks/thread-request'
 import { useAgent } from '@renderer/hooks/use-agents'
 import { useLocation, useNavigate, useSearch } from '@tanstack/react-router'
 import { toast } from 'sonner'
-import { sourceText, useSideChats, type Discussion } from '@renderer/hooks/use-side-chats'
+import { useSideChats } from '@renderer/hooks/use-side-chats'
 import { ThreadContext } from './thread-selection'
 import type { Citation } from '@shared/lib/utils/citations'
 import { useEffect, useMemo, useRef, type ReactNode } from 'react'
@@ -14,7 +14,7 @@ import { useHeaderTraySlot } from '@renderer/components/layout/content-shell'
 import { useSessionTray, useRequiredTray, useTrayState } from './session-tray-context'
 import { useUser } from './user-context'
 import { useThreadSummaryQuery } from '@renderer/hooks/use-session-threads'
-import type { ThreadSummary } from '@shared/lib/session-threads/thread-schema'
+import type { ThreadAnchor } from '@shared/lib/session-threads/thread-schema'
 
 export { useOptionalThread } from './thread-selection'
 
@@ -41,9 +41,8 @@ function useThreadModel({ sessionId, agentSlug, canReply }: Scope) {
   )
   const side = useSideChats(agentSlug, sessionId, me.id)
   const summaryQuery = useThreadSummaryQuery(agentSlug, sessionId)
-  const summaries = useMemo(() => summaryQuery.data ?? new Map<string, ThreadSummary>(), [summaryQuery.data])
-  const { discussions, byAnchor, byChild, childFor, count } = useMemo(() => {
-    const discussions = new Map<string, Discussion>()
+  const summaries = useMemo(() => summaryQuery.data ?? new Map<string, ThreadAnchor>(), [summaryQuery.data])
+  const { byAnchor, byChild, childFor, count } = useMemo(() => {
     const byChild = new Map<string, string>()
     const childFor = new Map<string, string>()
     const byAnchor = new Map<string, string[]>()
@@ -59,34 +58,14 @@ function useThreadModel({ sessionId, agentSlug, canReply }: Scope) {
       if (siblings) siblings.push(id)
       else byAnchor.set(anchor, [id])
     }
-    for (const [id, row] of summaries) {
-      const anchor = row.anchorMessageUuid
-      const parent = side.parentFor(anchor)
-      add(id, anchor, row.childId)
-      discussions.set(id, {
-        id,
-        parent,
-        model: row.model,
-        title: sourceText(parent).slice(0, 120) || 'Thread',
-        summary: {
-          replyCount: row.replyCount,
-          lastMessageUuid: row.lastReplyId,
-          lastActivity: row.lastReplyAt,
-          preview: row.lastReplyText,
-          isActive: false,
-          isAwaitingInput: false,
-          unreadCount: row.unreadCount,
-          participants: row.repliers,
-        },
-      })
-    }
+    for (const [id, row] of summaries) add(id, row.anchorMessageUuid, row.childId)
     // Mixed discussions appear in both APIs. Keep the durable discussion
     // ID for drafts, deep links and counts and the child ID for its stream.
     for (const [child, row] of side.byId) {
       add(byChild.get(child) ?? row.discussionId ?? child, row.anchorMessageUuid, child)
     }
-    return { discussions, byAnchor, byChild, childFor, count: seen.size }
-  }, [summaries, side])
+    return { byAnchor, byChild, childFor, count: seen.size }
+  }, [summaries, side.byId])
   const tab = tabs.find((item) => item.kind === 'utility' && item.id === 'threads')
   const { isLoading: loadingHuman, isError: humanError, refetch: retryHuman } = summaryQuery
   const isOpen = !!tab && selected === tab.key && !hidden
@@ -98,7 +77,6 @@ function useThreadModel({ sessionId, agentSlug, canReply }: Scope) {
     }
     return {
       agentName: agent?.name,
-      discussions,
       byAnchor,
       byChild,
       childFor,
@@ -129,7 +107,6 @@ function useThreadModel({ sessionId, agentSlug, canReply }: Scope) {
     tab,
     tray,
     agent?.name,
-    discussions,
     byAnchor,
     byChild,
     childFor,
@@ -166,7 +143,7 @@ function ThreadScope(props: Scope) {
     if (consumed.current === token || model.side.loading || model.loadingHuman) return
     consumed.current = token
     const child = sideChatId && model.side.byId.get(sideChatId)
-    const discussion = model.discussions.get(id)
+    const discussion = model.summaries.get(id)
     if (child)
       model.open({
         kind: 'chat',
@@ -179,7 +156,7 @@ function ThreadScope(props: Scope) {
       model.open({
         kind: 'chat',
         id,
-        parent: discussion.parent,
+        parent: model.side.parentFor(discussion.anchorMessageUuid),
         reply: threadReplyId ? { kind: 'teammate', id: threadReplyId } : undefined,
       })
     else toast('Thread unavailable')

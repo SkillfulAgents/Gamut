@@ -322,10 +322,10 @@ test('independent identities, concurrent starts, receipts and revoked access', a
       const linked = async () =>
         (
           (await (await actor.get(path + '/threads')).json()).threads as {
-            parentMessageUuid: string
+            discussionId: string
             childId?: string
           }[]
-        ).find((item) => item.parentMessageUuid === discussion)?.childId
+        ).find((item) => item.discussionId === discussion)?.childId
       await expect.poll(linked).toBeTruthy()
       return { id: (await linked())!, replayed: res.status() === 200, discussion }
     }
@@ -742,5 +742,61 @@ test('one Reply action, selectable agent mentions, separate siblings and a stabl
     expect((await (await page.request.get(path + '/threads')).json()).threads).toHaveLength(2)
   } finally {
     await Promise.all(contexts.map((c) => c.close()))
+  }
+})
+
+test('retrying a file-only invitation after a lost response keeps one request across drawer and tab changes', async ({
+  browser, page, baseURL,
+}) => {
+  test.setTimeout(90_000)
+  const contexts: BrowserContext[] = []
+  try {
+    const { agent, sessionId } = await setupTeam(browser, page, baseURL, contexts, ['Owner', 'Member'])
+    await openSession(page, agent.slug, sessionId)
+    const answer = page.getByTestId('message-assistant').first()
+    await answer.hover()
+    await answer.getByRole('button', { name: 'Reply', exact: true }).click()
+    const panel = page.getByTestId('side-panel')
+    const input = panel.getByTestId('thread-reply-input')
+    const attach = async () => {
+      await panel.locator('input[type="file"]:not([webkitdirectory])').setInputFiles({
+        name: 'proposal.txt', mimeType: 'text/plain', buffer: Buffer.from('Proposal'),
+      })
+      await expect(panel.getByTestId('attachment-preview')).toHaveAttribute('data-attachment-status', 'done')
+    }
+    await attach()
+    await expect(input.locator('[data-chip]')).toContainText(agent.name)
+
+    const statuses: number[] = []
+    await page.route('**/threads/*/replies', async route => {
+      const response = await route.fetch()
+      statuses.push(response.status())
+      await route.abort()
+    }, { times: 2 })
+    const loseResponse = async () => {
+      const failed = page.waitForEvent('requestfailed', req => req.url().endsWith('/replies'))
+      await input.press('Enter')
+      return (await failed).postDataJSON()
+    }
+    const original = await loseResponse()
+    expect(original.invokeAgent).toBe(true)
+    await expect(panel.getByTestId('thread-agent-reply')).toHaveCount(1, { timeout: 15000 })
+    await panel.getByRole('button', { name: 'Close thread panel' }).click()
+    await answer.getByTestId('side-chat-count').click()
+    expect(await loseResponse()).toEqual({ ...original, recoverRequest: true })
+    expect(statuses).toEqual([201, 200])
+
+    await page.reload()
+    await answer.getByTestId('side-chat-count').click()
+    await attach()
+    const retry = page.waitForResponse(res => res.url().endsWith('/replies') && res.request().method() === 'POST')
+    await input.press('Enter')
+    const response = await retry
+    expect(response.status()).toBe(200)
+    expect(response.request().postDataJSON()).toMatchObject({ requestId: original.requestId, recoverRequest: true })
+    await expect(panel.getByTestId('thread-reply')).toHaveCount(1)
+    await expect(panel.getByTestId('thread-agent-reply')).toHaveCount(1)
+  } finally {
+    await Promise.all(contexts.map(context => context.close()))
   }
 })

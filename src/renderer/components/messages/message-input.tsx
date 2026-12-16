@@ -202,7 +202,7 @@ export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessage
       const cards = chipsIn(text).filter((chip) => chip.kind === 'side-chat')
       if (cards.length > 1 || (!sessionId && cards.length)) {
         toast.error('Share one thread at a time in its original main chat.')
-        throw Error('Invalid side chat reference')
+        throw Error('Invalid thread reference')
       }
       const reference = cards[0] && readThreadChip(cards[0])
       if (cards.length && !reference) throw Error('Invalid thread reference')

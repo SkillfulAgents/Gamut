@@ -1,3 +1,4 @@
+import { CHIP_MARKER, formatChipMarker } from '@renderer/lib/chip-marker'
 import type { Attachment } from '@renderer/components/messages/attachment-preview'
 import { z } from 'zod'
 
@@ -46,7 +47,7 @@ async function fileIdentity(file: File) {
   return [file.name, chunks]
 }
 
-async function uploadIdentity(body: string, attachments: readonly Attachment[]) {
+async function uploadIdentity(attachments: readonly Attachment[]) {
   const files = []
   for (const entry of attachments) {
     if (entry.type === 'file') files.push(['file', await fileIdentity(entry.file)])
@@ -56,20 +57,46 @@ async function uploadIdentity(body: string, attachments: readonly Attachment[]) 
       files.push(['folder', entry.folderName, children])
     }
   }
-  return JSON.stringify([body, files])
+  return files
+}
+
+// The display name may change while an acknowledgment is outstanding.
+// Match the recipient by slug before resolving labels and upload paths.
+export function threadRequestBody(draft: string, agentSlug: string) {
+  const recipient = formatChipMarker({ kind: 'agent', referent: agentSlug, label: agentSlug })
+  const body = draft.replace(CHIP_MARKER, (marker, kind, referent) =>
+    kind === 'agent' && referent === agentSlug ? recipient : marker,
+  )
+  return body === recipient ? null : body
 }
 
 // Retrying the same content, even from a remounted drawer, must not run an
 // agent twice. Store only an ID and digest. An edited reply is a distinct send.
 export async function threadRequest(
   draftKey: string,
-  text: string,
+  text: string | null,
   opening?: Readonly<Parameters<typeof newThreadKey>>,
-  upload?: { body: string; attachments: readonly Attachment[] },
+  upload?: {
+    attachments: readonly Attachment[]
+    recoverInvitation?: boolean
+  },
 ) {
-  const identity = upload ? await uploadIdentity(upload.body, upload.attachments) : text
-  const key = 'thread-request:' + draftKey + ':' + await digest(new TextEncoder().encode(JSON.stringify([!!upload, identity])).buffer)
-  const previous = z.uuid().safeParse(localStorage.getItem(key)).data
+  const files = upload && await uploadIdentity(upload.attachments)
+  const lookup = async (body: string | null) => {
+    const identity = files ? JSON.stringify([body, files]) : body
+    const hash = await digest(new TextEncoder().encode(JSON.stringify([!!files, identity])).buffer)
+    const key = 'thread-request:' + draftKey + ':' + hash
+    return { key, previous: z.uuid().safeParse(localStorage.getItem(key)).data }
+  }
+  let pending = await lookup(text)
+  // After a tab closes, the original invitation may have reached the server.
+  // A saved thread no longer prefills that mention. Recover only a matching
+  // unresolved upload, never a new file or deliberately edited recipient.
+  if (!pending.previous && upload?.recoverInvitation && text === '') {
+    const invitation = await lookup(null)
+    if (invitation.previous) pending = invitation
+  }
+  const { key, previous } = pending
   const requestId = previous ?? crypto.randomUUID()
   localStorage.setItem(key, requestId)
   if (opening) {
@@ -79,7 +106,7 @@ export async function threadRequest(
   }
   return {
     requestId,
-    recoverUpload: upload && previous ? true as const : undefined,
+    recoverRequest: previous ? true as const : undefined,
     accepted() {
       if (localStorage.getItem(key) === requestId) localStorage.removeItem(key)
     },

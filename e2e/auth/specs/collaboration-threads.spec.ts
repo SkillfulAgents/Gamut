@@ -338,7 +338,7 @@ test('thread draft keeps later files across a delayed send, failure, retry and r
   await expect(input).toHaveText('Second reply')
   const retry = page.waitForRequest((req) => req.url().endsWith('/replies') && req.method() === 'POST')
   await input.press('Enter')
-  expect((await retry).postDataJSON()).toEqual({ ...failedBody, recoverUpload: true })
+  expect((await retry).postDataJSON()).toEqual({ ...failedBody, recoverRequest: true })
   await expect(panel.getByTestId('thread-reply')).toHaveCount(3)
   await expect(sent).toContainText(timestampedUploadNamePattern('second.txt'))
   await expect(sent).not.toContainText(timestampedUploadNamePattern('first.txt'))

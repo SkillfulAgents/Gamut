@@ -7,7 +7,8 @@ import type { ApiMessage } from '@shared/lib/types/api'
 
 export function ThreadMessageActions({ message, sessionId }: { message: ApiMessage; sessionId: string }) {
   const model = useOptionalThread()
-  if (!model || sessionId !== model.sessionId) return null
+  // Copied history belongs to the original session and cannot anchor a new thread here.
+  if (!model || sessionId !== model.sessionId || message.forked) return null
   const ids = model.byAnchor.get(message.id) ?? []
   const count = ids.length
   if (!count && !model.canReply) return null

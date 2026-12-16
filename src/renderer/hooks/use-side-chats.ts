@@ -1,3 +1,4 @@
+import { threadTitle } from '@shared/lib/session-threads/thread-title'
 import { useMemo, useCallback } from 'react'
 import { skipToken, useInfiniteQuery, useQuery, useQueryClient, type InfiniteData } from '@tanstack/react-query'
 import { z } from 'zod'
@@ -7,23 +8,22 @@ import type { MessagesPage } from './use-messages'
 import type { ApiMessage } from '@shared/lib/types/api'
 import { parseUserSends, readableUserSends } from '@shared/lib/utils/user-message-parts'
 
-// The full loaded source is searchable even when its title is truncated.
-// Unloaded sources are searched by the session actor.
-export function sourceText(parent: ApiMessage) {
-  if (parent.createdAt.getTime() === 0) return ''
-  return (parent.type === 'user' ? readableUserSends(parseUserSends(parent.content)) : parent.content.text).trim()
+// An offscreen anchor has no known author until its source loads.
+export function hasThreadSource(parent: ApiMessage) {
+  return new Date(parent.createdAt).getTime() !== 0
 }
 
-export interface Discussion {
+export function sourceTitle(parent: ApiMessage) {
+  if (!hasThreadSource(parent)) return 'Thread'
+  return threadTitle(parent.type === 'user' ? readableUserSends(parseUserSends(parent.content)) : parent.content.text)
+}
+
+export interface ThreadRow {
   id: string
   parent: ApiMessage
   title: string
-  discussionId?: string
   model?: string
-  summary: Pick<
-    z.infer<typeof summary>,
-    'replyCount' | 'lastActivity' | 'preview' | 'isActive' | 'isAwaitingInput' | 'unreadCount' | 'participants'
-  > & { lastMessageUuid?: string }
+  summary: z.infer<typeof summary>
 }
 
 const summary = z.object({
@@ -64,8 +64,10 @@ const anchors = z.object({ chats: z.array(anchor) })
 
 export function useSideChats(agentSlug: string, sessionId: string, viewer: string) {
   const client = useQueryClient()
-  const root = '/api/agents/' + agentSlug + '/sessions/' + sessionId + '/side-chats'
+  const session = '/api/agents/' + agentSlug + '/sessions/' + sessionId
+  const root = session + '/side-chats'
   const key = useMemo(() => ['side-chats', sessionId, agentSlug, viewer], [sessionId, agentSlug, viewer])
+  const listKey = useMemo(() => ['session-threads', sessionId, 'list', agentSlug, viewer], [sessionId, agentSlug, viewer])
   const parents = useQuery<MessagesPage>({ queryKey: ['messages', sessionId, agentSlug], queryFn: skipToken })
   const query = useQuery({
     queryKey: [...key, 'anchors'],
@@ -95,7 +97,9 @@ export function useSideChats(agentSlug: string, sessionId: string, viewer: strin
       byId,
       parentFor,
       root,
+      listPath: session + '/threads/page',
       key,
+      listKey,
       loading,
       async rename(id: string, name: string) {
         await request(root + '/' + id, 'PATCH', { name })
@@ -125,13 +129,13 @@ export function useSideChats(agentSlug: string, sessionId: string, viewer: strin
         )
       },
     }),
-    [sources, byId, parentFor, root, key, loading, refresh, client],
+    [sources, byId, parentFor, root, session, key, listKey, loading, refresh, client],
   )
 }
 
 // Only a visible drawer reads full summaries. A link can open any child
 // directly, including one beyond the last page the viewer loaded.
-export function useSideChatPage(
+export function useThreadPage(
   side: ReturnType<typeof useSideChats>,
   enabled: boolean,
   { childId, anchorId, search }: { childId?: string; anchorId?: string; search: string },
@@ -142,28 +146,29 @@ export function useSideChatPage(
   const needle = search.trim().toLowerCase()
   if (needle) params.set('search', needle)
   const query = useInfiniteQuery({
-    queryKey: [...side.key, childId ? 'detail' : 'list', childId, params.toString()],
+    queryKey: childId ? [...side.key, 'detail', childId] : [...side.listKey, params.toString()],
     enabled,
     initialPageParam: '',
     queryFn: async ({ signal, pageParam }) => {
       const page = new URLSearchParams(params)
       if (pageParam) page.set('cursor', pageParam)
-      return list.parse(await request(side.root + (page.size ? '?' + page : ''), 'GET', undefined, signal))
+      const path = childId ? side.root : side.listPath
+      return list.parse(await request(path + (page.size ? '?' + page : ''), 'GET', undefined, signal))
     },
     getNextPageParam: (page) => page.nextCursor,
   })
   const { parentFor } = side
   const chats = useMemo(() => {
-    const results = new Map<string, Discussion>()
+    const results = new Map<string, ThreadRow>()
     for (const page of query.data?.pages ?? []) {
       for (const row of page.chats) {
+        const parent = parentFor(row.anchorMessageUuid)
         results.set(row.id, {
           id: row.id,
-          title: row.name || 'Thread',
-          discussionId: row.discussionId,
+          title: row.name || sourceTitle(parent),
           model: row.model ?? undefined,
           summary: row,
-          parent: parentFor(row.anchorMessageUuid),
+          parent,
         })
       }
     }

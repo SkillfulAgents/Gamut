@@ -19,7 +19,7 @@ it('prepends older pages and acknowledges only the visible cutoff without refetc
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   )
   const base = '/api/agents/agent/sessions/main/threads'
-  const reply = (id: string) => ({ id, parentMessageUuid: 'message', text: id, createdAt: '2026-01-01', sender: null })
+  const reply = (id: string) => ({ id, discussionId: 'discussion', text: id, createdAt: '2026-01-01', sender: null })
   const pageRequests: string[] = []
   const reads: string[] = []
   vi.mocked(apiFetch).mockImplementation(async (url, init) => {
@@ -27,7 +27,7 @@ it('prepends older pages and acknowledges only the visible cutoff without refetc
       return Response.json({
         threads: [
           {
-            parentMessageUuid: 'message',
+            discussionId: 'discussion',
             anchorMessageUuid: 'source',
             replyCount: 3,
             unreadCount: reads.length ? 0 : 3,
@@ -38,21 +38,21 @@ it('prepends older pages and acknowledges only the visible cutoff without refetc
           },
         ],
       })
-    if (url === base + '/message/read' && init?.method === 'POST') {
+    if (url === base + '/discussion/read' && init?.method === 'POST') {
       reads.push(String(init.body))
       return Response.json({ ok: true })
     }
     pageRequests.push(String(url))
     return Response.json(
-      url === base + '/message'
+      url === base + '/discussion'
         ? { replies: [reply('second'), reply('third')], before: 'second' }
         : { replies: [reply('first')], before: null },
     )
   })
   const { result } = renderHook(
     () => ({
-      data: useThreadReplies('agent', 'main', 'message'),
-      summary: useThreadSummaryQuery('agent', 'main').data?.get('message'),
+      data: useThreadReplies('agent', 'main', 'discussion'),
+      summary: useThreadSummaryQuery('agent', 'main').data?.get('discussion'),
       read: useMarkThreadRead('agent', 'main'),
     }),
     { wrapper },
@@ -66,11 +66,11 @@ it('prepends older pages and acknowledges only the visible cutoff without refetc
     await waitFor(() => expect(result.current.data.data?.map((row) => row.id)).toEqual(['first', 'second', 'third']))
     expect(result.current.data.hasPreviousPage).toBe(false)
     await act(async () => {
-      await result.current.read.mutateAsync({ parentMessageUuid: 'message', throughReplyId: 'third' })
+      await result.current.read.mutateAsync({ discussionId: 'discussion', throughReplyId: 'third' })
     })
     await waitFor(() => expect(result.current.summary?.unreadCount).toBe(0))
     expect(reads).toEqual([JSON.stringify({ throughReplyId: 'third' })])
-    expect(pageRequests).toEqual([base + '/message', base + '/message?before=second'])
+    expect(pageRequests).toEqual([base + '/discussion', base + '/discussion?before=second'])
   } finally {
     client.clear()
   }
@@ -90,7 +90,7 @@ it('posts an explicit invocation to the discussion ID with the original anchor a
   vi.mocked(apiFetch).mockResolvedValueOnce(Response.json({ id: input.requestId, createdAt: new Date().toISOString() }))
   const { result } = renderHook(() => useSendThreadReply('agent', 'main'), { wrapper })
   await act(async () => {
-    await result.current.mutateAsync({ parentMessageUuid: 'sibling', ...input })
+    await result.current.mutateAsync({ discussionId: 'sibling', ...input })
   })
   expect(apiFetch).toHaveBeenLastCalledWith(
     '/api/agents/agent/sessions/main/threads/sibling/replies',
@@ -109,7 +109,7 @@ it('restores author queue controls, then leaves a cancelled request in the discu
   const queuedUuid = crypto.randomUUID()
   const row = {
     id: crypto.randomUUID(),
-    parentMessageUuid: 'discussion',
+    discussionId: 'discussion',
     text: 'Keep this message',
     createdAt: '2026-12-10',
     sender: null,

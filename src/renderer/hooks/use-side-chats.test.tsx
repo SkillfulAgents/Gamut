@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
+import { threadTitle } from '@shared/lib/session-threads/thread-title'
 import { afterEach, expect, it, vi } from 'vitest'
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { apiFetch } from '@renderer/lib/api'
-import { sourceText, useSideChats, useSideChatPage } from './use-side-chats'
+import { hasThreadSource, useSideChats, useThreadPage } from './use-side-chats'
 
 vi.mock('@renderer/lib/api', () => ({ apiFetch: vi.fn() }))
 afterEach(() => {
@@ -24,13 +25,17 @@ it('loads one compact projection, pages only on request and acknowledges without
     messages: Array.from({ length: 101 }, (_, i) => ({
       id: i === 100 ? anchorMessageUuid : 'source-' + i,
       type: 'assistant',
-      content: { text: 'x'.repeat(125) + 'Original source' },
+      content: { text: '**Original source**' },
     })),
   })
   const requests: string[] = []
   vi.mocked(apiFetch).mockImplementation(async (url, init) => {
-    const query = String(url).slice(root.length)
-    requests.push(query)
+    const path = String(url).split('?')[0]
+    const query = String(url).slice(path.length)
+    if (init?.method === 'POST') expect(path).toBe(root + '/' + id + '/read')
+    else if (query.includes('projection=anchors') || query.includes('childId=')) expect(path).toBe(root)
+    else expect(path).toBe('/api/agents/agent/sessions/main/threads/page')
+    requests.push(init?.method === 'POST' ? path.slice(root.length) : query)
     if (init?.method === 'POST') return Response.json({ success: true })
     if (query === '?projection=anchors') {
       return Response.json({
@@ -65,7 +70,7 @@ it('loads one compact projection, pages only on request and acknowledges without
   const { result, rerender, unmount } = renderHook(
     ({ session, open, childId, search }) => {
       const side = useSideChats('agent', session, 'viewer')
-      return { side, page: useSideChatPage(side, open, { childId, search }) }
+      return { side, page: useThreadPage(side, open, { childId, search }) }
     },
     { wrapper, initialProps: { session: '', open: false, childId: undefined as string | undefined, search: '' } },
   )
@@ -75,10 +80,12 @@ it('loads one compact projection, pages only on request and acknowledges without
     rerender(main)
     await waitFor(() => expect(result.current.side.byId.size).toBe(1000))
     expect(requests).toEqual(['?projection=anchors'])
+    expect(hasThreadSource(result.current.side.parentFor('unloaded'))).toBe(false)
     expect(result.current.side.byId.get('child-999')?.replyCount).toBe(2)
     rerender({ ...main, open: true })
     await waitFor(() => expect(result.current.page.hasNextPage).toBe(true))
     expect(requests).toHaveLength(2)
+    expect(result.current.page.chats[0].title).toBe('Original source')
     await act(async () => {
       await result.current.page.fetchNextPage()
     })
@@ -86,11 +93,6 @@ it('loads one compact projection, pages only on request and acknowledges without
     expect(requests.at(-1)).toBe('?cursor=a')
     rerender({ ...main, open: true, search: 'Original' })
     await waitFor(() => expect(requests.at(-1)).toBe('?search=original'))
-    const matches = [...result.current.side.sources.keys()].filter((source) =>
-      sourceText(result.current.side.parentFor(source)).toLowerCase().includes('original'),
-    )
-    expect(matches).toHaveLength(101)
-    expect(matches.at(-1)).toBe(anchorMessageUuid)
     rerender({ ...main, open: true, childId: id })
     await waitFor(() => expect(result.current.page.chats[0]?.id).toBe(id))
     const before = requests.length
@@ -104,4 +106,10 @@ it('loads one compact projection, pages only on request and acknowledges without
     unmount()
     client.clear()
   }
+})
+
+it('uses plain text for titles before truncating the original message', () => {
+  expect(threadTitle('**Subject** · [Hello](https://example.test)')).toBe('Subject · Hello')
+  expect(threadTitle('## **' + 'a'.repeat(140) + '**')).toBe('a'.repeat(120))
+  expect(threadTitle('---')).toBe('Thread')
 })

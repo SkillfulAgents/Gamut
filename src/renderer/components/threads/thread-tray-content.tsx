@@ -1,3 +1,4 @@
+import { threadTitle } from '@shared/lib/session-threads/thread-title'
 import { useDraftText, useDraftsStore } from '@renderer/context/drafts-context'
 import { atThreadEnd, useVisibleThreadRead } from './use-visible-thread-read'
 import { useTypingReporter } from '@renderer/hooks/use-typing-reporter'
@@ -20,15 +21,14 @@ import {
   useMarkThreadRead,
   useSendThreadReply,
   useThreadReplies,
-  useThreadSource,
 } from '@renderer/hooks/use-session-threads'
 
 import { useMarkSessionNotificationsRead } from '@renderer/hooks/use-notifications'
-import { threadRequest, forgetDiscussion } from '@renderer/hooks/thread-request'
+import { threadRequest, threadRequestBody, forgetDiscussion } from '@renderer/hooks/thread-request'
 import { isThreadAgentMention } from '@shared/lib/session-threads/agent-mention'
 import { SideChatScope } from '@renderer/context/side-chat-scope'
 import { WithoutSessionTray } from '@renderer/context/session-tray-context'
-import type { Discussion } from '@renderer/hooks/use-side-chats'
+import { hasThreadSource, type ThreadRow } from '@renderer/hooks/use-side-chats'
 import { useMentionDirectory } from '../messages/mention-chip'
 import { selectSource } from '../messages/citation-selection'
 import { QuoteAction } from '../messages/quote-action'
@@ -42,16 +42,18 @@ const ignore = () => {}
 
 export function ThreadTrayContent({
   model,
-  parent: initial,
+  parent,
+  sourceError,
   discussionId,
   childId,
   chat,
 }: {
   model: ThreadModel
   parent: ApiMessage
+  sourceError?: boolean
   discussionId: string
   childId?: string
-  chat?: Discussion
+  chat?: ThreadRow
 }) {
   const { agentSlug, sessionId, canReply, close, selectedThread, me } = model
   const { excerpt, reply } = model.view.kind === 'chat' ? model.view : {}
@@ -59,8 +61,6 @@ export function ThreadTrayContent({
   const replyId = reply?.kind === 'teammate' ? reply.id : undefined
   const agentReplyId = excerpt?.messageId ?? (reply?.kind === 'agent' ? reply.id : undefined)
   const targetId = agentReplyId ?? replyId
-  const source = useThreadSource(agentSlug, sessionId, model.side.sources.has(initial.id) ? null : initial.id)
-  const parent = source.data ?? initial
   const parts = useMemo(() => parseUserMessageParts(parent.content.text), [parent.content.text])
   const parentPerson: ThreadPerson =
     parent.type === 'assistant'
@@ -83,14 +83,13 @@ export function ThreadTrayContent({
   const draftKey = 'teammate:' + JSON.stringify([me.id, agentSlug, sessionId, discussionId])
   const drafts = useDraftsStore()
   const [savedDraft, setDraft] = useDraftText(draftKey)
-  // A suggestion is local to the empty editor. Never write it into someone's
-  // draft or restore it after they deliberately cleared the recipient.
+  // Leave the suggestion out of the draft until the user actually sends it.
   const [edited, setEdited] = useState(() => !!drafts.get(draftKey))
-  const replyingToAgent = !summary && !childId && parent.type === 'assistant'
-  const suggested =
-    model.agentName && replyingToAgent
-      ? formatChipMarker({ kind: 'agent', referent: agentSlug, label: model.agentName })
-      : ''
+  const replyingToAgent = !summary && !childId && hasThreadSource(parent) && parent.type === 'assistant'
+  const agentChip = model.agentName
+    ? formatChipMarker({ kind: 'agent', referent: agentSlug, label: model.agentName })
+    : ''
+  const suggested = replyingToAgent ? agentChip : ''
   const draft = savedDraft ?? (!edited && suggested ? suggested + ' ' : '')
   const files = useThreadReplyAttachments(agentSlug, sessionId, draftKey)
   const inputRef = useRef<HTMLDivElement>(null)
@@ -125,7 +124,7 @@ export function ThreadTrayContent({
 
   const latest = replies.at(-1)
   useVisibleThreadRead(scrollerRef, model.isOpen && summary?.unreadCount ? latest?.id : undefined, (throughReplyId) =>
-    receipt.mutateAsync({ parentMessageUuid: discussionId, throughReplyId }),
+    receipt.mutateAsync({ discussionId, throughReplyId }),
   )
 
   const notifications = useMarkSessionNotificationsRead()
@@ -211,6 +210,10 @@ export function ThreadTrayContent({
   const send = async () => {
     if (!canSend || submitting.current) return
     submitting.current = true
+    // Keep the submitted chip if a refresh or remount removes the prefill
+    // before the response arrives. A later edit must survive the first send.
+    const sentDraft = savedDraft ?? (text ? draft : undefined)
+    if (sentDraft !== savedDraft) setDraft(sentDraft)
     const sent = new Set(files.attachments.map((a) => a.id))
     try {
       // The session agent is the recipient, not another agent to delegate to.
@@ -226,15 +229,18 @@ export function ThreadTrayContent({
       const payload = chipsToAgentText(appendAttachedFiles(body, paths), chipContext, { silent })
       const request = await threadRequest(
         draftKey,
-        payload,
+        threadRequestBody(text, agentSlug),
         summary ? undefined : [me.id, sessionId, agentSlug, parent.id],
-        paths.length ? { body: chipsToAgentText(body, chipContext, { silent }), attachments: files.attachments } : undefined,
+        paths.length ? {
+          attachments: files.attachments,
+          recoverInvitation: !edited && !text,
+        } : undefined,
       )
       await sendReply.mutateAsync({
-        parentMessageUuid: discussionId,
+        discussionId,
         anchorMessageUuid: parent.id,
         requestId: request.requestId,
-        recoverUpload: request.recoverUpload,
+        recoverRequest: request.recoverRequest,
         invokeAgent: !silent && isThreadAgentMention(prose, model.agentName ?? ''),
         text: payload,
       })
@@ -242,9 +248,9 @@ export function ThreadTrayContent({
       forgetDiscussion(me.id, sessionId, agentSlug, parent.id, discussionId)
       pinToEnd()
       const current = drafts.get(draftKey)
-      if (current?.text === savedDraft) setEdited(false)
+      if (current?.text === sentDraft) setEdited(false)
       drafts.update(draftKey, {
-        ...(current?.text === savedDraft ? { text: undefined } : {}),
+        ...(current?.text === sentDraft ? { text: undefined } : {}),
         attachments: current?.attachments?.filter((a) => !sent.has(a.id)),
       })
     } catch {
@@ -296,7 +302,7 @@ export function ThreadTrayContent({
               ? () =>
                   sendReply.mutate(
                     {
-                      parentMessageUuid: discussionId,
+                      discussionId,
                       anchorMessageUuid: parent.id,
                       requestId: reply.id,
                       invokeAgent: true,
@@ -328,7 +334,7 @@ export function ThreadTrayContent({
         <ReplyInMain
           sessionId={sessionId}
           discussionId={discussionId}
-          title={chat?.title ?? (parts.text.trim() || 'Thread')}
+          title={chat?.title ?? threadTitle(parts.text)}
           onShared={close}
         />
       )}
@@ -344,12 +350,12 @@ export function ThreadTrayContent({
         }}
       >
         <div ref={contentRef}>
-          {source.isError && (
+          {sourceError && (
             <p role="alert" className="px-4">
               Original message unavailable.
             </p>
           )}
-          {!source.isError && !source.isLoading && (
+          {hasThreadSource(parent) && (
             <ThreadEntry
               person={parentPerson}
               agent={parent.type === 'assistant'}

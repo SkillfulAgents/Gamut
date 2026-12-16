@@ -81,12 +81,12 @@ function Preview({ quote, close }: { quote: Citation; close: () => void }) {
 export function SideChatCard({ chip, sent }: { chip: Chip; sent?: boolean }) {
   const threads = useOptionalThread()
   const ref = readThreadChip(chip)
-  const discussion = ref && threads?.discussions.get(ref.discussionId)
+  const discussion = ref && threads?.summaries.get(ref.discussionId)
   const status = discussion ? 'Thread' : threads?.loadingHuman ? 'Loading…' : 'Unavailable'
   const description = 'The main agent can read this thread, including future replies.'
   function open() {
     if (!threads || !discussion) return toast('Thread unavailable')
-    threads.open({ kind: 'chat', id: discussion.id, parent: discussion.parent })
+    threads.open({ kind: 'chat', id: discussion.discussionId, parent: threads.side.parentFor(discussion.anchorMessageUuid) })
   }
   return <span data-citation="" data-thread-reference="" className="not-prose inline-flex max-w-[min(420px,100%)] select-none items-center rounded-lg border bg-background align-middle text-xs">
     <button type="button" className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-3 py-2 text-left hover:bg-muted"

@@ -1,8 +1,6 @@
-import { agentComesLast } from '@shared/lib/session-threads/thread-history'
 import { useModelSettings } from '@renderer/hooks/use-settings'
 import { findCatalogModel } from '../messages/composer-options'
-import { useThreadSourceMatches } from '@renderer/hooks/use-session-threads'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Button } from '../ui/button'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '../ui/tooltip'
 import { ArrowLeft, ArrowUpRight, MessageCirclePlus, Pencil, Search, X, Info } from 'lucide-react'
@@ -12,7 +10,8 @@ import { useOptionalThread, type ThreadModel } from '@renderer/context/thread-co
 import { parseCitations, readableCitations } from '@shared/lib/utils/citations'
 import { captureExcerpt } from '../messages/citation'
 import { ThreadTrayContent } from './thread-tray-content'
-import { sourceText, useSideChatPage, type Discussion } from '@renderer/hooks/use-side-chats'
+import { useThreadSource } from '@renderer/hooks/use-session-threads'
+import { hasThreadSource, sourceTitle, useThreadPage } from '@renderer/hooks/use-side-chats'
 import { ThreadPreview } from './thread-preview'
 import { ConversationRow } from '../tray/conversation-row'
 
@@ -24,7 +23,7 @@ export function ThreadPanel() {
   if (!model) return <div className="p-4 text-sm">Open a session to see its threads.</div>
   const view = model.view
   const id = view.kind === 'chat' ? view.id : model.parent?.id
-  return <SidePanel key={JSON.stringify([model.me.id, model.sessionId, view.kind, id])} model={model} />
+  return <ThreadPanelContent key={JSON.stringify([model.me.id, model.sessionId, view.kind, id])} model={model} />
 }
 
 function HeaderAction({ label, onClick, icon }: { label: string; onClick: () => void; icon: React.ReactNode }) {
@@ -74,8 +73,11 @@ function ModelHint({ model }: { model: string }) {
   )
 }
 
-function SidePanel({ model }: { model: ThreadModel }) {
-  const { parent, view, agentSlug, sessionId, canReply, open } = model
+function ThreadPanelContent({ model }: { model: ThreadModel }) {
+  const { parent: initial, view, agentSlug, sessionId, canReply, open } = model
+  const source = useThreadSource(agentSlug, sessionId, initial && !hasThreadSource(initial) ? initial.id : null)
+  const parent = source.data ?? initial
+  const resolved = parent && hasThreadSource(parent)
   const [editing, setEditing] = useState(false)
   const [search, setSearch] = useState('')
   const navigate = useNavigate()
@@ -91,69 +93,16 @@ function SidePanel({ model }: { model: ThreadModel }) {
     delay.addEventListener('abort', apply)
     return () => delay.removeEventListener('abort', apply)
   }, [search])
-  const missingSources = useMemo(
-    () => Array.from(model.discussions.values()).some(item => item.parent.createdAt.getTime() === 0),
-    [model.discussions],
-  )
-  const earlier = useThreadSourceMatches(agentSlug, sessionId, listing && missingSources ? filter : '')
-  const page = useSideChatPage(model.side, model.isOpen && (listing || !!childId), {
+  const page = useThreadPage(model.side, model.isOpen && (listing || !!childId), {
     search: listing ? filter : '',
     childId: childId || undefined,
     anchorId: view.kind === 'chooser' ? view.parent.id : undefined,
   })
   const chat = childId ? page.chats[0] : undefined
-  const discussion = id ? model.discussions.get(id) : undefined
-  const title = listing ? 'Threads' : (chat?.title ?? discussion?.title ?? 'New thread')
+  const discussion = id ? model.summaries.get(id) : undefined
+  const title = listing ? 'Threads' : (chat?.title ?? (discussion && parent ? sourceTitle(parent) : 'New thread'))
   const selectedModel = discussion?.model ?? chat?.model
-  const matching = useMemo(() => {
-    if (!listing) return []
-    const rows = new Map<string, Discussion>()
-    const needle = filter.toLowerCase()
-    for (const [key, item] of model.discussions) {
-      if (parent && parent.id !== item.parent.id) continue
-      if (
-        needle && !earlier.data?.has(item.parent.id) &&
-        ![sourceText(item.parent), item.summary.preview].some(text => text.toLowerCase().includes(needle))
-      ) continue
-      // A source match can fall outside the current page of agent titles.
-      // Preserve both counts until the full activity row replaces this one.
-      const child = model.childFor.get(key)
-      const counts = child && model.side.byId.get(child)
-      rows.set(key, counts ? {
-        ...item,
-        summary: {
-          ...item.summary,
-          replyCount: item.summary.replyCount + counts.replyCount,
-          unreadCount: item.summary.unreadCount + counts.unreadCount,
-        },
-      } : item)
-    }
-    for (const child of page.chats) {
-      const key = model.byChild.get(child.id) ?? child.discussionId ?? child.id
-      const item = model.discussions.get(key)
-      if (!item) {
-        rows.set(key, { ...child, id: key })
-        continue
-      }
-      const a = child.summary
-      const b = item.summary
-      const latest = a.replyCount && agentComesLast(a.lastActivity, b.lastActivity) ? a : b
-      rows.set(key, {
-        ...item,
-        title: child.title,
-        summary: {
-          ...latest,
-          participants: b.participants,
-          replyCount: a.replyCount + b.replyCount,
-          unreadCount: a.unreadCount + b.unreadCount,
-          isActive: a.isActive,
-          isAwaitingInput: a.isAwaitingInput,
-        },
-      })
-    }
-    return [...rows.values()].sort((a, b) => b.summary.lastActivity.localeCompare(a.summary.lastActivity))
-  }, [filter, listing, parent, model.discussions, model.byChild, model.childFor, model.side.byId, page.chats, earlier.data])
-  const start = parent && canReply && (listing || chat || discussion) && (
+  const start = resolved && canReply && (listing || chat || discussion) && (
     <button
       type="button"
       className={headerButton}
@@ -232,14 +181,15 @@ function SidePanel({ model }: { model: ThreadModel }) {
           )}
           <div className="flex-1" />
           {start}
-          {parent && <HeaderAction label="Show original message" icon={<ArrowUpRight />} onClick={jump} />}
+          {resolved && <HeaderAction label="Show original message" icon={<ArrowUpRight />} onClick={jump} />}
           <HeaderAction label="Close thread panel" icon={<X />} onClick={model.close} />
         </div>
       </TooltipProvider>
       {view.kind === 'chat' ? (
         <ThreadTrayContent
           model={model}
-          parent={view.parent}
+          parent={parent ?? view.parent}
+          sourceError={source.isError}
           discussionId={view.id}
           childId={childId || undefined}
           chat={chat}
@@ -266,21 +216,16 @@ function SidePanel({ model }: { model: ThreadModel }) {
             )}
             {page.isError && (
               <p role="alert">
-                Could not load agent history. <button onClick={() => void page.refetch()}>Retry</button>
+                Could not load the thread list. <button onClick={() => void page.refetch()}>Retry</button>
               </p>
             )}
-            {earlier.isError && (
-              <p role="alert">
-                Could not search earlier messages. <button onClick={() => void earlier.refetch()}>Retry</button>
-              </p>
-            )}
-            {!earlier.isError && !earlier.isLoading && !page.isError && !page.isLoading && !matching.length && (
+            {!page.isError && !page.isLoading && !page.chats.length && (
               <p className="p-4 text-center text-muted-foreground">
                 {search ? 'No matching threads.' : 'Hover over a message and choose Reply.'}
               </p>
             )}
-            {(page.isLoading || earlier.isLoading) && <p role="status">Loading…</p>}
-            {matching.map((item) => {
+            {page.isLoading && <p role="status">Loading…</p>}
+            {page.chats.map((item) => {
               const { summary, parent } = item
               const preview = parseCitations(summary.preview)
               const excerpt = readableCitations(preview.cleanText, preview.citations)

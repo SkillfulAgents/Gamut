@@ -34,51 +34,36 @@ export function useThreadSummaryQuery(agentSlug: string | undefined, sessionId: 
       const res = await apiFetch(threadsPath(agentSlug!, sessionId!), { signal })
       if (!res.ok) throw new Error('Failed to load threads')
       const { threads } = threadSummariesResponseSchema.parse(await res.json())
-      return new Map(threads.map((thread) => [thread.parentMessageUuid, thread]))
+      return new Map(threads.map((thread) => [thread.discussionId, thread]))
     },
     enabled: !!agentSlug && !!sessionId,
     staleTime: 30_000,
   })
 }
 
-export function useThreadSourceMatches(agentSlug: string, sessionId: string, search: string) {
+export function useThreadSource(agentSlug: string, sessionId: string, anchorMessageUuid: string | null) {
   const { user } = useUser()
   return useQuery({
-    queryKey: [...threadsQueryKey(sessionId), 'source-matches', agentSlug, user?.id, search],
-    enabled: !!search,
-    staleTime: 30_000,
-    queryFn: async ({ signal }) => {
-      const path = threadsPath(agentSlug, sessionId) + '/source-matches?' + new URLSearchParams({ search })
-      const response = await apiFetch(path, { signal })
-      if (!response.ok) throw new Error('Could not search earlier messages')
-      return new Set(z.object({ matches: z.array(z.string()) }).parse(await response.json()).matches)
-    },
-  })
-}
-
-export function useThreadSource(agentSlug: string, sessionId: string, parentMessageUuid: string | null) {
-  const { user } = useUser()
-  return useQuery({
-    queryKey: ['thread-source', sessionId, agentSlug, parentMessageUuid, user?.id],
+    queryKey: ['thread-source', sessionId, agentSlug, anchorMessageUuid, user?.id],
     queryFn: async ({ signal }): Promise<ApiMessage> => {
-      const path = threadsPath(agentSlug, sessionId) + '/' + encodeURIComponent(parentMessageUuid!) + '/source'
+      const path = threadsPath(agentSlug, sessionId) + '/' + encodeURIComponent(anchorMessageUuid!) + '/source'
       const res = await apiFetch(path, { signal })
       if (!res.ok) throw new Error('Failed to load the original message')
       const { message } = threadSourceResponseSchema.parse(await res.json())
       return { ...message, createdAt: new Date(message.createdAt) }
     },
-    enabled: !!parentMessageUuid,
+    enabled: !!anchorMessageUuid,
     staleTime: Infinity,
   })
 }
 
-export function useThreadReplies(agentSlug: string, sessionId: string, parentMessageUuid: string | null) {
+export function useThreadReplies(agentSlug: string, sessionId: string, discussionId: string | null) {
   const { user } = useUser()
   const query = useInfiniteQuery({
-    queryKey: [...threadsQueryKey(sessionId), 'replies', agentSlug, parentMessageUuid, user?.id],
+    queryKey: [...threadsQueryKey(sessionId), 'replies', agentSlug, discussionId, user?.id],
     initialPageParam: null as string | null,
     queryFn: async ({ pageParam, signal }) => {
-      const path = threadsPath(agentSlug, sessionId) + '/' + encodeURIComponent(parentMessageUuid!)
+      const path = threadsPath(agentSlug, sessionId) + '/' + encodeURIComponent(discussionId!)
       const res = await apiFetch(path + (pageParam ? '?before=' + encodeURIComponent(pageParam) : ''), { signal })
       if (!res.ok) throw new Error('Failed to load thread')
       return threadRepliesResponseSchema.parse(await res.json())
@@ -90,7 +75,7 @@ export function useThreadReplies(agentSlug: string, sessionId: string, parentMes
         .slice()
         .reverse()
         .flatMap((page) => page.replies),
-    enabled: !!parentMessageUuid,
+    enabled: !!discussionId,
   })
   return {
     data: query.data,
@@ -108,13 +93,13 @@ export function useMarkThreadRead(agentSlug: string, sessionId: string) {
   const { user } = useUser()
   return useMutation({
     mutationFn: async ({
-      parentMessageUuid,
+      discussionId,
       throughReplyId,
     }: {
-      parentMessageUuid: string
+      discussionId: string
       throughReplyId: string
     }) => {
-      const path = threadsPath(agentSlug, sessionId) + '/' + encodeURIComponent(parentMessageUuid)
+      const path = threadsPath(agentSlug, sessionId) + '/' + encodeURIComponent(discussionId)
       const res = await apiFetch(path + '/read', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -133,11 +118,11 @@ export function useSendThreadReply(agentSlug: string, sessionId: string) {
   const queryClient = useQueryClient()
   return useMutation({
     mutationFn: async ({
-      parentMessageUuid,
+      discussionId,
       ...reply
-    }: z.input<typeof threadReplyBodySchema> & { parentMessageUuid: string }) => {
+    }: z.input<typeof threadReplyBodySchema> & { discussionId: string }) => {
       const res = await apiFetch(
-        `${threadsPath(agentSlug, sessionId)}/${encodeURIComponent(parentMessageUuid)}/replies`,
+        `${threadsPath(agentSlug, sessionId)}/${encodeURIComponent(discussionId)}/replies`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
