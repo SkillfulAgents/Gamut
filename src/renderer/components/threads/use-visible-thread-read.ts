@@ -13,7 +13,7 @@ export function isViewingThread(target: ThreadTarget, sessionId: string, openSes
   if (!tray?.clientHeight || !atThreadEnd(tray)) return false
   return target.kind === 'agent'
     ? target.parentSessionId === openSessionId && tray.dataset.childSession === sessionId
-    : sessionId === openSessionId && tray.dataset.activeDiscussion === target.parentMessageUuid
+    : sessionId === openSessionId && tray.dataset.activeDiscussion === target.discussionId
 }
 
 // A drawer can mount behind another tab or while locating an older reply.

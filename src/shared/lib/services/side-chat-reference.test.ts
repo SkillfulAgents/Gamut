@@ -12,12 +12,12 @@ import { prepareReference, readSharedSideChat } from './side-chat-reference'
 const discussionId = randomUUID()
 const anchorMessageUuid = randomUUID()
 const reference = { version: 2 as const, discussionId }
-const key = { agentSlug: 'agent', sessionId: 'parent', parentMessageUuid: discussionId }
+const key = { agentSlug: 'agent', sessionId: 'parent', discussionId }
 const messageUuid = randomUUID()
 
 vi.mock('../session-threads/thread-service', () => ({
   getThread: async (id: typeof key) =>
-    id.agentSlug === key.agentSlug && id.sessionId === key.sessionId && id.parentMessageUuid === key.parentMessageUuid
+    id.agentSlug === key.agentSlug && id.sessionId === key.sessionId && id.discussionId === key.discussionId
       ? { anchorMessageUuid, childId: 'child' }
       : null,
   getThreadSource: async () => ({ entry: { type: 'assistant', message: { content: 'Original answer' } } }),

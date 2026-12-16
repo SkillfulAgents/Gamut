@@ -37,7 +37,7 @@ vi.mock('../db', () => ({
     return database.db
   },
 }))
-const key = { agentSlug: 'agent', sessionId: parent, parentMessageUuid: discussionId }
+const key = { agentSlug: 'agent', sessionId: parent, discussionId }
 
 beforeEach(async () => {
   database = await createTestDatabase()
@@ -66,7 +66,7 @@ beforeEach(async () => {
     requestId: randomUUID(),
     userId: 'maya',
     anchorMessageUuid: source,
-    parentMessageUuid: siblingId,
+    discussionId: siblingId,
     text: 'Sibling',
     taggedUserIds: [],
   })
@@ -466,4 +466,44 @@ it('keeps the live discussion when the agent leaves and resolves only its replac
   const fresh = await readSharedSideChat(actor, parent, share)
   expect(fresh?.turns.filter((t) => t.type === 'assistant').map((t) => t.text)).toEqual(['New answer'])
   expect(await readSharedSideChat(actor, parent, share, first!.before)).toBeNull()
+})
+
+it('continues oversized assistant turns through the live cursor without dropping or duplicating text', async () => {
+  const { referenceCursor } = await import('./side-chat-reference')
+  const { actor, rows, transcript } = await fixture()
+  const share = randomUUID()
+  rows.set(share, 'Review' + (await prepareReference(actor, parent, share, { version: 2, discussionId })))
+  const long = 'x'.repeat(8500) + 'Decision: see /workspace/report.pdf'
+  const huge = 'Start ' + 'y'.repeat(25000) + '😀' + 'z'.repeat(23999)
+  transcript[1].message.content = long
+  transcript[0].message.content = huge
+  const id = transcript[0].uuid
+  let result = ''
+  let before: string | undefined
+  let pages = 0
+  const seen: string[] = []
+  do {
+    const page = await readSharedSideChat(actor, parent, share, before)
+    expect(page).not.toBeNull()
+    expect(page!.turns.length).toBeGreaterThan(0)
+    expect(page!.turns.map(row => row.text).join('').length).toBeLessThanOrEqual(24000)
+    for (const row of page!.turns.toReversed()) {
+      if (row.uuid === id) {
+        expect(row.text.isWellFormed()).toBe(true)
+        expect(row).toHaveProperty('textStart', huge.length - result.length - row.text.length)
+        result = row.text + result
+      } else {
+        if (row.uuid === transcript[1].uuid) expect(row.text).toBe(long)
+        seen.unshift(row.uuid)
+      }
+    }
+    before = page!.before
+    if (before) expect(referenceCursor.safeParse(before).success).toBe(true)
+    expect(++pages).toBeLessThan(10)
+  } while (before)
+  expect(result).toBe(huge)
+  expect(seen).toEqual([...replies.slice(0, -1).map(row => row.id), transcript[1].uuid, later.id])
+  for (const bad of ['end:end:1', 'end:' + id + ':0', 'end:' + id + ':999999999999999'])
+    expect(referenceCursor.safeParse(bad).success).toBe(false)
+  expect(await readSharedSideChat(actor, parent, share, 'end:' + id + ':99999999')).toBeNull()
 })

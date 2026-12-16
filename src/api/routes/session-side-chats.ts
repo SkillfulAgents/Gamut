@@ -66,7 +66,7 @@ export function installSideChatRoutes(host: Hono, annotate: AnnotateMessages) {
   installSideChatStreams(app)
   app.get(root, async (c) => {
     const query = filters.safeParse(c.req.query())
-    if (!query.success) return c.json({ error: 'Invalid side chat filter' }, 400)
+    if (!query.success) return c.json({ error: 'Invalid thread filter' }, 400)
     if (query.data.projection === 'anchors') {
       return c.json({ chats: await sideChatAnchors(getResolvedAgent(c), c.req.param('sessionId'), getCurrentUserId(c)) })
     }
@@ -126,7 +126,7 @@ export function installSideChatRoutes(host: Hono, annotate: AnnotateMessages) {
   )
   app.patch(child, AgentUser(), async (c) => {
     const parsed = renameSchema.safeParse(await c.req.json().catch(() => null))
-    if (!parsed.success) return c.json({ error: 'Invalid side chat name' }, 400)
+    if (!parsed.success) return c.json({ error: 'Invalid thread name' }, 400)
     return scoped(
       c,
       async (id) => {

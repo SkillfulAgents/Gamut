@@ -1,3 +1,4 @@
+import { threadPage } from '@shared/lib/session-threads/thread-page'
 import { z } from 'zod'
 import { parseRuntimeOptions } from '@shared/lib/container/runtime-options'
 import { getSettings } from '@shared/lib/config/settings'
@@ -39,18 +40,17 @@ import {
   settleQueuedReply,
   type ThreadKey,
   getThreadSource,
-  searchThreadSources,
+  getThreadReply,
+  listThreadAnchors,
   listThreadParticipants,
   threadReplyPage,
   markThreadRead,
-  listThreadSummaries,
 } from '@shared/lib/session-threads/thread-service'
 
 /**
  * Threads on a session's messages (Slack's "reply in thread"). Mounted at
  * /api/agents/:id/sessions/:sessionId/threads, after Authenticated() and
- * ResolveAgent(). The route parameter parentMessageUuid is the stable
- * discussion ID, which can differ from the original message for siblings.
+ * ResolveAgent(). Sibling discussions share an anchorMessageUuid.
  */
 const sessionThreadRoutes = new Hono()
 
@@ -62,14 +62,14 @@ async function sessionIsKnown(c: Context, sessionId: string): Promise<boolean> {
   return !getMeetingParticipant(c) && getResolvedAgent(c).sessions.isKnown(sessionId, { excludeSideChats: true })
 }
 
-// A deep link can open a teammate discussion before its source page is loaded.
-sessionThreadRoutes.get('/:parentMessageUuid/source', AgentRead(), async (c) => {
+// Deep links can name a discussion before the drawer knows its anchor.
+sessionThreadRoutes.get('/:discussionOrAnchorId/source', AgentRead(), async (c) => {
   const sessionId = c.req.param('sessionId')!
-  const parentMessageUuid = c.req.param('parentMessageUuid')
+  const discussionOrAnchorId = c.req.param('discussionOrAnchorId')
   if (!(await sessionIsKnown(c, sessionId))) return c.json({ error: 'Session not found' }, 404)
-  const thread = await getThread({ agentSlug: getAgentId(c), sessionId, parentMessageUuid })
-  const id = thread?.anchorMessageUuid ?? parentMessageUuid
-  const source = await getThreadSource(getResolvedAgent(c), sessionId, id)
+  const thread = await getThread({ agentSlug: getAgentId(c), sessionId, discussionId: discussionOrAnchorId })
+  const id = thread?.anchorMessageUuid ?? discussionOrAnchorId
+  const source = await getThreadSource(getResolvedAgent(c), sessionId, id, { preview: true })
   if (!source) return c.json({ error: 'Message not found' }, 404)
   const sender = source.author && isAuthMode() ? (await getUserSummaries([source.author])).get(source.author) : undefined
   return c.json(threadSourceResponseSchema.parse({
@@ -82,42 +82,46 @@ sessionThreadRoutes.get('/', AgentRead(), async (c) => {
   const agentSlug = getAgentId(c)
   const sessionId = c.req.param('sessionId')!
   if (!(await sessionIsKnown(c, sessionId))) return c.json({ error: 'Session not found' }, 404)
-  return c.json(threadSummariesResponseSchema.parse({ threads: await listThreadSummaries(agentSlug, sessionId, getCurrentUserId(c)) }))
+  const rows = await listThreadAnchors(agentSlug, sessionId, getCurrentUserId(c))
+  const threads = rows.map(row => ({ ...row, model: row.model ?? undefined, childId: row.childId ?? undefined }))
+  return c.json(threadSummariesResponseSchema.parse({ threads }))
 })
 
-sessionThreadRoutes.get('/source-matches', AgentRead(), zValidator('query', z.object({
-  search: z.string().trim().min(1).max(200),
+sessionThreadRoutes.get('/page', AgentRead(), zValidator('query', z.object({
+  search: z.string().trim().min(1).max(200).optional(),
+  anchorMessageUuid: z.uuid().optional(),
+  cursor: z.uuid().optional(),
 })), async (c) => {
   const sessionId = c.req.param('sessionId')!
   if (!(await sessionIsKnown(c, sessionId))) return c.json({ error: 'Session not found' }, 404)
-  return c.json({ matches: await searchThreadSources(getResolvedAgent(c), sessionId, c.req.valid('query').search) })
+  return c.json(await threadPage(getResolvedAgent(c), sessionId, getCurrentUserId(c), c.req.valid('query')))
 })
 
-// GET /:parentMessageUuid - one thread's replies, oldest first
-sessionThreadRoutes.get('/:parentMessageUuid', AgentRead(), zValidator('query', threadReplyQuerySchema), async (c) => {
+// GET /:discussionId - one thread's replies, oldest first
+sessionThreadRoutes.get('/:discussionId', AgentRead(), zValidator('query', threadReplyQuerySchema), async (c) => {
   const agentSlug = getAgentId(c)
   const sessionId = c.req.param('sessionId')!
   if (!(await sessionIsKnown(c, sessionId))) return c.json({ error: 'Session not found' }, 404)
-  const key = { agentSlug, sessionId, parentMessageUuid: c.req.param('parentMessageUuid') }
+  const key = { agentSlug, sessionId, discussionId: c.req.param('discussionId') }
   return c.json(threadRepliesResponseSchema.parse(await threadReplyPage(key, c.req.valid('query').before, undefined, { viewerId: getCurrentUserId(c) })))
 })
 
 // A viewer can acknowledge only replies they can read. Share the deletion guard
 // with delivery so a late notification cannot undo an acknowledgment.
-sessionThreadRoutes.post('/:parentMessageUuid/read', AgentRead(), bodyLimit({ maxSize: 1024 }), zValidator('json', threadReadBodySchema), async (c) => {
+sessionThreadRoutes.post('/:discussionId/read', AgentRead(), bodyLimit({ maxSize: 1024 }), zValidator('json', threadReadBodySchema), async (c) => {
   const agentSlug = getAgentId(c)
   const sessionId = c.req.param('sessionId')!
-  const parentMessageUuid = c.req.param('parentMessageUuid')
+  const discussionId = c.req.param('discussionId')
   const viewerId = getCurrentUserId(c)
   const { throughReplyId } = c.req.valid('json')
   return withSessionLifecycle(getResolvedAgent(c), sessionId, async () => {
     if (!(await sessionIsKnown(c, sessionId))) return c.json({ error: 'Session not found' }, 404)
     // Standalone replies all belong to the viewer. Only agent read state needs a cursor there.
     if (!isAuthMode()) return c.json({ ok: true })
-    if (!(await markThreadRead({ agentSlug, sessionId, parentMessageUuid }, viewerId, throughReplyId))) {
+    if (!(await markThreadRead({ agentSlug, sessionId, discussionId }, viewerId, throughReplyId))) {
       return c.json({ error: 'Reply not found' }, 404)
     }
-    await markThreadNotificationsRead(agentSlug, sessionId, parentMessageUuid, viewerId, throughReplyId)
+    await markThreadNotificationsRead(agentSlug, sessionId, discussionId, viewerId, throughReplyId)
     return c.json({ ok: true })
   })
 })
@@ -127,7 +131,7 @@ function notifyThread(c: Context, key: ThreadKey) {
   const userId = getCurrentUserId(c)
   background(
     () => actor.messages.broadcastEvent(key.sessionId, {
-      type: THREAD_REPLIES_UPDATED_EVENT, parentMessageUuid: key.parentMessageUuid, userId,
+      type: THREAD_REPLIES_UPDATED_EVENT, discussionId: key.discussionId, userId,
     }),
     { name: 'session-threads.broadcast-reply' },
   )
@@ -141,7 +145,7 @@ export async function cancelThreadQueueEntry(c: Context, sessionId: string, chil
     const row = await findQueuedReply(actor.slug, sessionId, childId, uuid, getCurrentUserId(c))
     if (!row) return null
     if (row.status === 'cancelled') return true
-    const key = { agentSlug: actor.slug, sessionId, parentMessageUuid: row.parentMessageUuid }
+    const key = { agentSlug: actor.slug, sessionId, discussionId: row.discussionId }
     const cancelled = await actor.messages.cancelQueued(childId, uuid)
     await settleQueuedReply(key, uuid, cancelled)
     notifyThread(c, key)
@@ -158,26 +162,26 @@ export function createSessionThreadRoutes(invokeThreadAgent: InvokeThreadAgent) 
   const routes = new Hono()
   routes.route('/', sessionThreadRoutes)
   routes.post(
-    '/:parentMessageUuid/replies',
+    '/:discussionId/replies',
     AgentUser(),
     bodyLimit({ maxSize: THREAD_REPLY_MAX * 4 + 16 * 1024 }),
     zValidator('json', threadReplyBodySchema),
     async (c) => {
       const agentSlug = getAgentId(c)
       const sessionId = c.req.param('sessionId')!
-      const parentMessageUuid = c.req.param('parentMessageUuid')
+      const discussionId = c.req.param('discussionId')
       const actor = getResolvedAgent(c)
       const sender = c.get('user' as never) as Sender | undefined
       const userId = getCurrentUserId(c)
-      const { text, requestId, recoverUpload, invokeAgent: mentioned, anchorMessageUuid } = c.req.valid('json')
-      const key = { agentSlug, sessionId, parentMessageUuid }
+      const { text, requestId, recoverRequest, invokeAgent: mentioned, anchorMessageUuid } = c.req.valid('json')
+      const key = { agentSlug, sessionId, discussionId }
       const mentions = parseMentions(text)
       const recipients = mentions.mentions.flatMap(m => m.kind === 'user' ? [m.id] : [])
-      if (!z.uuid().safeParse(parentMessageUuid).success) {
+      if (!z.uuid().safeParse(discussionId).success) {
         return c.json({ error: 'Invalid thread ID' }, 400)
       }
 
-      const lock = 'thread-mention:' + JSON.stringify([sessionId, parentMessageUuid])
+      const lock = 'thread-mention:' + JSON.stringify([sessionId, discussionId])
       const saved = await withSessionLifecycle(actor, sessionId, async () => {
         if (!(await sessionIsKnown(c, sessionId))) return c.json({ error: 'Session not found' }, 404)
         const thread = await getThread(key)
@@ -185,12 +189,16 @@ export function createSessionThreadRoutes(invokeThreadAgent: InvokeThreadAgent) 
         const joined = !!thread?.childId
         const invokeAgent = !mentions.silent && (joining || joined || !!mentioned)
         if (invokeAgent && !joined && !joining && !isThreadAgentMention(text, actor.name)) {
-          return c.json({ error: 'Mention the agent to bring it into this discussion' }, 400)
+          // A delivery check can refer to a mention accepted before the agent was renamed.
+          const receipt = thread && await getThreadReply(key, requestId)
+          if (!receipt?.invokeAgent || receipt.userId !== userId || receipt.text !== text) {
+            return c.json({ error: 'Mention the agent to bring it into this thread' }, 400)
+          }
         }
         if (thread && thread.anchorMessageUuid !== anchorMessageUuid) return c.json({ error: 'Thread source mismatch' }, 409)
         const source = await getThreadSource(actor, sessionId, anchorMessageUuid)
         if (!source) return c.json({ error: 'Message not found' }, 404)
-        const taggedUserIds = !thread && source.entry.type === 'user'
+        const taggedUserIds = !thread && source.author && source.entry.type === 'user'
           ? parseUserSends(messageTextContent(source.entry)).flatMap((send) =>
             send.mentions.flatMap((m) => (m.kind === 'user' ? [m.id] : [])),
           )
@@ -201,7 +209,7 @@ export function createSessionThreadRoutes(invokeThreadAgent: InvokeThreadAgent) 
           runtime = parseRuntimeOptions(await defaults.resolve(runtime))
         }
         const reply = await addThreadReply({
-          ...key, userId, text, taggedUserIds, requestId, recoverUpload, invokeAgent, anchorMessageUuid, runtime,
+          ...key, userId, text, taggedUserIds, requestId, recoverRequest, invokeAgent, anchorMessageUuid, runtime,
           followUp: joined || joining,
         }).catch(error => {
           if (error instanceof Error && error.message === 'Reply conflict') return null
@@ -257,7 +265,9 @@ export function createSessionThreadRoutes(invokeThreadAgent: InvokeThreadAgent) 
             })
           if (typeof result === 'object') queuedUuid = result.queuedUuid
           const status = typeof result === 'object' ? 'delivered' : result
-          await finishThreadInvocation(key, saved.id, status, queuedUuid)
+          // A check can return a failure only after it has been persisted.
+          // Rewriting it here could overwrite a concurrent retry's new claim.
+          if (saved.invoke || status !== 'failed') await finishThreadInvocation(key, saved.id, status, queuedUuid)
           invocationStatus = status
           notifyThread(c, key)
         } catch (error) {

@@ -1,3 +1,4 @@
+import { threadTitle } from '@shared/lib/session-threads/thread-title'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { isAuthMode } from '@shared/lib/auth/mode'
@@ -10,6 +11,7 @@ import { parseUserMessageParts, readableUserSends } from '@shared/lib/utils/user
 import type { AgentOperations, StartSessionRequest } from '@shared/lib/agent-actor'
 import { DeliveryError, deliveryFailure } from '@shared/lib/agent-actor/delivery-errors'
 import { captureException } from '@shared/lib/error-reporting'
+import { failInterruptedJoin } from '@shared/lib/session-threads/thread-service'
 import { startWithCreationSetup } from './session-creation-setup'
 import { withSessionLifecycle } from './side-chat-lifecycle'
 import { readSideChatTurns, sideChatPrompt } from './side-chat-context'
@@ -37,6 +39,8 @@ async function discardFork(actor: AgentOperations, id: string) {
   )
 }
 
+export class InterruptedThreadPreparation extends Error {}
+
 /** Internal first-turn operation. The main session is read only, even when it is busy. */
 export async function startSideChat(actor: AgentOperations, input: SideChatStart) {
   const { parentSessionId, anchorMessageUuid, userId, requestId, discussionId } = requestSchema.parse(input)
@@ -56,6 +60,13 @@ export async function startSideChat(actor: AgentOperations, input: SideChatStart
       // An interrupted copy never reached delivery. Only this phase can be
       // discarded without checking the transcript for an accepted question.
       if (current.sideChat.preparing) {
+        if (!launch && discussionId) {
+          // A check cannot launch. Leave the proof intact if the receipt
+          // write fails, so a later check can still establish non-delivery.
+          await failInterruptedJoin({ agentSlug: actor.slug, sessionId: parentSessionId, discussionId }, requestId)
+          await discardFork(actor, id)
+          throw new InterruptedThreadPreparation('Thread preparation stopped before delivery')
+        }
         await actor.sessions.delete(id)
         return 'retry' as const
       }
@@ -146,7 +157,7 @@ export async function startSideChat(actor: AgentOperations, input: SideChatStart
 
 async function nameSideChat(actor: AgentOperations, id: string, agentName: string, question: string, initialName?: string) {
   const prompt = readableUserSends([parseUserMessageParts(question, { liftSender: false })])
-  const name = prompt.trim() ? await generateSessionName(prompt, agentName) : 'Attachment'
+  const name = prompt.trim() ? threadTitle(await generateSessionName(prompt, agentName)) : 'Attachment'
   if (!name || name === initialName) return
   // A slow summarizer must yield to someone who renamed or removed the chat.
   await withSessionLifecycle(actor, id, async () => {

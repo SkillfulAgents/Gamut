@@ -145,14 +145,14 @@ test('a discussion keeps the model from its first human reply across later menti
     await post(two, 'Another topic')
     const list = async () =>
       (await (await request.get(path + '/threads')).json()).threads as {
-        parentMessageUuid: string
+        discussionId: string
         model: string
         childId?: string
       }[]
     expect(await list()).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ parentMessageUuid: one, model: original }),
-        expect.objectContaining({ parentMessageUuid: two, model: changed }),
+        expect.objectContaining({ discussionId: one, model: original }),
+        expect.objectContaining({ discussionId: two, model: changed }),
       ]),
     )
     await Promise.all([post(one, '@' + agent.name + ' help', true), post(one, '@' + agent.name + ' summarize', true)])
@@ -164,7 +164,7 @@ test('a discussion keeps the model from its first human reply across later menti
         .filter(
           (r) =>
             r.type === 'sendMessage' &&
-            r.sessionId === rows.find((row) => row.parentMessageUuid === discussion)?.childId,
+            r.sessionId === rows.find((row) => row.discussionId === discussion)?.childId,
         )
         .map((r) => r.model)
     // A queued send preserves the active runtime. Sending runtime options
@@ -172,7 +172,7 @@ test('a discussion keeps the model from its first human reply across later menti
     expect(calls(one)).toHaveLength(2)
     expect(calls(one)[0]).toBe(original)
     expect([original, undefined]).toContain(calls(one)[1])
-    const child = rows.find((row) => row.parentMessageUuid === one)!.childId
+    const child = rows.find((row) => row.discussionId === one)!.childId
     await expect
       .poll(async () => (await (await request.get(path + '/side-chats/' + child)).json()).isActive)
       .toBe(false)

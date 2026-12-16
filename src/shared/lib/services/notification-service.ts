@@ -435,7 +435,7 @@ export async function markAsRead(notificationId: string, sourceClientId?: string
 }
 
 export async function markThreadNotificationsRead(
-  agentSlug: string, sessionId: string, parentMessageUuid: string, viewerId: string, throughReplyId: string,
+  agentSlug: string, sessionId: string, discussionId: string, viewerId: string, throughReplyId: string,
 ) {
   const rows = await db.update(notifications).set({ isRead: true, readAt: new Date() })
     .where(and(
@@ -443,7 +443,7 @@ export async function markThreadNotificationsRead(
       eq(notifications.sessionId, sessionId),
       eq(notifications.recipientUserId, viewerId),
       eq(notifications.isRead, false),
-      inArray(notifications.messageUuid, replyIdsThrough({ agentSlug, sessionId, parentMessageUuid }, throughReplyId)),
+      inArray(notifications.messageUuid, replyIdsThrough({ agentSlug, sessionId, discussionId }, throughReplyId)),
     )).returning(changeAudience())
   publishChanges(rows)
 }

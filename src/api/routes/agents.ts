@@ -3146,7 +3146,7 @@ agents.on('POST', sessionActionPaths('typing'), AgentUser(), async (c) => {
   const threadId = c.req.query('thread')
   if (threadId !== undefined && (
     getMeetingParticipant(c) || c.req.param('parentId') ||
-    !await getThread({ agentSlug: getAgentId(c), sessionId, parentMessageUuid: threadId })
+    !await getThread({ agentSlug: getAgentId(c), sessionId, discussionId: threadId })
   )) return c.json({ error: 'Message not found' }, 404)
 
   await getResolvedAgent(c).messages.broadcastEvent(sessionId, {
