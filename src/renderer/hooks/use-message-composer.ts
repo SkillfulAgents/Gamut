@@ -20,6 +20,7 @@ import { useComposerChips } from './use-composer-chips'
 
 interface UseMessageComposerOptions {
   agentSlug: string
+  sessionId?: string
   /** Upload a single file. Caller provides the right endpoint (session-level or agent-level). */
   uploadFile: (args: { file: File; onProgress?: (p: UploadProgress) => void; signal?: AbortSignal; stallMs?: number }) => Promise<{ path: string }>
   /** Upload a folder via Electron fs.cp. Caller provides the right endpoint. */
@@ -386,7 +387,7 @@ export function useMessageComposer(options: UseMessageComposerOptions) {
     const editableContent = content
     const dictated = dictatedRef.current
     const text = options.messageSuffix ? `${content}\n\n${options.messageSuffix}` : content
-    const agentText = chipsToAgentText(text, sendContext, { silent })
+    const agentText = chipsToAgentText(text, sendContext, { silent, sessionId: options.sessionId })
     const submittedContent = dictated ? appendDictationNote(agentText) : agentText
 
     try {

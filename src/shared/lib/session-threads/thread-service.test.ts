@@ -19,7 +19,7 @@ vi.mock('@shared/lib/db', () => ({
 import {
   addThreadReply as saveReply,
   findQueuedReply, settleQueuedReply, discardThreadRequest,
-  getThread, getThreadReply, bindThreadChild, finishThreadInvocation,
+  getThread, getThreadReply, bindThreadChild, finishThreadInvocation, failInterruptedJoin,
   deleteAgentThreadsStatements,
   deleteSessionThreads,
   getMessageAuthorUserId,
@@ -40,7 +40,7 @@ const IDDO = 'user-iddo'
 const AGENT = 'shared-agent'
 const SESSION = 'session-1'
 const PARENT = 'msg-parent'
-const key = { agentSlug: AGENT, sessionId: SESSION, parentMessageUuid: PARENT }
+const key = { agentSlug: AGENT, sessionId: SESSION, discussionId: 'thread-1' }
 type SavedReply = Parameters<typeof saveReply>[0]
 function addThreadReply(input: Omit<SavedReply, 'requestId' | 'anchorMessageUuid'> & {
   requestId?: string
@@ -67,8 +67,8 @@ describe('session threads', () => {
   })
 
   it('keeps model, source, child and readership separate for siblings on one answer', async () => {
-    const first = { ...key, parentMessageUuid: crypto.randomUUID() }
-    const second = { ...key, parentMessageUuid: crypto.randomUUID() }
+    const first = { ...key, discussionId: crypto.randomUUID() }
+    const second = { ...key, discussionId: crypto.randomUUID() }
     const send = (discussion: typeof key, model: string) => addThreadReply({
       ...discussion, anchorMessageUuid: PARENT, userId: WEST, text: 'hello', taggedUserIds: [], runtime: { model, effort: 'high' },
     })
@@ -81,8 +81,8 @@ describe('session threads', () => {
     expect(await getThread(second)).toMatchObject({ anchorMessageUuid: PARENT, runtime: { model: 'after' }, childId: null })
     await markThreadRead(first, GRAHAM, last.id)
     expect(await listThreadSummaries(AGENT, SESSION, GRAHAM)).toMatchObject([
-      { parentMessageUuid: first.parentMessageUuid, anchorMessageUuid: PARENT, replyCount: 2, model: 'before', unreadCount: 0, childId: 'child' },
-      { parentMessageUuid: second.parentMessageUuid, model: 'after', unreadCount: 1 },
+      { discussionId: first.discussionId, anchorMessageUuid: PARENT, replyCount: 2, model: 'before', unreadCount: 0, childId: 'child' },
+      { discussionId: second.discussionId, model: 'after', unreadCount: 1 },
     ])
   })
 
@@ -139,8 +139,8 @@ describe('session threads', () => {
   })
 
   it('pins a shared page to insertion order and rejects foreign and newer cursors', async () => {
-    const reply = (text: string, parent = PARENT) => addThreadReply({
-      ...key, parentMessageUuid: parent, userId: WEST, taggedUserIds: [], text,
+    const reply = (text: string) => addThreadReply({
+      ...key, userId: WEST, taggedUserIds: [], text,
     })
     const first = await reply('earlier')
     const last = await reply('included')
@@ -151,7 +151,7 @@ describe('session threads', () => {
     expect((await earlier(last.id)).map(r => r.id)).toEqual([first.id])
     expect(await earlier(newer.id)).toEqual([])
     expect(await earlier(undefined, { ...key, sessionId: 'wrong' })).toEqual([])
-    expect(await earlier(undefined, { ...key, parentMessageUuid: 'wrong' })).toEqual([])
+    expect(await earlier(undefined, { ...key, discussionId: 'wrong' })).toEqual([])
   })
 
   it('uses the same stable order for display, summary and a share while newer replies arrive', async () => {
@@ -174,7 +174,7 @@ describe('session threads', () => {
     const visible = [...oldest.replies, ...middle.replies, ...newest.replies]
     const shared = await threadReplyPage(key, undefined, 5, { through: last.id })
     expect(shared.replies).toEqual(visible)
-    expect((await threadReplyPage({ ...key, parentMessageUuid: 'different' }, newest.before!)).replies).toEqual([])
+    expect((await threadReplyPage({ ...key, discussionId: 'different' }, newest.before!)).replies).toEqual([])
   })
 
   it('keeps monotonic scoped receipts per viewer and excludes their own replies', async () => {
@@ -203,7 +203,7 @@ describe('session threads', () => {
     expect(replies[0].sender?.avatarColor).toBeDefined()
     expect(replies[0].sender).not.toHaveProperty('email')
     expect(replies.map((reply) => [reply.text, reply.sender?.name])).toEqual([['first', 'graham'], ['second', 'west']])
-    expect(replies.every((reply) => reply.parentMessageUuid === PARENT)).toBe(true)
+    expect(replies.every((reply) => reply.discussionId === key.discussionId)).toBe(true)
   })
 
   it('keeps who the parent tagged from the first reply only', async () => {
@@ -242,24 +242,24 @@ describe('session threads', () => {
     await addThreadReply({ ...key, userId: GRAHAM, text: 'a', taggedUserIds: [GRAHAM] })
     await addThreadReply({ ...key, userId: IDDO, text: 'b', taggedUserIds: [] })
     await addThreadReply({ ...key, userId: GRAHAM, text: 'c', taggedUserIds: [] })
-    await addThreadReply({ ...key, parentMessageUuid: 'msg-other', userId: WEST, text: 'd', taggedUserIds: [] })
+    await addThreadReply({ ...key, discussionId: 'thread-other', userId: WEST, text: 'd', taggedUserIds: [] })
 
-    const summaries = new Map((await listThreadSummaries(AGENT, SESSION, WEST)).map((summary) => [summary.parentMessageUuid, summary]))
-    expect(summaries.get(PARENT)?.replyCount).toBe(3)
-    expect(summaries.get(PARENT)?.repliers.map((person) => person.id)).toEqual([GRAHAM, IDDO])
-    expect(summaries.get('msg-other')?.replyCount).toBe(1)
+    const summaries = new Map((await listThreadSummaries(AGENT, SESSION, WEST)).map((summary) => [summary.discussionId, summary]))
+    expect(summaries.get(key.discussionId)?.replyCount).toBe(3)
+    expect(summaries.get(key.discussionId)?.repliers.map((person) => person.id)).toEqual([GRAHAM, IDDO])
+    expect(summaries.get('thread-other')?.replyCount).toBe(1)
     expect(await listThreadSummaries(AGENT, 'other-session', WEST)).toEqual([])
   })
 
   it('bounds summary payload and drawer reads for 1,000 full-size replies in ten threads', async () => {
     await testDb.insert(sessionThreads).values(Array.from({ length: 10 }, (_, i) => ({
-      ...key, parentMessageUuid: 'thread-' + i, anchorMessageUuid: PARENT, taggedUserIds: '[]', createdAt: new Date(),
+      ...key, discussionId: 'thread-' + i, anchorMessageUuid: PARENT, taggedUserIds: '[]', createdAt: new Date(),
     })))
     // One insert keeps the fixture cheap on both drivers. Count actual rows and
     // text returned across the DB boundary instead of timing a shared runner.
     await testDb.run(sql`
       with recursive seq(n) as (select 1 union all select n + 1 from seq where n < 1000)
-      insert into session_thread_replies (id, agent_slug, session_id, parent_message_uuid, user_id, text, created_at)
+      insert into session_thread_replies (id, agent_slug, session_id, discussion_id, user_id, text, created_at)
       select 'reply-' || n, ${AGENT}, ${SESSION}, 'thread-' || (n % 10),
         case n % 3 when 0 then ${WEST} when 1 then ${GRAHAM} else ${IDDO} end,
         ${'x'.repeat(20_000)}, 0
@@ -270,7 +270,7 @@ describe('session threads', () => {
     expect(rows.every(row => row.replyCount === 100)).toBe(true)
     expect(rows.reduce((sum, row) => sum + row.lastReplyText.length, 0)).toBeLessThanOrEqual(7_200)
 
-    const thread = { ...key, parentMessageUuid: 'thread-0' }
+    const thread = { ...key, discussionId: 'thread-0' }
     const latest = await threadReplyPage(thread)
     expect(latest.replies).toHaveLength(50)
     expect(latest.replies.at(-1)?.id).toBe('reply-1000')
@@ -298,7 +298,7 @@ describe('session threads', () => {
       for (const userId of ['fourth', WEST, IDDO, GRAHAM, IDDO]) {
         await addThreadReply({ ...key, userId, text: userId, taggedUserIds: [] })
       }
-      await addThreadReply({ ...key, parentMessageUuid: 'other', userId: WEST, text: 'other', taggedUserIds: [] })
+      await addThreadReply({ ...key, discussionId: 'other', userId: WEST, text: 'other', taggedUserIds: [] })
       expect(await threadSummariesQuery(AGENT, SESSION, GRAHAM).all()).toHaveLength(4)
       const summaries = await listThreadSummaries(AGENT, SESSION, GRAHAM)
       expect(summaries[1].repliers.map(person => person.id)).toEqual([IDDO, GRAHAM, WEST])
@@ -333,11 +333,32 @@ describe('session threads', () => {
     expect(await discardThreadRequest(AGENT, 'other', uuid)).toBeUndefined()
     expect(await discardThreadRequest('other', childId, uuid)).toBeUndefined()
     expect(await discardThreadRequest(AGENT, childId, uuid)).toMatchObject({
-      sessionId: SESSION, parentMessageUuid: PARENT, userId: WEST,
+      sessionId: SESSION, discussionId: key.discussionId, userId: WEST,
     })
     await finishThreadInvocation(key, requestId, 'delivered', uuid)
     expect(await discardThreadRequest(AGENT, childId, uuid)).toBeUndefined()
     expect(await getThreadReply(key, requestId)).toMatchObject({ invocationStatus: 'cancelled', text: 'Stop this run' })
+  })
+
+  it.each(['pending', 'uncertain'] as const)('only reopens a %s first claim proven to be pre-dispatch', async (phase) => {
+    const requestId = crypto.randomUUID()
+    const send = (id: string, followUp = false) => addThreadReply({
+      ...key, userId: WEST, text: '@Scout check', taggedUserIds: [], invokeAgent: true, requestId: id, followUp,
+    })
+    await send(requestId)
+    await finishThreadInvocation(key, requestId, phase)
+    await failInterruptedJoin(key, requestId)
+    expect(await getThreadReply(key, requestId)).toMatchObject({ invocationStatus: 'failed' })
+    expect(await send(requestId)).toMatchObject({ replayed: true, invoke: true })
+    expect(await send(requestId)).toMatchObject({ replayed: true, invoke: false })
+    await finishThreadInvocation(key, requestId, 'delivered')
+    await expect(failInterruptedJoin(key, requestId)).rejects.toThrow()
+    expect(await getThreadReply(key, requestId)).toMatchObject({ invocationStatus: 'delivered' })
+
+    const next = crypto.randomUUID()
+    await send(next, true)
+    await expect(failInterruptedJoin(key, next)).rejects.toThrow()
+    expect(await getThreadReply(key, next)).toMatchObject({ invocationStatus: 'pending' })
   })
 
   it('keeps an uncertain claim through resubmission and accepts a late receipt', async () => {
@@ -370,7 +391,7 @@ describe('session threads', () => {
     expect(await findQueuedReply(AGENT, SESSION, child, uuid, GRAHAM)).toBeNull()
     expect(await findQueuedReply(AGENT, SESSION, 'other', uuid, WEST)).toBeNull()
     expect(await findQueuedReply(AGENT, 'other', child, uuid, WEST)).toBeNull()
-    expect(await findQueuedReply(AGENT, SESSION, child, uuid, WEST)).toMatchObject({ parentMessageUuid: PARENT })
+    expect(await findQueuedReply(AGENT, SESSION, child, uuid, WEST)).toMatchObject({ discussionId: key.discussionId })
     await settleQueuedReply(key, uuid, true)
     expect(await send()).toMatchObject({ invocationStatus: 'cancelled', invoke: false })
     expect((await threadReplyPage(key, undefined, 50, { viewerId: WEST })).replies[0].queuedUuid).toBeUndefined()

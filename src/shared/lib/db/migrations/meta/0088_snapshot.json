@@ -5299,8 +5299,8 @@
           "notNull": true,
           "autoincrement": false
         },
-        "parent_message_uuid": {
-          "name": "parent_message_uuid",
+        "discussion_id": {
+          "name": "discussion_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true,
@@ -5338,14 +5338,14 @@
         }
       },
       "compositePrimaryKeys": {
-        "session_thread_reads_agent_slug_session_id_parent_message_uuid_user_id_pk": {
+        "session_thread_reads_agent_slug_session_id_discussion_id_user_id_pk": {
           "columns": [
             "agent_slug",
             "session_id",
-            "parent_message_uuid",
+            "discussion_id",
             "user_id"
           ],
-          "name": "session_thread_reads_agent_slug_session_id_parent_message_uuid_user_id_pk"
+          "name": "session_thread_reads_agent_slug_session_id_discussion_id_user_id_pk"
         }
       },
       "uniqueConstraints": {},
@@ -5382,8 +5382,8 @@
           "notNull": true,
           "autoincrement": false
         },
-        "parent_message_uuid": {
-          "name": "parent_message_uuid",
+        "discussion_id": {
+          "name": "discussion_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true,
@@ -5391,6 +5391,13 @@
         },
         "user_id": {
           "name": "user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "imported_author": {
+          "name": "imported_author",
           "type": "text",
           "primaryKey": false,
           "notNull": false,
@@ -5429,6 +5436,7 @@
         "session_thread_replies_id_unique": {
           "name": "session_thread_replies_id_unique",
           "columns": [
+            "agent_slug",
             "id"
           ],
           "isUnique": true
@@ -5436,6 +5444,7 @@
         "session_thread_replies_delivery_uuid_unique": {
           "name": "session_thread_replies_delivery_uuid_unique",
           "columns": [
+            "agent_slug",
             "delivery_uuid"
           ],
           "isUnique": true
@@ -5445,7 +5454,7 @@
           "columns": [
             "agent_slug",
             "session_id",
-            "parent_message_uuid",
+            "discussion_id",
             "position",
             "user_id",
             "created_at"
@@ -5489,8 +5498,8 @@
           "notNull": true,
           "autoincrement": false
         },
-        "parent_message_uuid": {
-          "name": "parent_message_uuid",
+        "discussion_id": {
+          "name": "discussion_id",
           "type": "text",
           "primaryKey": false,
           "notNull": true,
@@ -5580,13 +5589,13 @@
         }
       },
       "compositePrimaryKeys": {
-        "session_threads_agent_slug_session_id_parent_message_uuid_pk": {
+        "session_threads_agent_slug_session_id_discussion_id_pk": {
           "columns": [
             "agent_slug",
             "session_id",
-            "parent_message_uuid"
+            "discussion_id"
           ],
-          "name": "session_threads_agent_slug_session_id_parent_message_uuid_pk"
+          "name": "session_threads_agent_slug_session_id_discussion_id_pk"
         }
       },
       "uniqueConstraints": {},

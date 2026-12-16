@@ -41,6 +41,8 @@ import {
   type FileOps,
 } from '@shared/lib/agent-actor'
 import { copyHostDirIntoWorkspace } from '@shared/lib/agent-actor/copy-into-workspace'
+import { exportThreadHistory, importThreadHistory } from '../session-threads/thread-archive'
+import { THREAD_ARCHIVE_DIR } from '../session-threads/thread-archive-schema'
 import { SESSION_METADATA_FILE, SET_ASIDE_SESSION_METADATA_PREFIX } from './session-metadata-file'
 import { createSummarizerText, getConfiguredLlmClientAndModel } from '@shared/lib/llm-provider/helpers'
 import {
@@ -100,6 +102,7 @@ const TEMPLATE_EXCLUDE = new Set([
   'node_modules',
   '__pycache__',
   SESSION_METADATA_FILE,
+  THREAD_ARCHIVE_DIR,
   '.slash-commands.json',
   '.superagent-sessions.json',
   '.skillset-agent-metadata.json',
@@ -427,7 +430,7 @@ function createWorkspaceZipStream(
   files: FileOps,
   addFiles: (
     add: (workspacePath: string, entryName?: string) => Promise<void>,
-    addBytes: (entryName: string, bytes: string) => void,
+    addBytes: (entryName: string, bytes: string) => Promise<boolean>,
   ) => Promise<void>,
   signal: AbortSignal | undefined,
   zlibLevel: number,
@@ -512,12 +515,15 @@ function createWorkspaceZipStream(
     stopSources()
   })
 
-  const add = async (workspacePath: string, entryName = workspacePath): Promise<void> => {
+  const waitForSpace = async () => {
     while (inFlight >= ZIP_APPEND_WINDOW && !stopped) {
       await new Promise<void>((resolve) => {
         wake = resolve
       })
     }
+  }
+  const add = async (workspacePath: string, entryName = workspacePath): Promise<void> => {
+    await waitForSpace()
     if (stopped || signal?.aborted) return
     // Enumerated a moment ago; gone now means the workspace changed under the
     // export. Fail the stream rather than finalize a zip missing the file.
@@ -556,10 +562,12 @@ function createWorkspaceZipStream(
     })
   }
 
-  const addBytes = (entryName: string, bytes: string): void => {
-    if (stopped || signal?.aborted) return
+  const addBytes = async (entryName: string, bytes: string) => {
+    await waitForSpace()
+    if (stopped || signal?.aborted) return false
     inFlight += 1
     archive.append(bytes, { name: entryName })
+    return true
   }
 
   const onAbort = () => {
@@ -626,7 +634,8 @@ export async function exportAgentFull(agentSlug: string, signal?: AbortSignal): 
     return createWorkspaceZipStream(
       files,
       async (add, addBytes) => {
-        addBytes(SESSION_METADATA_FILE, JSON.stringify(metadata, null, 2))
+        if (!await addBytes(SESSION_METADATA_FILE, JSON.stringify(metadata, null, 2))) return
+        await exportThreadHistory(agent, metadata, addBytes, signal)
         await walkFullExportFiles(files, async (workspacePath) => {
           // A transcript created after the index snapshot could be a side chat.
           // Without its lineage an import would expose the inherited transcript.
@@ -634,6 +643,7 @@ export async function exportAgentFull(agentSlug: string, signal?: AbortSignal): 
             const id = workspacePath.slice(prefix.length, -'.jsonl'.length)
             if (!id.includes('/') && !Object.hasOwn(metadata, id) && !unregistered.has(id)) return
           }
+          if (workspacePath.startsWith(THREAD_ARCHIVE_DIR + '/')) throw new Error('Reserved thread archive path in workspace')
           if (workspacePath !== SESSION_METADATA_FILE) await add(workspacePath, templatePathOf(workspacePath, rootFiles))
         }, signal)
       },
@@ -766,6 +776,7 @@ export async function importAgentFromTemplate(
     const actor = await catalog.require(agent.slug)
 
     const stripPrefix = validation.stripPrefix
+    const history: string[] = []
     let totalExtracted = 0
     for (const entry of reader.entries) {
       if (entry.isDirectory) continue
@@ -779,6 +790,12 @@ export async function importAgentFromTemplate(
       if (!entryName) continue
 
       if (mode === 'template' && !isTemplateEntry(entryName)) continue
+      // The SQL history never becomes a file in the agent's workspace.
+      if (mode === 'full' && entryName.startsWith(THREAD_ARCHIVE_DIR + '/')) {
+        if (entryName !== THREAD_ARCHIVE_DIR + '/' + history.length + '.json') throw new Error('Invalid thread history page')
+        history.push(entry.fileName)
+        continue
+      }
 
       // Streamed, never held whole: an entry is as large as the whole
       // template may be. The size limit fails the stream, and with it the
@@ -804,6 +821,7 @@ export async function importAgentFromTemplate(
     ))
     // A full archive carries the sessions' names in `session-metadata.json`.
     await actor.sessions.ingestMetadataFile()
+    await importThreadHistory(actor, reader, history, MAX_UNCOMPRESSED_SIZE - totalExtracted)
     // The template instructions replaced the defaults the agent was created with:
     // take the name (unless overridden) and description it carries, and
     // write the identity back into it.

@@ -10,6 +10,7 @@
  * before it first uses the index.
  */
 import { createHash } from 'crypto'
+import type { SessionMetadata } from '../types/agent'
 import { CONFIG_DOCS, ConfigDocError } from '@shared/lib/agent-actor/config-schema'
 import type { SessionIndexEntry } from '@shared/lib/agent-actor/session-index'
 import { isSessionIdWellFormed, type SessionStore } from '@shared/lib/agent-actor/session-store'
@@ -27,6 +28,18 @@ function setAsideName(bytes: Uint8Array): string {
   return `${SET_ASIDE_SESSION_METADATA_PREFIX}${createHash('sha256').update(bytes).digest('hex').slice(0, 16)}.json`
 }
 
+// Preserve the opening proof, but a copied thread cannot claim a device,
+// a provider connection or a user in another installation.
+function clearThreadOwnership(meta: SessionMetadata) {
+  delete meta.sideChatReadCounts
+  if (!meta.sideChat?.discussionId) return
+  delete meta.createdByUserId
+  delete meta.createdByDeviceId
+  delete meta.alertDeviceId
+  delete meta.llmProviderId
+  if (meta.creationSetup) meta.creationSetup = { ...meta.creationSetup, userId: 'local' }
+}
+
 /** What a full export carries as `session-metadata.json`: each session's metadata and when its transcript was last written. */
 export async function exportSessionMetadata(store: SessionStore) {
   const metadata: PortableSessionMetadataMap = Object.create(null)
@@ -36,8 +49,10 @@ export async function exportSessionMetadata(store: SessionStore) {
       if (transcript) unregisteredIds.push(sessionId)
       continue
     }
+    // An unfinished reservation is not a runnable child in a copied workspace.
+    if (meta.sideChat?.discussionId && (meta.sideChat.pending || meta.sideChat.preparing)) continue
     const portable = { ...meta }
-    delete portable.sideChatReadCounts
+    clearThreadOwnership(portable)
     metadata[sessionId] = transcript ? { ...portable, lastActivityAt: new Date(transcript.mtimeMs).toISOString() } : portable
   }
   return { metadata, transcriptsDir: store.transcriptsDir, unregisteredIds }
@@ -95,8 +110,8 @@ export async function ingestSessionMetadataFile(store: SessionStore): Promise<vo
   const entries: SessionIndexEntry[] = []
   for (const [sessionId, { lastActivityAt, ...meta }] of Object.entries(file)) {
     if (!isSessionIdWellFormed(sessionId)) continue
+    clearThreadOwnership(meta)
     // An archive from before the commands became one list per agent.
-    delete meta.sideChatReadCounts
     delete meta.slashCommands
     const activityAtMs = lastActivityAt === undefined ? NaN : new Date(lastActivityAt).getTime()
     entries.push({

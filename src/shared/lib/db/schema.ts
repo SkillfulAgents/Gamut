@@ -676,55 +676,59 @@ export const sessionUnreadMarks = sqliteTable('session_unread_marks', {
 }))
 
 /**
- * One row per discussion. The API's parentMessageUuid is the discussion
- * key. An independent anchor groups discussions on the same source.
+ * Several discussions can share one anchor message.
  * Capture the main session's runtime when the first reply is saved, even if
  * nobody has mentioned the agent yet.
  */
 export const sessionThreads = sqliteTable('session_threads', {
   agentSlug: text('agent_slug').notNull(),
   sessionId: text('session_id').notNull(),
-  parentMessageUuid: text('parent_message_uuid').notNull(),
+  discussionId: text('discussion_id').notNull(),
   anchorMessageUuid: text('anchor_message_uuid').notNull(),
   childId: text('child_id'),
   ...runtimeOptionsColumns(),
   taggedUserIds: text('tagged_user_ids').notNull().default('[]'),
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
 }, (table) => ({
-  pk: primaryKey({ columns: [table.agentSlug, table.sessionId, table.parentMessageUuid] }),
+  pk: primaryKey({ columns: [table.agentSlug, table.sessionId, table.discussionId] }),
   childIdx: uniqueIndex('session_threads_child_idx').on(table.agentSlug, table.childId),
 }))
 
 export const sessionThreadReads = sqliteTable('session_thread_reads', {
   agentSlug: text('agent_slug').notNull(),
   sessionId: text('session_id').notNull(),
-  parentMessageUuid: text('parent_message_uuid').notNull(),
+  discussionId: text('discussion_id').notNull(),
   userId: text('user_id').notNull().references(() => user.id, { onDelete: 'cascade' }),
   throughPosition: integer('through_position').notNull(),
 }, (table) => ({
-  pk: primaryKey({ columns: [table.agentSlug, table.sessionId, table.parentMessageUuid, table.userId] }),
+  pk: primaryKey({ columns: [table.agentSlug, table.sessionId, table.discussionId, table.userId] }),
 }))
 
 export const sessionThreadReplies = sqliteTable('session_thread_replies', {
   // SQLite can renumber implicit rowids on VACUUM or reuse deleted values.
   // Receipts need a permanent ordering, even if an account is removed.
   position: integer('position').primaryKey({ autoIncrement: true }),
-  id: text('id').notNull().unique(),
+  id: text('id').notNull(),
   agentSlug: text('agent_slug').notNull(),
   sessionId: text('session_id').notNull(),
-  parentMessageUuid: text('parent_message_uuid').notNull(),
+  discussionId: text('discussion_id').notNull(),
   // Local mode has no account. NULL retains the FK for authenticated people.
   userId: text('user_id').references(() => user.id, { onDelete: 'cascade' }),
+  // Imported names are inert labels, never account IDs in the destination workspace.
+  importedAuthor: text('imported_author'),
   text: text('text').notNull(),
   // NULL for ordinary replies. A pending invocation owns its delivery claim.
   invocationStatus: text('invocation_status', { enum: ['pending', 'uncertain', 'delivered', 'queued', 'failed', 'cancelled'] }),
   // Follow-ups have a host-assigned ID before delivery. The first request
   // uses the creation receipt instead, so it cannot be confused with a retry.
-  deliveryUuid: text('delivery_uuid').unique(),
+  deliveryUuid: text('delivery_uuid'),
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
 }, (table) => ({
+  // A second copy of the same agent carries the same transcript references.
+  replyId: uniqueIndex('session_thread_replies_id_unique').on(table.agentSlug, table.id),
+  deliveryId: uniqueIndex('session_thread_replies_delivery_uuid_unique').on(table.agentSlug, table.deliveryUuid),
   // The drawer reads one thread in order; the reply row reads a session's threads.
-  threadIdx: index('session_thread_replies_thread_idx').on(table.agentSlug, table.sessionId, table.parentMessageUuid, table.position, table.userId, table.createdAt),
+  threadIdx: index('session_thread_replies_thread_idx').on(table.agentSlug, table.sessionId, table.discussionId, table.position, table.userId, table.createdAt),
 }))
 
 /**

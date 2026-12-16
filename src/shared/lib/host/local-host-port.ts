@@ -56,7 +56,7 @@ async function recordDiscard({ agentSlug, sessionId, messageUuid }: Extract<Sess
   const { agents } = await import('@shared/lib/agent-actor')
   const actor = await agents.get(agentSlug)
   await actor?.messages.broadcastEvent(row.sessionId, {
-    type: THREAD_REPLIES_UPDATED_EVENT, parentMessageUuid: row.parentMessageUuid, userId: row.userId ?? 'local',
+    type: THREAD_REPLIES_UPDATED_EVENT, discussionId: row.discussionId, userId: row.userId ?? 'local',
   })
 }
 

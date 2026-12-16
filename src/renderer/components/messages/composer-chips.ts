@@ -237,7 +237,7 @@ export async function checkBeforeSend(text: string, send: ChipSend): Promise<Chi
  * agent text, and the people and agents it names listed after it. `silent`
  * tells the agent the message only notified the teammates it tags.
  */
-export function chipsToAgentText(text: string, context: ChipContext, { silent = false } = {}): string {
+export function chipsToAgentText(text: string, context: ChipContext, { silent = false, sessionId }: { silent?: boolean; sessionId?: string } = {}): string {
   const citations = new Map<string, Citation>()
   let nextQuote = 1
   const mentions = new Map<string, Mention>()
@@ -259,8 +259,13 @@ export function chipsToAgentText(text: string, context: ChipContext, { silent = 
   })
   const agentId = (slug: string) => agentForSlug(context.agents, slug)?.slug ?? slug
   const recipient = context.agentSlug && agentId(context.agentSlug)
-  const isOwn = recipient ? (slug: string) => agentId(slug) === recipient : undefined
-  return appendMentions(appendCitations(body, citations, isOwn), [...mentions.values()], { silent })
+  const cited = appendCitations(body, citations, citation => {
+    if (!recipient) return ''
+    if (agentId(citation.agentSlug) !== recipient) return 'other'
+    // A side thread can share its parent's session ID but has its own context.
+    return citation.sessionId === sessionId && !citation.threadId ? 'current' : 'own'
+  })
+  return appendMentions(cited, [...mentions.values()], { silent })
 }
 
 export const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')

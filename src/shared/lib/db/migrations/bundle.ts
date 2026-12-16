@@ -1009,17 +1009,17 @@ export const migrationBundle: readonly MigrationMeta[] = [
   },
   {
     "sql": [
-      "CREATE TABLE `session_thread_reads` (\n\t`agent_slug` text NOT NULL,\n\t`session_id` text NOT NULL,\n\t`parent_message_uuid` text NOT NULL,\n\t`user_id` text NOT NULL,\n\t`through_position` integer NOT NULL,\n\tPRIMARY KEY(`agent_slug`, `session_id`, `parent_message_uuid`, `user_id`),\n\tFOREIGN KEY (`user_id`) REFERENCES `user`(`id`) ON UPDATE no action ON DELETE cascade\n);\n",
-      "\nCREATE TABLE `session_thread_replies` (\n\t`position` integer PRIMARY KEY AUTOINCREMENT NOT NULL,\n\t`id` text NOT NULL,\n\t`agent_slug` text NOT NULL,\n\t`session_id` text NOT NULL,\n\t`parent_message_uuid` text NOT NULL,\n\t`user_id` text,\n\t`text` text NOT NULL,\n\t`invocation_status` text,\n\t`delivery_uuid` text,\n\t`created_at` integer NOT NULL,\n\tFOREIGN KEY (`user_id`) REFERENCES `user`(`id`) ON UPDATE no action ON DELETE cascade\n);\n",
-      "\nCREATE UNIQUE INDEX `session_thread_replies_id_unique` ON `session_thread_replies` (`id`);",
-      "\nCREATE UNIQUE INDEX `session_thread_replies_delivery_uuid_unique` ON `session_thread_replies` (`delivery_uuid`);",
-      "\nCREATE INDEX `session_thread_replies_thread_idx` ON `session_thread_replies` (`agent_slug`,`session_id`,`parent_message_uuid`,`position`,`user_id`,`created_at`);",
-      "\nCREATE TABLE `session_threads` (\n\t`agent_slug` text NOT NULL,\n\t`session_id` text NOT NULL,\n\t`parent_message_uuid` text NOT NULL,\n\t`anchor_message_uuid` text NOT NULL,\n\t`child_id` text,\n\t`llm_provider_id` text,\n\t`model` text,\n\t`effort` text,\n\t`speed` text,\n\t`tagged_user_ids` text DEFAULT '[]' NOT NULL,\n\t`created_at` integer NOT NULL,\n\tPRIMARY KEY(`agent_slug`, `session_id`, `parent_message_uuid`),\n\tFOREIGN KEY (`llm_provider_id`) REFERENCES `llm_connections`(`id`) ON UPDATE no action ON DELETE set null\n);\n",
+      "CREATE TABLE `session_thread_reads` (\n\t`agent_slug` text NOT NULL,\n\t`session_id` text NOT NULL,\n\t`discussion_id` text NOT NULL,\n\t`user_id` text NOT NULL,\n\t`through_position` integer NOT NULL,\n\tPRIMARY KEY(`agent_slug`, `session_id`, `discussion_id`, `user_id`),\n\tFOREIGN KEY (`user_id`) REFERENCES `user`(`id`) ON UPDATE no action ON DELETE cascade\n);\n",
+      "\nCREATE TABLE `session_thread_replies` (\n\t`position` integer PRIMARY KEY AUTOINCREMENT NOT NULL,\n\t`id` text NOT NULL,\n\t`agent_slug` text NOT NULL,\n\t`session_id` text NOT NULL,\n\t`discussion_id` text NOT NULL,\n\t`user_id` text,\n\t`imported_author` text,\n\t`text` text NOT NULL,\n\t`invocation_status` text,\n\t`delivery_uuid` text,\n\t`created_at` integer NOT NULL,\n\tFOREIGN KEY (`user_id`) REFERENCES `user`(`id`) ON UPDATE no action ON DELETE cascade\n);\n",
+      "\nCREATE UNIQUE INDEX `session_thread_replies_id_unique` ON `session_thread_replies` (`agent_slug`,`id`);",
+      "\nCREATE UNIQUE INDEX `session_thread_replies_delivery_uuid_unique` ON `session_thread_replies` (`agent_slug`,`delivery_uuid`);",
+      "\nCREATE INDEX `session_thread_replies_thread_idx` ON `session_thread_replies` (`agent_slug`,`session_id`,`discussion_id`,`position`,`user_id`,`created_at`);",
+      "\nCREATE TABLE `session_threads` (\n\t`agent_slug` text NOT NULL,\n\t`session_id` text NOT NULL,\n\t`discussion_id` text NOT NULL,\n\t`anchor_message_uuid` text NOT NULL,\n\t`child_id` text,\n\t`llm_provider_id` text,\n\t`model` text,\n\t`effort` text,\n\t`speed` text,\n\t`tagged_user_ids` text DEFAULT '[]' NOT NULL,\n\t`created_at` integer NOT NULL,\n\tPRIMARY KEY(`agent_slug`, `session_id`, `discussion_id`),\n\tFOREIGN KEY (`llm_provider_id`) REFERENCES `llm_connections`(`id`) ON UPDATE no action ON DELETE set null\n);\n",
       "\nCREATE UNIQUE INDEX `session_threads_child_idx` ON `session_threads` (`agent_slug`,`child_id`);",
       "\nALTER TABLE `notifications` ADD `thread_target` text;"
     ],
     "bps": true,
     "folderMillis": 1797384992737,
-    "hash": "6704c4c91559c610b674dd085915d75d09fc43646960900c163496648d13749b"
+    "hash": "56eb96d541bb66f14ba8c0b2e298b6fdb45330c40f762e1504da030d7d031fb6"
   }
 ]
