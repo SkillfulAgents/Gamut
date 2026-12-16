@@ -108,6 +108,17 @@ export class SavedWorkspace {
     for (let i = 0; i < keys.length; i += DELETE_BATCH) await this.bucket.delete(keys.slice(i, i + DELETE_BATCH))
   }
 
+  /** Look up just this path, without following a link or listing its children. */
+  async stat(rel: string): Promise<WorkspaceFile | null> {
+    if (!this.fits(rel)) return null
+    const leaf = await this.bucket.head(this.files + rel)
+    if (leaf) return savedFile(rel, leaf)
+    if (!this.fits(`${rel}/`)) return null
+    const folder = await this.bucket.head(`${this.files}${rel}/`)
+    if (folder) return savedFile(`${rel}/`, folder)
+    return await this.isFolder(rel) ? { path: rel, kind: 'dir', mode: NEW_FOLDER_MODE, size: 0 } : null
+  }
+
   /** The saved entries at `rel` and under it, as a restore sends them to the container. */
   async entriesAt(rel: string): Promise<WorkspaceFile[]> {
     const objects: ListedObject[] = []

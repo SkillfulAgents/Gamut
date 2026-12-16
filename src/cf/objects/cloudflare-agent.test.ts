@@ -111,6 +111,22 @@ describe('serveWorkspaceRequest', () => {
     return { r2, object, serve: (req: Request) => serveWorkspaceRequest(req, env as unknown as Env, OBJECT) }
   }
 
+  it('looks up a single entry without walking its siblings or following links', async () => {
+    const { r2, serve } = serving()
+    r2.seed('tools/run', 'start', { mode: '755' })
+    r2.seed('latest', '', { link: 'tools/run' })
+    r2.seed('private/', '', { mode: '700' })
+    const list = vi.spyOn(r2.bucket, 'list')
+    const stat = async (path: string) => serve(request(`/stat?path=${encodeURIComponent(path)}`))
+    expect(await (await stat('tools/run')).json()).toMatchObject({ kind: 'file', mode: 0o755, size: 5 })
+    expect(await (await stat('latest')).json()).toMatchObject({ kind: 'symlink', target: 'tools/run' })
+    expect(await (await stat('private')).json()).toMatchObject({ kind: 'dir', mode: 0o700 })
+    expect(list).not.toHaveBeenCalled()
+    expect(await (await stat('tools')).json()).toMatchObject({ kind: 'dir', mode: 0o755 })
+    expect((await stat('../outside')).status).toBe(400)
+    expect((await stat('missing')).status).toBe(404)
+  })
+
   it("serves a file's bytes from R2 at its path, whole or only the bytes a range asks for", async () => {
     const { r2, serve } = serving()
     r2.seed('research/lead notes.md', '# Lead research')
@@ -1682,6 +1698,24 @@ describe('AgentDurableObject and the pack of its workspace', () => {
 
     expect(await plan.json()).toEqual({ cold: ['media/launch.mp4'] })
     expect((await serve(request('/pack/plan', { method: 'POST', body: JSON.stringify({ files: [{ path: '../notes.md', size: 1 }] }) }))).status).toBe(400)
+  })
+
+  it('mounts without sending a listing or reading a legacy pack', async () => {
+    const agent = runningAgent(false)
+    kvOf(agent.ctx).put('workspace-pack', { generation: GENERATION, changed: ['old'] })
+    const requests: string[] = []
+    Object.assign(agent.object, {
+      mountsWorkspace: true,
+      containerFetch: async (req: Request) => {
+        requests.push(new URL(req.url).pathname)
+        return new Response(null, { status: 204 })
+      },
+    })
+    const get = vi.spyOn(agent.r2.bucket, 'get')
+    expect(await internalsOf(agent.object).restoreWorkspace()).toBe(true)
+    expect(requests).toEqual(['/mount'])
+    expect(get).not.toHaveBeenCalled()
+    expect(kvOf(agent.ctx).get('workspace-pack')).toBeUndefined()
   })
 
   it('restores from the pack with the changed paths as the store holds them now, and takes a pack only once', async () => {

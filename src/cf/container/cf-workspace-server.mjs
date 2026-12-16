@@ -3,7 +3,7 @@
 import http from 'node:http'
 import { spawn } from 'node:child_process'
 import { createWorkspaceService } from './cf-workspace-service.mjs'
-import { endMounting, mountColdFiles } from './cold-files.mjs'
+import { endMounting, mountWorkspaceFiles } from './cold-files.mjs'
 
 const PORT = 8090
 
@@ -13,7 +13,7 @@ const STORE = 'http://workspace.internal'
 const service = createWorkspaceService({
   workspace: WORKSPACE,
   store: STORE,
-  mountCold: (files) => mountColdFiles({ files, workspace: WORKSPACE, store: STORE }),
+  mountWorkspace: () => mountWorkspaceFiles({ workspace: WORKSPACE, store: STORE }),
   launch: () => {
     // From here on nothing can have /workspace mounted (cold-files.mjs).
     endMounting()

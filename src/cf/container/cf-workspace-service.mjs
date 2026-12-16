@@ -5,6 +5,9 @@
 // file at its path, reached at the store (http://workspace.internal, served in the Worker).
 // cf-workspace-server.mjs runs this in the container; nothing here starts by itself, so a test can run it
 // on a folder and a store of its own.
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+import { fileURLToPath } from 'node:url'
 import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -43,10 +46,10 @@ const parent = (rel) => rel.slice(0, Math.max(rel.lastIndexOf('/'), 0))
 /**
  * `workspace` is the folder restored and saved, `store` the origin its files go to.
  * `launch` starts the agent and returns its process, and `exit` ends this one. A test passes its
- * own `fetch` as the store and a short `batchMs`. `mountCold` shows files in the workspace without
- * copying them (cold-files.mjs).
+ * own `fetch` as the store and a short `batchMs`.
+ * @param {{workspace: string, store: string, launch: Function, exit: Function, mountCold?: Function, mountWorkspace?: Function, fetch?: typeof globalThis.fetch, batchMs?: number, packStallMs?: number}} options
  */
-export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, launch, exit, mountCold, fetch = globalThis.fetch, batchMs = BATCH_MS, packStallMs = PACK_STALL_MS }) {
+export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, launch, exit, mountCold = undefined, mountWorkspace = undefined, fetch = globalThis.fetch, batchMs = BATCH_MS, packStallMs = PACK_STALL_MS }) {
   let agent = null
   // Set once the container is told to stop: the agent's exit then waits for the last changes to be saved.
   let stopping = false
@@ -61,6 +64,8 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
   // stays as it is: a change at such a path is held beside it, until the container is gone.
   const cold = new Set()
   let coldMounted = false
+  let layers
+  let mounted = false
   // path -> an entry the store cannot hold (a path longer than an R2 key), as the look found it:
   // it is not sent again while it stays so.
   const refused = new Map()
@@ -283,7 +288,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
   }
 
   // A cold file's object is the one at its path: a folder there has a key of its own.
-  const held = (rel, entry) => cold.has(rel) && entry.kind !== 'dir'
+  const held = (rel, entry) => mounted || (cold.has(rel) && entry.kind !== 'dir')
   const place = (rel, entry) => `${STORE}/${held(rel, entry) ? 'held' : 'files'}/${urlPath(rel)}${entry.kind === 'dir' ? '/' : ''}`
   const keyOf = (rel, entry) => (entry.kind === 'dir' ? `${rel}/` : rel)
 
@@ -474,6 +479,40 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     return at
   }
 
+  // A whiteout or replacement affects the old subtree. A copied-up parent affects only its mode.
+  const compared = new Map()
+  async function scanChanges() {
+    const driver = fileURLToPath(new URL('./workspace-delta.py', import.meta.url))
+    const { stdout } = await promisify(execFile)('/usr/bin/python3.10', ['-I', driver, layers.upper], {
+      timeout: 30_000, maxBuffer: 64 * 1024 ** 2,
+    })
+    const changes = stdout.trim().split('\n').filter(Boolean).map((line) => JSON.parse(line))
+    const now = new Map()
+    const before = new Map()
+    await inPool(changes, async ([rel, kind]) => {
+      if (!insideWorkspace(rel)) throw new Error('Invalid local path')
+      if (EXCLUDED.has(rel.split('/')[0])) return
+      const parentOnly = kind === 'parent'
+      if (parentOnly) {
+        const stat = await fs.promises.lstat(path.join(WORKSPACE, rel))
+        if (!stat.isDirectory()) throw new Error('Folder changed during save')
+        now.set(rel, seenFolder(stat.mode & 0o777))
+      } else if (kind !== 'removed') {
+        for (const [key, value] of await scan(WORKSPACE, EXCLUDED, rel)) now.set(key, value)
+      }
+      if (compared.get(rel) === 'tree' || (parentOnly && compared.has(rel))) return
+      if (parentOnly) {
+        const stat = await fs.promises.lstat(path.join(layers.lower, rel))
+        before.set(rel, seenFolder(stat.mode & 0o777))
+      } else {
+        for (const [key, value] of await scan(layers.lower, EXCLUDED, rel)) before.set(key, value)
+      }
+    })
+    for (const [rel, entry] of before) if (!saved.has(rel)) saved.set(rel, entry)
+    for (const [rel, kind] of changes) compared.set(rel, kind === 'parent' ? 'parent' : 'tree')
+    return now
+  }
+
   // Saves what differs between the workspace and the store, at these paths and under them ('' is
   // the whole workspace). A changed path is looked through whole: a folder moved in brings files no
   // event names, and a folder nobody watches is looked through every time. Returns how many
@@ -487,8 +526,8 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     // Paths of entries that were to replace saved ones and have left the workspace themselves.
     const vacated = new Set()
     let fullLook
-    for (const rel of paths.includes('') ? [''] : paths) {
-      const now = await scan(WORKSPACE, EXCLUDED, rel)
+    for (const rel of mounted || paths.includes('') ? [''] : paths) {
+      const now = mounted ? await scanChanges() : await scan(WORKSPACE, EXCLUDED, rel)
       const previous = savedAt(rel)
       // A watch can name just the old path of a move, or one child of a replacing folder.
       // Find both ends and all siblings before deciding which saved entries may be removed.
@@ -533,7 +572,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     }
     // Found gone by the look at its own path, and in the way by a look above it: it waits.
     for (const { rel, entry } of replaced.values()) if (gone.get(rel) === entry) gone.delete(rel)
-    let stored = await move(await findMoves(stores, gone), stores, gone)
+    let stored = mounted ? 0 : await move(await findMoves(stores, gone), stores, gone)
     let changed = 0
     await inPool([...stores], async ([rel, entry]) => {
       // A file removed since the look, or with a folder or a file in its way now, is saved as it is with the next batch.
@@ -650,7 +689,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     }
     // Past the system's watch limit a folder gets no watch, and nothing would report its changes.
     const unwatched = new Set()
-    const unwatch = watchTree(WORKSPACE, EXCLUDED, mark, (rel, error) => {
+    const unwatch = watchTree(layers?.upper ?? WORKSPACE, EXCLUDED, mark, (rel, error) => {
       if (unwatched.size === 0) console.error(`[cf-workspace-server] cannot watch /${rel} (${error?.code ?? error}); folders like it are scanned every ${POLL_MS / 1000} s instead`)
       unwatched.add(rel)
     })
@@ -685,7 +724,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       const batch = [...changed]
       changed.clear()
       // The agent has exited, so a file that changed while it was uploaded is as it stays: it is saved once more.
-      const last = saving.then(() => (batch.length > 0 ? saveFully(batch) : undefined))
+      const last = saving.then(() => (mounted ? saveFully(['']) : batch.length > 0 ? saveFully(batch) : undefined))
       saving = last.catch(() => {})
       await last
     }
@@ -716,6 +755,13 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
   async function handle(req, res) {
     const route = `${req.method} ${new URL(req.url, 'http://local').pathname}`
     try {
+      if (route === 'GET /' && mountWorkspace) return res.writeHead(204, { 'x-workspace': 'fuse' }).end()
+      if (route === 'POST /mount') {
+        if (agent || mounted) return end(res, 409, 'workspace in use')
+        layers = await mountWorkspace()
+        mounted = true
+        return end(res, 204, '')
+      }
       if (route === 'GET /state') return json(res, { launched: agent !== null })
 
       // The start lists the saved files here: the requests of one call from the agent's object can
@@ -752,6 +798,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       }
 
       if (route === 'POST /launch') {
+        if (mountWorkspace && !mounted) return end(res, 409, 'workspace not mounted')
         if (!agent) {
           agent = launch()
           agent.on('exit', (code) => {
@@ -810,7 +857,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       setTimeout(() => exit(1), LAST_SAVE_MS).unref()
       flushChanges().then(async () => {
         // Everything is saved: a pack made now is what the store holds. A failed pack is only a slower next start.
-        await packAndSeal().catch((error) => console.error('[cf-workspace-server] packing the workspace failed; the next start copies its files one by one:', error))
+        if (!mounted) await packAndSeal().catch((error) => console.error('[cf-workspace-server] packing the workspace failed; the next start copies its files one by one:', error))
         exit(0)
       }, (error) => {
         console.error('[cf-workspace-server] saving the last changes failed:', error)

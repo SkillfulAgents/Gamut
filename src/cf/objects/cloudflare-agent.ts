@@ -29,7 +29,7 @@ import { checkedCall, restartIfOlder, type Checked, type Restarting } from '../l
 import { needsLiveConnections, serveInTaskManager } from './cloudflare-task-manager'
 import { captureException } from '@shared/lib/error-reporting'
 import { containerSnapshotFrom, snapshotStartCommand, type ContainerSnapshot } from '../lib/container-snapshot'
-import { SavedWorkspace, inPool, isSavedKey, type ListedObject, type WorkspaceFile, type WorkspaceJob, type WorkspaceMove } from '../lib/saved-workspace'
+import { SavedWorkspace, inPool, isSavedKey, isWorkspacePath, type ListedObject, type WorkspaceFile, type WorkspaceJob, type WorkspaceMove } from '../lib/saved-workspace'
 import { workspaceMoveSchema, workspacePackManifestSchema, workspacePackPlanSchema, workspacePackSealSchema, workspaceRemovalSchema } from '../lib/saved-workspace-schema'
 import type { Env } from '../index'
 import type { CloudflareAgentActorDO } from './cloudflare-agent-actor-do'
@@ -136,6 +136,12 @@ export async function serveWorkspaceRequest(request: Request, env: Env, objectId
   if (pathname === '/warm' && request.method === 'GET') return new Response(null, { status: 204 })
   const workspace = new SavedWorkspace(env.WORKSPACES, objectId)
   const agentObject = () => env.AGENT.get(env.AGENT.idFromString(objectId))
+  if (pathname === '/stat' && request.method === 'GET') {
+    const path = searchParams.get('path')
+    if (!isWorkspacePath(path)) return new Response('malformed path', { status: 400 })
+    const entry = await workspace.stat(path)
+    return entry ? Response.json(entry) : new Response(null, { status: 404 })
+  }
   if (pathname === '/list' && request.method === 'GET') {
     const folder = searchParams.get('folder')
     if (folder && !(folder.endsWith('/') && isSavedKey(folder))) return new Response('malformed folder', { status: 400 })
@@ -304,6 +310,7 @@ export class AgentDurableObject extends DurableObject<Env> {
   private stopping: Promise<void> | undefined
   // Cached once the container reports a launched agent; cleared when it stops.
   private launched = false
+  private mountsWorkspace = false
   private saving: Promise<boolean> | undefined
   // A save asked for while one runs: the running one may have scanned before the newer writes.
   private saveQueued = false
@@ -796,6 +803,7 @@ export class AgentDurableObject extends DurableObject<Env> {
       if (!this.container.running) throw new Error(`The container of agent ${this.agentName()} exited while starting`)
       try {
         const response = await this.container.getTcpPort(port).fetch(new Request('http://container/'))
+        if (port === WORKSPACE_SERVER_PORT) this.mountsWorkspace = response.headers.get('x-workspace') === 'fuse'
         await response.body?.cancel()
         return
       } catch (error) {
@@ -860,6 +868,13 @@ export class AgentDurableObject extends DurableObject<Env> {
     await this.runJobs()
     // A seal this container did not make: its container's exit was never seen, and the files saved since are not in it.
     this.ctx.storage.kv.delete(PACK_PENDING_KEY)
+    if (this.mountsWorkspace) {
+      const response = await this.containerFetch(new Request('http://container/mount', { method: 'POST' }), WORKSPACE_SERVER_PORT)
+      if (response.status !== 204) throw new Error(`Workspace mount failed: ${await response.text()}`)
+      this.ctx.storage.kv.delete(PACK_KEY)
+      this.dropOldPacks()
+      return true
+    }
     // A pack is taken once: from here this container may change the saved files, which the pack would not show.
     const pack = this.ctx.storage.kv.get<PackRecord>(PACK_KEY)
     if (pack) {
