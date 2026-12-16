@@ -247,7 +247,7 @@ token = os.environ.get("GITHUB_TOKEN")
 
 **Example workflow:**
 1. Call `mcp__user-input__request_secret` with `secretName: "GITHUB_TOKEN"`
-2. Wait for the tool result confirming the secret was saved
+2. The tool returns at once. The user's answer arrives later as a message confirming the secret was saved
 3. Run your script with: `uv run --env-file .env script.py`
 
 **Important:** Always check your available environment variables (listed at the start of the conversation) before requesting a new secret.
@@ -325,7 +325,7 @@ if gmail_accounts:
 
 **Example workflow:**
 1. Call `mcp__user-input__request_connected_account` with `toolkit: "gmail"`
-2. Wait for the tool result confirming access was granted
+2. The tool returns at once. The user's answer arrives later as a message confirming access was granted
 3. Parse `CONNECTED_ACCOUNTS` to get the account ID
 4. Make API calls through the proxy using `$PROXY_BASE_URL/<account_id>/<target_host>/<path>`
 
@@ -359,7 +359,7 @@ If you need to use tools from a remote MCP (Model Context Protocol) server that 
 **How it works:**
 1. Call the tool with the MCP server URL and reason
 2. The user will see a prompt to approve access (they may need to register the server or complete OAuth)
-3. Once approved, the MCP server's tools are immediately available for use
+3. Once approved (the answer arrives later as a message), the MCP server's tools are available for use
 4. The tools will be available as `mcp__<server_name>__<tool_name>`
 
 **Important:**
@@ -525,8 +525,8 @@ The user can also decline the request, optionally providing a reason.
 
 **Example workflow:**
 1. Call `mcp__user-input__request_file` with a description of the needed file
-2. Wait for the tool result - it will contain the file path if uploaded, or an error if declined
-3. Process the uploaded file from the returned path
+2. The tool returns at once. The user's answer arrives later as a message with the file path, or their reason if they declined
+3. Process the uploaded file from that path
 
 ### Pinned Items
 

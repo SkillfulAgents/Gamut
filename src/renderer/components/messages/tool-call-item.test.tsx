@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event'
 import { ToolCallItem, StreamingToolCallItem } from './tool-call-item'
 import { formatToolName } from './tool-call-item'
 import { createToolCall } from '@renderer/test/factories'
+import { WAITING_NOTE } from '@shared/lib/tools/requests/answer-notice'
 
 // Mock getToolRenderer to return null (generic display)
 vi.mock('@shared/lib/tools/renderers', () => ({
@@ -379,5 +380,15 @@ describe('ToolCallItem result documents', () => {
     expect(await screen.findByText(/couldn't load report\.pdf/i)).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: /retry/i }))
     expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('a request a person answers later', () => {
+  it('shows a muted waiting line on a call released with the waiting note, and none on an answered one', () => {
+    const { unmount } = render(<ToolCallItem toolCall={createToolCall({ result: WAITING_NOTE })} />)
+    expect(screen.getByTestId('tool-call-waiting')).toHaveTextContent('Sent to you.')
+    unmount()
+    render(<ToolCallItem toolCall={createToolCall({ result: 'Secret saved' })} />)
+    expect(screen.queryByTestId('tool-call-waiting')).not.toBeInTheDocument()
   })
 })

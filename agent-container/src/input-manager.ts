@@ -46,6 +46,15 @@ export class InputRejectedError extends Error {
   }
 }
 
+/**
+ * The host's typed answer for a request a person answers later: the tool
+ * returns its note as it is, and the answer arrives as a message. Null for
+ * any other value.
+ */
+export function pendingNote(value: unknown): string | null {
+  return typeof value === 'object' && value !== null && 'pending' in value && typeof value.pending === 'string' ? value.pending : null
+}
+
 // Buffered result for when resolve/reject arrives before createPending
 type EarlyResult =
   | { type: 'resolve'; value: InputValue; createdAt: Date }

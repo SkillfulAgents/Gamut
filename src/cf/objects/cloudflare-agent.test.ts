@@ -12,8 +12,14 @@ import { createCloudflareFileOps } from '../cloudflare-file-ops'
 import { sleepingStoreOn } from '../cloudflare-container-control'
 import { coldFiles } from '../container/workspace-restore.mjs'
 import { memoryR2Bucket } from '../testing/memory-r2-bucket'
+import { createTestDatabase } from '@shared/lib/db/testing/create-test-database'
+import { sessionWaits } from '@shared/lib/db/schema'
+import type { AppDatabase } from '@shared/lib/db/drivers/types'
 
 vi.mock('@shared/lib/error-reporting', () => ({ captureException: vi.fn() }))
+// The org's database, which a sleeping listing reads for requests a person answers later.
+let database: AppDatabase
+vi.mock('@shared/lib/db/drivers/d1', () => ({ d1: () => ({ open: () => ({ db: database, close: () => {} }) }) }))
 // The app must not boot to list a sleeping agent: its session index is in the object's own SQLite.
 const { boot, syncContainerStatus, actors } = vi.hoisted(() => ({ boot: vi.fn(), syncContainerStatus: vi.fn(async () => {}), actors: new WeakMap<object, unknown>() }))
 vi.mock('../boot', () => ({
@@ -52,6 +58,9 @@ beforeAll(() => {
     }
   })
   vi.spyOn(console, 'warn').mockImplementation(() => {})
+})
+beforeAll(async () => {
+  database = (await createTestDatabase()).db
 })
 
 const OBJECT = 'a'.repeat(64)
@@ -1282,6 +1291,18 @@ describe('AgentDurableObject listing its agent', () => {
         refreshingWidgets: [],
       },
     })
+  })
+
+  it('asks the actor for a sleeping agent whose session waits on a person: the actor loads the request', async () => {
+    const { object } = sleepingAgent()
+    const slug = (object as unknown as { agentSlug(): string }).agentSlug()
+    await database.insert(sessionWaits).values({ id: 'w1', kind: 'user-request', waiterKey: `session:${slug}/s1`, onKey: `${slug}/call-1`, data: {}, createdAt: new Date() })
+    try {
+      expect(await object.actorCall('listing', [])).toEqual({ value: 'from the actor' })
+      expect(boot).toHaveBeenCalled()
+    } finally {
+      await database.delete(sessionWaits)
+    }
   })
 
   it("asks the agent's actor once this object has run it, or while a container runs: it may hold live state", async () => {

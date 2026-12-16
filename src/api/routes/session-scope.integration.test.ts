@@ -85,6 +85,7 @@ vi.mock('@shared/lib/db', () => ({
     transaction: (cb: (tx: unknown) => unknown) => cb({}),
   },
 }))
+vi.mock('@shared/lib/session-waits/user-request-waits', () => ({ userRequestWaits: { heldBy: async () => [], get: async () => null } }))
 vi.mock('@shared/lib/db/schema', () => ({
   connectedAccounts: {}, agentConnectedAccounts: {}, proxyAuditLog: {}, remoteMcpServers: {},
   agentRemoteMcps: {}, mcpAuditLog: {}, agentAcl: {}, user: {}, messageAuthor: {},

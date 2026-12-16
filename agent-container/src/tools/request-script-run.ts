@@ -1,6 +1,6 @@
 import { tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
-import { inputManager } from '../input-manager'
+import { inputManager, pendingNote } from '../input-manager'
 
 export const requestScriptRunTool = tool(
   'request_script_run',
@@ -42,6 +42,8 @@ Examples:
         explanation: args.explanation,
         scriptType: args.scriptType,
       })
+      const note = pendingNote(output)
+      if (note !== null) return { content: [{ type: 'text' as const, text: note }] }
 
       return {
         content: [{ type: 'text' as const, text: output || 'Script executed successfully (no output).' }],

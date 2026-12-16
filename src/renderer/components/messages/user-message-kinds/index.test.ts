@@ -97,7 +97,7 @@ describe('classifyUserText', () => {
   it('lists hidden kinds before the other visible ones so the visibility filter is order-safe', () => {
     // Dedicated system notices must precede the hidden system prefix. Metadata
     // kinds are tried in their own pass before any text, so they are exempt.
-    const notices = ['voice-mode', 'connection-replacement', 'agent-finished']
+    const notices = ['voice-mode', 'connection-replacement', 'agent-finished', 'person-answer']
     const rest = USER_MESSAGE_KINDS.filter((spec) => !notices.includes(spec.kind) && !spec.matchMessage)
     const firstVisible = rest.findIndex((spec) => !spec.hidden)
     expect(rest.slice(firstVisible).every((spec) => !spec.hidden)).toBe(true)

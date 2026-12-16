@@ -399,7 +399,7 @@ export class AgentDurableObject extends DurableObject<Env> {
   private runActorCall(path: string, args: unknown[], actingUserId?: string): Promise<ActorOutcome> {
     const slug = this.agentSlug()
     if (path === 'listing' && this.asleepAndNotBooted()) {
-      return this.sleepingListing(slug).then((value) => ({ value }), (error: unknown) => {
+      return this.sleepingListing(slug).then((value) => (value ? { value } : this.bootedCall(slug, path, args, actingUserId)), (error: unknown) => {
         console.error(`[AgentDurableObject ${slug}] listing the sleeping agent without its actor failed:`, error)
         return this.bootedCall(slug, path, args, actingUserId)
       })
@@ -430,9 +430,10 @@ export class AgentDurableObject extends DurableObject<Env> {
    * What the agent list shows about a sleeping agent, without booting SuperAgent in this object:
    * the reads the actor's `listing()` makes (its session index and its artifacts), on the saved
    * workspace. The list asks every agent at once, and booting the whole app in each sleeping
-   * agent's object to answer it was most of what the list cost.
+   * agent's object to answer it was most of what the list cost. Null when the agent waits on a
+   * person's answer: its actor reads the request rows, and the list shows them.
    */
-  private async sleepingListing(slug: string): Promise<AgentListing> {
+  private async sleepingListing(slug: string): Promise<AgentListing | null> {
     const [{ scanArtifactsIn }, { summarizeSessions }, { createObjectSessionIndexStorage }, { createCloudflareFileOps }] = await Promise.all([
       import('@shared/lib/services/artifact-scan'),
       import('@shared/lib/agent-actor/session-summary'),
@@ -441,11 +442,28 @@ export class AgentDurableObject extends DurableObject<Env> {
     ])
     const onThisObject = async <R>(run: (agent: AgentCalls) => R | Promise<R>): Promise<R> => run(this)
     const files = createCloudflareFileOps(async () => null, sleepingStoreOn(onThisObject))
-    const [entries, artifacts] = await Promise.all([
+    const [entries, artifacts, waitsOnPerson] = await Promise.all([
       createObjectSessionIndexStorage(() => this.sessionIndexSql()).list(),
       scanArtifactsIn(files, { includeWidgets: true, agentSlug: slug }),
+      this.waitsOnPerson(slug),
     ])
+    if (waitsOnPerson) return null
     return { live: ASLEEP_LIVE, sessions: summarizeSessions(entries), artifacts, refreshingWidgets: [] }
+  }
+
+  /** One of the agent's sessions holds a request a person has not answered, read from the database without booting the app. */
+  private async waitsOnPerson(slug: string): Promise<boolean> {
+    const [{ d1 }, { sessionWaits }, { waiterKey }, { and, eq, sql }] = await Promise.all([
+      import('@shared/lib/db/drivers/d1'),
+      import('@shared/lib/db/schema'),
+      import('@shared/lib/session-waits/session-wait-schema'),
+      import('drizzle-orm'),
+    ])
+    const prefix = waiterKey({ type: 'session', agentSlug: slug, sessionId: '' })
+    const { db } = await d1(this.env.DB).open()
+    const rows = await db.select({ id: sessionWaits.id }).from(sessionWaits)
+      .where(and(eq(sessionWaits.kind, 'user-request'), sql`json_extract(${sessionWaits.data}, '$.notice') is null`, sql`substr(${sessionWaits.waiterKey}, 1, ${prefix.length}) = ${prefix}`)).limit(1)
+    return rows.length > 0
   }
 
   /** This object's SQLite, where the agent's session index is kept (object-session-index-storage.ts). */

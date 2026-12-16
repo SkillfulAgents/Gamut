@@ -71,9 +71,12 @@ function harness(options: { route?: Route; client?: false; answers?: HostCallAns
   } as unknown as AgentComputerUse
   // The machine places a command by the app it names unless a test says otherwise.
   // The machine has the OS permissions computer use needs unless a test says otherwise.
+  // No row for a request a person answers later unless a test says otherwise: its card blocks, as before.
   const host = createRecordingHostPort({
     computerUseTargetApp: ({ params }) => (typeof params.app === 'string' ? params.app : undefined),
     computerUsePermissions: null,
+    openUserRequest: null,
+    closeUserRequests: () => {},
     ...options.answers,
   })
   const runs = { name: 'the actor' } as unknown as HostRunActor
@@ -175,11 +178,12 @@ afterEach(() => {
 
 describe('ToolCalls', () => {
   describe('user-input tools on the main stream', () => {
-    it('parks a question on the user and recomputes the wait', () => {
+    it('parks a question on the user and recomputes the wait', async () => {
       const h = harness()
       const questions = [{ question: 'Which one?', options: [{ label: 'A' }] }]
 
       h.calls.mainToolUse(use('toolu_q', 'AskUserQuestion', { questions }))
+      await settle()
 
       expect(h.open('toolu_q')).toMatchObject({
         kind: 'question',
@@ -188,11 +192,12 @@ describe('ToolCalls', () => {
         autoApproved: false,
         payload: { questions },
       })
-      expect(h.awaitingSyncs()).toBe(1)
+      // As the call arrives, and as its card registers.
+      expect(h.awaitingSyncs()).toBe(2)
       expect(h.host.sent('analytics')).toEqual([{ event: 'agent_requested_input', properties: { agentSlug: SLUG } }])
     })
 
-    it('parks each kind with the payload its card shows', () => {
+    it('parks each kind with the payload its card shows', async () => {
       const h = harness({ client: false })
 
       h.calls.mainToolUse(use('t_secret', 'mcp__user-input__request_secret', { secretName: 'API_KEY', reason: 'deploy' }))
@@ -201,6 +206,7 @@ describe('ToolCalls', () => {
       h.calls.mainToolUse(use('t_mcp', 'mcp__user-input__request_remote_mcp', { url: 'https://mcp.example', name: 'Ex', clientId: 'cid' }))
       h.calls.mainToolUse(use('t_browser', 'mcp__user-input__request_browser_input', { message: 'Log in', requirements: 'a string' }))
       h.calls.mainToolUse(use('t_setup', 'mcp__user-input__request_integration_setup', { provider: 'linear', reason: 'Triage', prefill: { name: 'Helper', clientSecret: 'x'.repeat(201), nested: { no: 1 } } }))
+      await settle()
 
       expect(h.open('t_secret')).toMatchObject({ kind: 'secret', payload: { secretName: 'API_KEY', reason: 'deploy' } })
       expect(h.open('t_account')).toMatchObject({ kind: 'connected_account', payload: { toolkit: 'github', reason: 'repos' } })
@@ -380,11 +386,12 @@ describe('ToolCalls', () => {
       expect(h.awaitingSyncs()).toBe(1)
     })
 
-    it('keeps the first delivery of an ask', () => {
+    it('keeps the first delivery of an ask', async () => {
       const h = harness()
       h.calls.mainToolUse(use('t_secret', 'mcp__user-input__request_secret', { secretName: 'FIRST' }))
 
       h.calls.mainToolUse(use('t_secret', 'mcp__user-input__request_secret', { secretName: 'SECOND' }))
+      await settle()
 
       expect(h.open('t_secret')?.payload).toMatchObject({ secretName: 'FIRST' })
     })
@@ -413,6 +420,110 @@ describe('ToolCalls', () => {
     })
   })
 
+  describe('requests a person answers later', () => {
+    /** The host's open of a row, held until the test answers it. */
+    function heldOpen() {
+      const opened = Promise.withResolvers<'open' | 'answered' | null>()
+      return { opened, answers: { openUserRequest: () => opened.promise } }
+    }
+    const closes = (h: ReturnType<typeof harness>) => h.host.calls.filter(([name]) => name === 'closeUserRequests').map(([, request]) => request)
+
+    it('opens the request as its row, which the store holds no copy of', async () => {
+      const { opened, answers } = heldOpen()
+      const h = harness({ answers })
+
+      h.calls.mainToolUse(use('t_secret', 'mcp__user-input__request_secret', { secretName: 'KEY' }))
+      await settle()
+      expect(h.host.calls).toContainEqual(['openUserRequest', { agentSlug: SLUG, request: expect.objectContaining({ id: 't_secret', kind: 'secret', payload: { secretName: 'KEY', detached: true } }) }])
+
+      opened.resolve('open')
+      await settle()
+      expect(h.open('t_secret')).toBeNull()
+      expect(closes(h)).toEqual([])
+    })
+
+    it('registers the card blocking when no row could be saved', async () => {
+      const h = harness({ answers: { openUserRequest: null } })
+      h.calls.mainToolUse(use('t_secret', 'mcp__user-input__request_secret', { secretName: 'KEY' }))
+      await settle()
+      expect(h.open('t_secret')?.payload).toEqual({ secretName: 'KEY' })
+    })
+
+    it('closes the row its open made, and registers nothing, when the call ended or a Stop came while the host opened it', async () => {
+      const first = heldOpen()
+      const h = harness({ answers: first.answers })
+      h.calls.mainToolUse(use('t_a', 'mcp__user-input__request_secret', { secretName: 'A' }))
+      h.calls.mainToolResults({ message: { content: [{ type: 'tool_result', tool_use_id: 't_a', content: 'timed out', is_error: true }] } })
+      first.opened.resolve('open')
+      await settle()
+      expect(h.open('t_a')).toBeNull()
+      expect(closes(h)).toEqual([{ agentSlug: SLUG, sessionId: SESSION, dropped: ['t_a'] }])
+
+      const second = heldOpen()
+      h.host.answer('openUserRequest', second.answers.openUserRequest)
+      h.calls.mainToolUse(use('t_b', 'mcp__user-input__request_secret', { secretName: 'B' }))
+      h.calls.dropRequestOpens()
+      second.opened.resolve('open')
+      await settle()
+      expect(h.open('t_b')).toBeNull()
+      expect(closes(h)).toContainEqual({ agentSlug: SLUG, sessionId: SESSION, dropped: ['t_b'] })
+    })
+
+    it('closes the row of a call that failed after its row opened, and opens none for the call delivered again', async () => {
+      const h = harness({ answers: { openUserRequest: 'open' } })
+      h.calls.mainToolUse(use('t_secret', 'mcp__user-input__request_secret', { secretName: 'KEY' }))
+      await settle()
+
+      h.calls.mainToolUse(use('t_secret', 'mcp__user-input__request_secret', { secretName: 'KEY' }))
+      h.calls.mainToolResults({ message: { content: [{ type: 'tool_result', tool_use_id: 't_secret', content: 'aborted', is_error: true }] } })
+      await settle()
+
+      expect(h.host.calls.filter(([name]) => name === 'openUserRequest')).toHaveLength(1)
+      expect(closes(h)).toEqual([{ agentSlug: SLUG, sessionId: SESSION, dropped: ['t_secret'] }])
+    })
+
+    it('opens a script a person approves the same way: a Stop notes it and cancels it while its row opens, and that row closes as the Stop closes it, telling the agent', async () => {
+      onPlatform('darwin')
+      const { opened, answers } = heldOpen()
+      const h = harness({ answers })
+      h.calls.mainToolUse(use('t_script', 'mcp__user-input__request_script_run', { script: 'ls', scriptType: 'shell' }))
+      await settle()
+      expect(h.calls.openingRequestIds()).toEqual(['t_script'])
+
+      h.calls.dropRequestOpens((id) => id === 't_script', 'stopped')
+      opened.resolve('open')
+      await settle()
+      expect(h.open('t_script')).toBeNull()
+      expect(closes(h)).toEqual([{ agentSlug: SLUG, sessionId: SESSION, requestIds: ['t_script'] }])
+    })
+
+    it('keeps a script\'s row when a stop that may not have landed drops the turn\'s grant checks while the row opens', async () => {
+      onPlatform('darwin')
+      const { opened, answers } = heldOpen()
+      const h = harness({ answers })
+      h.calls.mainToolUse(use('t_script', 'mcp__user-input__request_script_run', { script: 'ls', scriptType: 'shell' }))
+      await settle()
+
+      h.calls.dropHostRunChecks()
+      opened.resolve('open')
+      await settle()
+      expect(closes(h)).toEqual([])
+    })
+
+    it('opens a subagent\'s script once, though its complete message carries the call again', async () => {
+      onPlatform('darwin')
+      const h = harness({ answers: { openUserRequest: 'open' } })
+      const call = use('t_script', 'mcp__user-input__request_script_run', { script: 'ls', scriptType: 'shell' })
+      h.calls.subagentStreamedToolUse(call, 't_task')
+      await settle()
+
+      h.calls.subagentMessageToolUse(call, 't_task')
+      await settle()
+      expect(h.host.calls.filter(([name]) => name === 'openUserRequest')).toHaveLength(1)
+      expect(closes(h)).toEqual([])
+    })
+  })
+
   describe('recovered asks', () => {
     it('re-registers an unanswered ask the transcript shows, as a stub marked recovered', () => {
       const h = harness()
@@ -428,20 +539,22 @@ describe('ToolCalls', () => {
       expect(h.open('t_script')).toBeNull()
     })
 
-    it('leaves an ask that is already open alone', () => {
+    it('leaves an ask that is already open, or opening, alone', async () => {
       const h = harness()
       h.calls.mainToolUse(use('t_secret', 'mcp__user-input__request_secret', { secretName: 'KEY' }))
 
       h.calls.recoverParked([{ toolUseId: 't_secret', toolName: 'mcp__user-input__request_secret' }])
+      await settle()
 
       expect(h.open('t_secret')?.payload).toEqual({ secretName: 'KEY' })
     })
 
-    it('lets the real delivery replace a recovered stub with a renderable ask', () => {
+    it('lets the real delivery replace a recovered stub with a renderable ask', async () => {
       const h = harness()
       h.calls.recoverParked([{ toolUseId: 't_secret', toolName: 'mcp__user-input__request_secret' }])
 
       h.calls.mainToolUse(use('t_secret', 'mcp__user-input__request_secret', { secretName: 'KEY' }))
+      await settle()
 
       expect(h.open('t_secret')?.payload).toEqual({ secretName: 'KEY' })
     })
@@ -1168,11 +1281,12 @@ describe('ToolCalls', () => {
   })
 
   describe('subagent asks', () => {
-    it('parks a subagent\'s ask under the subagent, and keeps its first delivery', () => {
+    it('parks a subagent\'s ask under the subagent, and keeps its first delivery', async () => {
       const h = harness()
 
       h.calls.subagentStreamedToolUse(use('t_secret', 'mcp__user-input__request_secret', { secretName: 'A' }), 'toolu_parent')
       h.calls.subagentMessageToolUse(use('t_secret', 'mcp__user-input__request_secret', { secretName: 'B' }), 'toolu_parent')
+      await settle()
 
       expect(h.open('t_secret')).toMatchObject({ parentToolUseId: 'toolu_parent', payload: { secretName: 'A' } })
     })
@@ -1235,10 +1349,11 @@ describe('ToolCalls', () => {
   })
 
   describe('main-stream tool results', () => {
-    it('settles the ask each result answers, declined for an error, and tells clients', () => {
+    it('settles the ask each result answers, declined for an error, and tells clients', async () => {
       const h = harness()
       h.calls.mainToolUse(use('t_a', 'mcp__user-input__request_secret', { secretName: 'A' }))
       h.calls.mainToolUse(use('t_b', 'mcp__user-input__request_secret', { secretName: 'B' }))
+      await settle()
       const before = h.awaitingSyncs()
 
       h.calls.mainToolResults({ message: { content: [

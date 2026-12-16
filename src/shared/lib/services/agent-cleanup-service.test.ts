@@ -26,6 +26,7 @@ vi.mock('../db', async () => {
 const mockDeleteComposioTrigger = vi.fn()
 const mockIsPlatformComposioActive = vi.fn(() => true)
 
+vi.mock('./user-requests', () => ({ closeUserRequestsOf: vi.fn(async () => {}) }))
 vi.mock('../composio/triggers', () => ({
   deleteComposioTrigger: (...args: unknown[]) => mockDeleteComposioTrigger(...args),
 }))

@@ -20,6 +20,7 @@ import { withClaim } from '@shared/lib/scheduler/wake-delivery'
 import { getPendingWakeForSession } from '@shared/lib/services/scheduled-task-service'
 import {
   judgeCallee,
+  ofKind,
   onKey,
   sessionWaits,
   type CalleeLook,
@@ -128,7 +129,7 @@ export async function recheckWaiter(held: SessionWait[]): Promise<void> {
 
 /** Every open wait's callee: once after start, and when a notice asked to be tried again. */
 export async function sweepWaits(): Promise<void> {
-  const waits = await sessionWaits.all()
+  const waits = ofKind(await sessionWaits.all(), 'agent-session')
   const open = new Set(waits.map((wait) => wait.id))
   for (const id of followed) if (!open.has(id)) followed.delete(id)
   const callees = new Map(waits.map((wait) => [`${wait.on.agentSlug}/${wait.on.sessionId}`, wait.on]))
@@ -140,9 +141,12 @@ export async function sweepWaits(): Promise<void> {
  * and whoever waited on it hears `deleted`.
  */
 export async function closeWaitsOf(agentSlug: string, sessionId?: string): Promise<void> {
+  // Its requests to a person go too. Loaded here: that service sends through this one.
+  await (await import('../user-requests')).closeUserRequestsOf(agentSlug, sessionId, { all: true })
+    .catch((error) => captureException(error, { tags: { area: 'session-waits', op: 'close-user-requests' }, extra: { agentSlug, sessionId } }))
   const waits = sessionId
-    ? [...await sessionWaits.heldBy(waiterOf({ agentSlug, sessionId })), ...await waitingOnSession({ agentSlug, sessionId })]
-    : await sessionWaits.touching(agentSlug)
+    ? [...ofKind(await sessionWaits.heldBy(waiterOf({ agentSlug, sessionId })), 'agent-session'), ...await waitingOnSession({ agentSlug, sessionId })]
+    : ofKind(await sessionWaits.touching(agentSlug), 'agent-session')
   for (const wait of waits) {
     const deletedWaiter = wait.waiter.agentSlug === agentSlug && (!sessionId || wait.waiter.sessionId === sessionId)
     if (deletedWaiter) await closeWait(wait)
@@ -159,7 +163,7 @@ export async function closeWaitsOf(agentSlug: string, sessionId?: string): Promi
  */
 export async function stopWaitsOf(waiter: SessionRef, waitId?: string): Promise<boolean> {
   let closed = false
-  for (const wait of await sessionWaits.heldBy(waiterOf(waiter))) {
+  for (const wait of ofKind(await sessionWaits.heldBy(waiterOf(waiter)), 'agent-session')) {
     if (waitId && wait.id !== waitId) continue
     if (await closeWait(wait)) closed = true
   }
@@ -234,11 +238,14 @@ async function calleeLook(on: SessionRef, attach: boolean): Promise<CalleeLook |
     }
     return 'attached'
   }
-  const [live, wake, ownWaits] = await Promise.all([
+  const [live, wake, held] = await Promise.all([
     actor.sessions.live(on.sessionId),
     getPendingWakeForSession(on.agentSlug, on.sessionId),
     sessionWaits.heldBy(waiterOf(on)),
   ])
+  const ownWaits = ofKind(held, 'agent-session')
+  // A request a Stop closed waits on nobody: its notice is the agent's.
+  const personRequests = ofKind(held, 'user-request').filter((request) => request.notice?.outcome !== 'closed')
   return {
     running: live.isActive,
     asks: live.isActive && live.isAwaitingInput ? openAsks(live, on.sessionId) : [],
@@ -246,6 +253,7 @@ async function calleeLook(on: SessionRef, attach: boolean): Promise<CalleeLook |
     waits: [
       ...(wake ? [{ cause: 'wake' as const, openedAt: wake.createdAt.getTime(), resumesAt: wake.nextExecutionAt.getTime() }] : []),
       ...ownWaits.map((own) => ({ cause: 'wait' as const, openedAt: own.createdAt.getTime() })),
+      ...personRequests.map((request) => ({ cause: 'person' as const, openedAt: request.createdAt.getTime() })),
     ],
     cards: heldCards(live, on.sessionId),
   }
@@ -277,12 +285,9 @@ interface HeardChange {
  */
 async function deliverWait(id: string, verdict: CalleeVerdict | undefined, heard: HeardChange = {}): Promise<void> {
   if (verdict?.kind === 'running' && !heard.settled && !heard.turnAt) return
-  const tryAgainShortly = (next: HeardChange) => background(async () => {
-    await new Promise((resolve) => setTimeout(resolve, CONTENDED_RETRY_MS))
-    await deliverWait(id, verdict, next)
-  }, { name: 'session-waits.contended-look' })
+  const tryAgainShortly = (next: HeardChange) => afterContention(() => deliverWait(id, verdict, next), 'session-waits.contended-look')
   try {
-    const row = await sessionWaits.get(id)
+    const row = await sessionWaits.get(id, 'agent-session')
     if (!row) return
     // The waiter's agent is gone: nothing holds its claim, and nobody is left to tell.
     if (!(await agents.get(row.waiter.agentSlug))) {
@@ -292,7 +297,7 @@ async function deliverWait(id: string, verdict: CalleeVerdict | undefined, heard
     // A pause note's reply is read outside the claim.
     const pauseReply = verdict?.kind === 'paused' && !row.notice && verdict.causes.some((cause) => !row.noted.includes(cause)) ? await calleeReply(row, { attempts: 1 }) : undefined
     const result = await withClaim(row.waiter.agentSlug, `wait:${id}`, async (actor) => {
-      let wait = await sessionWaits.get(id)
+      let wait = await sessionWaits.get(id, 'agent-session')
       if (!wait) return
       const { waiter, on } = wait
       // Its notice went, or may have, and only the delete failed: delete, never send again.
@@ -311,8 +316,8 @@ async function deliverWait(id: string, verdict: CalleeVerdict | undefined, heard
       // A host notice joins the waiter's turn without settling the asks it has open. Stop deletes
       // the row outside this claim: a wait it closed while the notice was composed sends nothing.
       const deliver = async (content: string) => {
-        if (!(await sessionWaits.get(id))) return false
-        await actor.messages.deliver({ sessionId: waiter.sessionId, content, uuid: randomUUID(), options: { shouldQuery: true }, cancelAwaiting: false, keepOpenRequests: true })
+        if (!(await sessionWaits.get(id, 'agent-session'))) return false
+        await deliverNotice(actor, waiter.sessionId, content)
         return true
       }
       try {
@@ -326,7 +331,7 @@ async function deliverWait(id: string, verdict: CalleeVerdict | undefined, heard
             captureException(error, { tags: { area: 'x-agent', op: 'wait-notice' }, extra: { waitId: id } })
             const failure = deliveryFailure(error)
             // Certainly not sent: its causes stay unnoted and the sweep tries again, for a window. Refused or possibly sent: noted, never sent twice.
-            if ((!failure || failure.code === 'unavailable') && (await retryInWindow(wait))) return
+            if ((!failure || failure.code === 'unavailable') && (await retryInWindow(wait, saveFirstFailed(wait)))) return
           }
           // Noted: a later notice that fails counts its own window, as the finish notice does.
           await save({ noted: [...wait.noted, ...fresh], firstFailedAt: undefined })
@@ -376,6 +381,22 @@ async function calleeReply(wait: SessionWait, options: { attempts?: number } = {
   }
 }
 
+/** A claim another holds (`withClaim` is a try-lock): `run` again once the holder is likely done. */
+export function afterContention(run: () => Promise<void>, name: string): void {
+  background(async () => {
+    await new Promise((resolve) => setTimeout(resolve, CONTENDED_RETRY_MS))
+    await run()
+  }, { name })
+}
+
+/**
+ * A host notice joins the waiter's turn without settling the asks it has open. `transcriptOnly`
+ * adds it to a running machine's transcript, starting no turn and never starting the machine.
+ */
+export function deliverNotice(actor: AgentReference, sessionId: string, content: string, uuid: string = randomUUID(), { transcriptOnly = false } = {}): Promise<unknown> {
+  return actor.messages.deliver({ sessionId, content, uuid, options: { shouldQuery: !transcriptOnly }, cancelAwaiting: false, keepOpenRequests: true, ...(transcriptOnly && { ifRunning: true }) })
+}
+
 /** Under the claim: what a failed send leaves, by what the delivery says about it. */
 async function afterFailedSend(wait: SessionWait, error: unknown): Promise<void> {
   captureException(error, { tags: { area: 'x-agent', op: 'wait-notice' }, extra: { waitId: wait.id } })
@@ -387,14 +408,16 @@ async function afterFailedSend(wait: SessionWait, error: unknown): Promise<void>
     return
   }
   // Refused: not sent again. Unreachable, or not a delivery failure: tried again by the sweep for a wake's retry window.
-  if ((failure && failure.code !== 'unavailable') || !(await retryInWindow(wait))) await closeWait(wait)
+  if ((failure && failure.code !== 'unavailable') || !(await retryInWindow(wait, saveFirstFailed(wait)))) await closeWait(wait)
 }
 
+const saveFirstFailed = (wait: SessionWait) => (firstFailedAt: number) => sessionWaits.update(wait.id, { ...wait, firstFailedAt })
+
 /** Under the claim: a notice that certainly did not go is tried again by the sweep, until a wake's retry window after its first failure. False once past it. */
-async function retryInWindow(wait: SessionWait): Promise<boolean> {
-  const firstFailedAt = wait.firstFailedAt ?? Date.now()
+export async function retryInWindow(row: { firstFailedAt?: number }, save: (firstFailedAt: number) => Promise<unknown>): Promise<boolean> {
+  const firstFailedAt = row.firstFailedAt ?? Date.now()
   if (Date.now() - firstFailedAt > WAKE_RETRY_WINDOW_MS) return false
-  if (firstFailedAt !== wait.firstFailedAt) await sessionWaits.update(wait.id, { ...wait, firstFailedAt })
+  if (firstFailedAt !== row.firstFailedAt) await save(firstFailedAt)
   await lookAgainSoon()
   return true
 }

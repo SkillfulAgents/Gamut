@@ -1,14 +1,15 @@
 /**
  * Request Remote MCP Tool - Allows agents to request access to remote MCP servers
  *
- * This tool creates a pending request that blocks until the user provides
- * access to a remote MCP server (potentially going through OAuth) or declines.
- * After approval, the MCP server is dynamically injected into the running query.
+ * This tool creates a pending request. The call returns once the host saved
+ * it, with a note that the user answers later, and their answer (access to a
+ * remote MCP server, potentially through OAuth, or a decline) arrives as a
+ * message.
  */
 
 import { tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
-import { inputManager } from '../input-manager'
+import { inputManager, pendingNote } from '../input-manager'
 import { sanitizeMcpName } from '../sanitize-mcp-name'
 
 /**
@@ -92,7 +93,7 @@ Never ask the user to paste a client secret into the chat. If they want you to l
     console.log(`[request_remote_mcp] Using toolUseId: ${toolUseId}`)
 
     try {
-      // This blocks until the user provides or declines access.
+      // Parked until the host releases it: the answer, a decline, or a pending note when a person answers later
       // The resolve value is one or more remoteMcpIds (UUIDs).
       const resolvedRemoteMcpIds = await inputManager.createPendingWithType<string | string[]>(
         toolUseId,
@@ -106,6 +107,8 @@ Never ask the user to paste a client secret into the chat. If they want you to l
           clientName: args.clientName,
         }
       )
+      const note = pendingNote(resolvedRemoteMcpIds)
+      if (note !== null) return { content: [{ type: 'text' as const, text: note }] }
       const remoteMcpIds = Array.isArray(resolvedRemoteMcpIds) ? resolvedRemoteMcpIds : [resolvedRemoteMcpIds]
 
       // If we get here, the user approved - read updated REMOTE_MCPS

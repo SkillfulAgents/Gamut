@@ -70,7 +70,7 @@ import type {
   PendingUserInputRequestInput,
   UserInputRequestOutcome,
 } from '@shared/lib/tools/requests/request-schema'
-import type { SettledUserInputRequest } from '@shared/lib/tools/requests/agent-input-requests'
+import type { SettledUserInputRequest, UserInputRequestTransition } from '@shared/lib/tools/requests/agent-input-requests'
 import type { ReviewDecisionDetail, ReviewOutcome, ReviewRequest, SessionGrantCheck, SessionGrantResult } from '@shared/lib/proxy/agent-reviews'
 import type { ReviewDetails } from '@shared/lib/proxy/review-display'
 import type { AccountReauthDetails, McpReauthDetails, ReauthOutcome } from '@shared/lib/proxy/reauth-waits'
@@ -310,6 +310,10 @@ export interface ContainerOps {
   keepAlive(): Promise<void>
   /** `containerManager.getCachedInfo` — the cached status; no runtime is queried. */
   status(): Promise<ContainerInfo>
+  /** `client.isDefinitelyStopped` — positive evidence no container process remains; unknown is false. */
+  isDefinitelyStopped(): Promise<boolean>
+  /** Resolves once a start in flight, if any, is done, however it ended. Starts nothing. */
+  startSettled(): Promise<void>
   /**
    * The container's environment changed: a running container keeps the old
    * one until it restarts, so it is marked stale (`AgentLiveSummary.container.stale`) for the user to restart.
@@ -478,8 +482,12 @@ export interface SessionOps {
 
   // Activity — the agent's `LiveSessions`.
 
-  /** What the session is doing as of now. */
-  live(sessionId: string): Promise<SessionLiveState>
+  /**
+   * What the session is doing as of now. `rows: false` reads no request rows,
+   * for a caller that reads only its activity on every event, or reads the rows itself: then
+   * `isAwaitingInput` and `openRequests` hold the in-memory requests alone.
+   */
+  live(sessionId: string, options?: { rows?: false }): Promise<SessionLiveState>
   /** `LiveSessions.markActive` */
   markActive(sessionId: string): Promise<void>
   /** `LiveSessions.markIdle` */
@@ -728,6 +736,8 @@ export interface DeliverRequest {
   cancelAwaiting?: boolean
   /** Joining a running turn, the session's open asks and approvals stay open: a host notice is not an answer to them. */
   keepOpenRequests?: boolean
+  /** Sent only to a container known to run, never started or probed: 'unavailable' otherwise. */
+  ifRunning?: boolean
   /** Hold the message while the session recovers from a runtime death; the recovery sends it. */
   coalesce?: boolean
   /** The `user_message` the session's viewers see, sent once it is known whether the message is queued. */
@@ -775,6 +785,8 @@ export interface StartSessionRequest {
 export interface StopSessionOptions {
   /** A full stop also closes waits held by the session. */
   scope: 'turn' | 'all'
+  /** A turn stop that also closes the requests the session asked the person, leaving its other waits and tasks. */
+  closeRequests?: boolean
   /** Only a session that is running: an idle one is left alone (`skipped-idle`). */
   ifActive?: boolean
   /**
@@ -823,13 +835,14 @@ export interface InputOps {
    * recovered from the container is not parked again after its decision.
    */
   register(input: PendingUserInputRequestInput, options?: { unlessRecentlyResolved?: boolean }): Promise<PendingUserInputRequest | null>
-  /** `AgentInputRequests.getOpenRequest` */
+  /** `AgentInputRequests.getOpenRequest`, else the request's row while nobody answered it. */
   get(id: string): Promise<PendingUserInputRequest | null>
   /**
    * `AgentInputRequests.claimRequest`: reserve an open request for a
    * decision. The first caller gets the request and a token, every other one
    * null, until the claim is released, the request settles or the lease
-   * (`leaseMs`, default `CLAIM_LEASE_MS`) runs out.
+   * (`leaseMs`, default `CLAIM_LEASE_MS`) runs out. An unanswered row is
+   * claimed the same way.
    */
   claim(id: string, options?: { leaseMs?: number }): Promise<{ token: string; request: PendingUserInputRequest } | null>
   /** `AgentInputRequests.releaseClaim`: give back the claim this token holds. */
@@ -841,12 +854,24 @@ export interface InputOps {
    * `claimed`: another decision holds it; `undeliverable`: the container
    * would not take it (the request stays open).
    */
-  answer(id: string, value: unknown): Promise<'answered' | 'not-open' | 'claimed' | 'undeliverable'>
+  answer(id: string, value: unknown, text?: string): Promise<'answered' | 'not-open' | 'claimed' | 'undeliverable'>
+  /**
+   * Decline an open request the same way: its call is rejected with `reason`
+   * (`unanswered`: how the agent reads a skipped question). A detached
+   * request's answer or decline goes to the agent as a message instead, with
+   * `text` as an answer's text (by default, read from the value).
+   */
+  decline(id: string, reason: string, unanswered?: 'skipped'): Promise<'answered' | 'not-open' | 'claimed' | 'undeliverable'>
   /** `AgentInputRequests.resolve`; the sessions' awaiting state follows. */
   resolve(id: string, outcome: UserInputRequestOutcome): Promise<PendingUserInputRequest | null>
+  /**
+   * A request row opened or closed: its card shows or goes on the wire, as a
+   * store transition does, and the session's dot is read again from its rows.
+   */
+  announce(transition: UserInputRequestTransition): Promise<void>
   /** `AgentInputRequests.getRecentResolution` */
   recentResolution(id: string): Promise<SettledUserInputRequest | undefined>
-  /** `AgentInputRequests.getSnapshotForScope` */
+  /** `AgentInputRequests.getSnapshotForScope`, with the scope's unanswered rows. */
   snapshot(sessionId?: string): Promise<PendingUserInputRequest[]>
   /** `AgentInputRequests.enrichOpenRequestPayload` */
   enrich(id: string, kind: PendingUserInputRequest['kind'], enrichment: Record<string, unknown>): Promise<boolean>

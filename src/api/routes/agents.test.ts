@@ -243,6 +243,7 @@ const mockClientWarmSession = vi.fn()
 // The container's view of a session, which an uncertain send asks for. Unknown unless a test says.
 const mockClientGetSession = vi.fn(async (..._args: unknown[]): Promise<unknown> => null)
 const mockGetCachedInfo = vi.fn(() => ({ status: 'running', port: 8080 }))
+const mockStartSettled = vi.fn(async (..._args: unknown[]) => {})
 const mockSyncDrives = vi.fn(async (..._args: unknown[]) => {})
 // The actor reaches the client through getClient after start(), so the
 // create-session fake lives here rather than on ensureRunning's resolved value.
@@ -268,6 +269,7 @@ vi.mock('@shared/lib/container/container-host', async () => {
     }),
     ensureRunning: (...args: unknown[]) => mockEnsureRunning(...args),
     getCachedInfo: () => mockGetCachedInfo(),
+    startSettled: (...args: unknown[]) => mockStartSettled(...args),
     syncDrives: (...args: unknown[]) => mockSyncDrives(...args),
     removeClient: vi.fn(),
     clearClients: vi.fn(),
@@ -439,6 +441,12 @@ vi.mock('@shared/lib/services/x-agent/wait-notices', async (importOriginal) => (
 vi.mock('@shared/lib/session-waits', async (importOriginal) => ({
   ...await importOriginal<typeof import('@shared/lib/session-waits')>(),
   sessionWaits: { heldBy: vi.fn(async () => []), touching: vi.fn(async () => []), all: vi.fn(async () => []), deleteHeldBy: vi.fn(async () => {}) },
+}))
+vi.mock('@shared/lib/services/user-requests', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@shared/lib/services/user-requests')>(),
+  retryUserAnswers: vi.fn(async () => {}),
+  closeUserRequestsOf: vi.fn(async () => {}),
+  userRequestRows: vi.fn(async () => []),
 }))
 
 vi.mock('@shared/lib/db/schema', () => ({
@@ -975,6 +983,7 @@ import { appendComputerUseNote } from '@shared/lib/utils/computer-use-note'
 import { listSessions, listSessionsByIds, getSessionMessagesWithCompact, getSessionMessagesPage, getSessionMessagesDelta, getSessionSummary, sessionExists, sessionIsKnown, isSessionRegistered, deleteSession, getSession, getSessionWithMetadata, getSessionMetadata, updateSessionName, registerSession, readSessionMetadata, updateSessionMetadata } from '@shared/lib/services/session-service'
 import { sessionWaits } from '@shared/lib/session-waits'
 import { stopWaitsOf } from '@shared/lib/services/x-agent/wait-notices'
+import { closeUserRequestsOf } from '@shared/lib/services/user-requests'
 import { createScheduledTask, getPendingWakeForSession, listCompletedOneTimeTasks, listPendingScheduledTasks, listPendingWakesByAgent, updateScheduleExpression } from '@shared/lib/services/scheduled-task-service'
 import { listArtifactsFromFilesystem } from '@shared/lib/services/artifact-service'
 import { scanArtifactsIn } from '@shared/lib/services/artifact-scan'
@@ -7303,6 +7312,20 @@ describe('decision routes refuse to re-run side effects — the already-settled 
     expect(mockContainerFetch).not.toHaveBeenCalled()
   })
 
+  it('pushes a detached request\'s secret to the machine a start in flight brings up', async () => {
+    parkOpen('tool-cold', 'secret', 'sess-1', { secretName: 'K', detached: true })
+    mockGetCachedInfo.mockReturnValue({ status: 'stopped', port: 0 })
+    mockStartSettled.mockImplementationOnce(async () => {
+      mockGetCachedInfo.mockReturnValue({ status: 'running', port: 8080 })
+    })
+    try {
+      await postJson(app, '/api/agents/test-agent/sessions/sess-1/provide-secret', { toolUseId: 'tool-cold', secretName: 'K', value: 'v' })
+    } finally {
+      mockGetCachedInfo.mockReturnValue({ status: 'running', port: 8080 })
+    }
+    expect(mockContainerFetch).toHaveBeenCalledWith('/env', expect.objectContaining({ method: 'POST', body: JSON.stringify({ key: 'K', value: 'v' }) }))
+  })
+
   it('refuses a name the secret store rejects before the container sees it', async () => {
     parkOpen('tool-gate-reserved', 'secret')
     vi.mocked(setSecret).mockResolvedValueOnce('"PROXY_BASE_URL" is a reserved runtime variable and cannot be used as a secret')
@@ -12135,7 +12158,7 @@ describe('session existence guards read metadata, not the transcript', () => {
 
   it('lists the sessions it waits on', async () => {
     vi.mocked(sessionWaits.heldBy).mockResolvedValueOnce([{
-      id: 'w1', createdAt: new Date('2026-03-01T09:00:00Z'), on: { agentSlug: 'helper-b', sessionId: 's9', toolUseId: 'invoke-b' },
+      id: 'w1', createdAt: new Date('2026-03-01T09:00:00Z'), on: { kind: 'agent-session', agentSlug: 'helper-b', sessionId: 's9', toolUseId: 'invoke-b' },
     }] as never)
 
     const res = await getReq(app, '/api/agents/test-agent/sessions/sess-1')
@@ -12707,12 +12730,13 @@ describe('cross-agent session scoping', () => {
       expect(mockLiveSessions.markInterrupted).toHaveBeenCalledWith(ATTACKER, OWN_SESSION)
     })
 
-    it('stops only the turn by default, sparing background tasks and waits', async () => {
+    it('stops only the turn by default, closing the requests to the person and sparing tasks and other waits', async () => {
       const res = await postJson(app, url(OWN_SESSION, '/interrupt'), {})
 
       expect(res.status).toBe(200)
       expect(stopWaitsOf).not.toHaveBeenCalled()
       expect(mockInterruptSession).toHaveBeenCalledWith(OWN_SESSION, { scope: 'turn' })
+      expect(closeUserRequestsOf).toHaveBeenCalledWith(ATTACKER, OWN_SESSION, { requestIds: [], openedBefore: expect.any(Number) })
       expect(mockLiveSessions.markInterrupted).toHaveBeenCalledWith(ATTACKER, OWN_SESSION, { processKept: true, turnGenerationBefore: 0 })
       await expect(res.json()).resolves.toMatchObject({ success: true, processKept: true })
     })

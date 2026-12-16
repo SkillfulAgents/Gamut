@@ -31,6 +31,8 @@ import { AgentLocks } from './agent-locks'
 import { LiveSessions, type LiveSessionsDeps } from './live/live-sessions'
 import type { SessionEvent } from './live/session-channel'
 import type { HostRunActor } from './host-runs'
+import { isUnanswered, type HostPort } from './host-port'
+import type { PendingUserInputRequest } from '@shared/lib/tools/requests/request-schema'
 import type { SessionStore } from './session-store'
 import type { AgentSlug } from './types'
 
@@ -105,7 +107,16 @@ export function createAgentState(slug: AgentSlug, hooks: AgentStateHooks): Agent
   const hostRuns: HostRunActor = {
     slug,
     inputs: {
-      claim: async (id, options) => inputRequests.claimRequest(id, options?.leaseMs),
+      claim: async (id, options) => {
+        if (inputRequests.getOpenRequest(id)) return inputRequests.claimRequest(id, options?.leaseMs)
+        const claim = inputRequests.claimRequest(id, options?.leaseMs, (await unansweredRows(hooks.sessions.host, slug, { requestId: id }))[0])
+        // Read again under the claim: a decision may have committed between the read and the claim.
+        if (claim && (await unansweredRows(hooks.sessions.host, slug, { requestId: id })).length === 0) {
+          inputRequests.releaseClaim(id, claim.token)
+          return null
+        }
+        return claim
+      },
       releaseClaim: async (id, token) => inputRequests.releaseClaim(id, token),
       resolve: async (id, outcome) => inputRequests.resolve(id, outcome),
       complete: async (sessionId, id, outcome) => sessions?.completeRequest(sessionId, id, outcome),
@@ -219,4 +230,9 @@ export function releaseAgentState(state: AgentState): void {
   state.idleAlarm.disarm()
   state.containerWatch.stop()
   state.dropRuntime()
+}
+
+/** The agent's request rows nobody answered yet: the session's, one request's, or all of them. */
+export async function unansweredRows(host: HostPort, agentSlug: AgentSlug, scope: { sessionId?: string; requestId?: string } = {}): Promise<PendingUserInputRequest[]> {
+  return (await host.call('userRequests', { agentSlug, ...scope })).filter(isUnanswered).map((row) => row.request)
 }

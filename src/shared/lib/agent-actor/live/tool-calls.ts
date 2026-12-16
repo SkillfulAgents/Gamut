@@ -27,11 +27,12 @@ import { getServerCapabilities } from '@shared/lib/facts/server-facts'
 import { getBlockingUserInputRequestKind } from '@shared/lib/tools/user-input-tools'
 import type { AgentInputRequests } from '@shared/lib/tools/requests/agent-input-requests'
 import {
+  DETACHED_KINDS,
   isReplayableUserInputRequest,
   type StreamRequestKind,
   type UserInputRequestOutcome,
 } from '@shared/lib/tools/requests/request-schema'
-import type { AskUserQuestionInput } from '@shared/lib/tools/ask-user-question/definition'
+import { askUserQuestionDef } from '@shared/lib/tools/ask-user-question/definition'
 import type { RequestSecretInput } from '@shared/lib/tools/request-secret/definition'
 import type { RequestFileInput } from '@shared/lib/tools/request-file/definition'
 import type { RequestConnectedAccountInput } from '@shared/lib/tools/request-connected-account/definition'
@@ -99,7 +100,7 @@ const USER_INPUT_REQUESTS: Record<
   question: {
     label: 'AskUserQuestion',
     payload: (input) => {
-      const { questions } = input as AskUserQuestionInput
+      const { questions } = askUserQuestionDef.parseInput(input)
       return questions?.length ? { questions } : 'missing questions'
     },
   },
@@ -207,6 +208,20 @@ export class ToolCalls {
    */
   private readonly loginDecisions: Map<string, string | undefined>
   /**
+   * Requests a person answers later whose row the host is opening, by the
+   * subagent call that made them, if any (`openRequest`). Their card registers
+   * once the row exists. A result, a Stop, the session going away and that
+   * subagent ending remove the id, and the open then closes the row it made
+   * and registers nothing. Carried across a reattach, like the opens. A
+   * script a person approves moves here from `hostRunChecks` once its grant
+   * check found no grant.
+   */
+  private readonly requestOpens: Map<string, string | undefined>
+  /** Requests a person answers later whose row was opened: a call delivered again opens none. */
+  private readonly requestsOpened: Set<string>
+  /** Opens a Stop stopped (`dropRequestOpens`): the row each lands with closes as the Stop closes rows. */
+  private readonly stoppedOpens: Set<string>
+  /**
    * Host tool calls already run: a subagent's stream and its complete message
    * both carry each call, and a schedule_task run twice is saved twice.
    * Carried across a reattach (the second delivery can land on the next
@@ -242,6 +257,9 @@ export class ToolCalls {
   constructor(private readonly ctx: ToolCallContext, prior?: ToolCalls) {
     this.cancelledReviews = prior?.cancelledReviews ?? new Set()
     this.loginDecisions = prior?.loginDecisions ?? new Map()
+    this.requestOpens = prior?.requestOpens ?? new Map()
+    this.requestsOpened = prior?.requestsOpened ?? new Set()
+    this.stoppedOpens = prior?.stoppedOpens ?? new Set()
     this.hostToolsRun = prior?.hostToolsRun ?? new Set()
     this.hostRunChecks = prior?.hostRunChecks ?? new Map()
     this.computerUseLine = prior?.computerUseLine ?? { tail: null, handled: new Set(), parked: new Map() }
@@ -252,6 +270,23 @@ export class ToolCalls {
     for (const [toolUseId, parent] of this.loginDecisions) {
       if (parentToolId === undefined || parent === parentToolId) this.loginDecisions.delete(toolUseId)
     }
+  }
+
+  /**
+   * Stop the opens in flight that `dropped` selects (by id, and the subagent call that made them):
+   * each closes the row it made. All by default. A Stop's (`stopped`) tells the agent it closed them.
+   */
+  dropRequestOpens(dropped: (toolUseId: string, parentToolUseId: string | undefined) => boolean = () => true, reason: 'stopped' | 'gone' = 'gone'): void {
+    for (const [toolUseId, parent] of this.requestOpens) {
+      if (!dropped(toolUseId, parent)) continue
+      this.requestOpens.delete(toolUseId)
+      if (reason === 'stopped') this.stoppedOpens.add(toolUseId)
+    }
+  }
+
+  /** The requests a person answers later whose row the host is opening now. */
+  openingRequestIds(): string[] {
+    return [...this.requestOpens.keys()]
   }
 
   /**
@@ -318,8 +353,10 @@ export class ToolCalls {
     for (const block of blocks as Array<{ type: string; tool_use_id?: string; content?: unknown; is_error?: boolean }>) {
       if (block.type !== 'tool_result' || !block.tool_use_id) continue
       this.loginDecisions.delete(block.tool_use_id)
+      this.requestOpens.delete(block.tool_use_id)
       this.hostRunChecks.delete(block.tool_use_id)
       this.computerUseLine.parked.get(block.tool_use_id)?.release()
+      if (block.is_error) this.dropOpenedRequest(block.tool_use_id)
       // Its result is in: replaying it to a client that connects later would
       // resurrect a decided card.
       this.ctx.requests.resolveIfInStore(block.tool_use_id, 'stream', block.is_error ? 'declined' : 'answered')
@@ -351,8 +388,10 @@ export class ToolCalls {
     for (const block of blocks as Array<{ type: string; tool_use_id?: string; content?: unknown; is_error?: boolean }>) {
       if (block.type !== 'tool_result' || !block.tool_use_id) continue
       this.loginDecisions.delete(block.tool_use_id)
+      this.requestOpens.delete(block.tool_use_id)
       this.hostRunChecks.delete(block.tool_use_id)
       this.computerUseLine.parked.get(block.tool_use_id)?.release()
+      if (block.is_error) this.dropOpenedRequest(block.tool_use_id)
       if (!this.ctx.requests.resolveIfInStore(block.tool_use_id, 'stream', block.is_error ? 'declined' : 'answered')) continue
       // Every other tab drops the card off this (the resolving tab already did).
       this.ctx.emit({ type: 'tool_result', toolUseId: block.tool_use_id, result: block.content, isError: block.is_error || false })
@@ -379,7 +418,7 @@ export class ToolCalls {
       const kind = getBlockingUserInputRequestKind(toolName)
       if (!kind || this.ctx.requests.getOpenRequest(toolUseId)) continue
       // The host is deciding it: the vault may answer it, and a card is raised only if not.
-      if (this.loginDecisions.has(toolUseId)) continue
+      if (this.loginDecisions.has(toolUseId) || this.requestOpens.has(toolUseId) || this.requestsOpened.has(toolUseId)) continue
       this.register(kind, toolUseId, { recovered: true })
     }
   }
@@ -429,6 +468,12 @@ export class ToolCalls {
         console.error(`[LiveSession] ${label}: ${card}`)
       } else if (kind === 'login') {
         this.decideLogin(toolUse, card, parentToolUseId)
+      } else if (DETACHED_KINDS.has(kind)) {
+        // The stream and the complete message both carry the call.
+        if (!this.requestOpens.has(toolUse.id) && !this.requestsOpened.has(toolUse.id)) {
+          this.requestOpens.set(toolUse.id, parentToolUseId)
+          this.openRequest(kind, toolUse.id, card, parentToolUseId, () => this.requestOpens.delete(toolUse.id))
+        }
       } else {
         this.register(kind, toolUse.id, card, { parentToolUseId })
         if (kind === 'browser_input') this.captureBrowserContext(toolUse.id)
@@ -473,6 +518,59 @@ export class ToolCalls {
       this.register('login', toolUse.id, { ...card, vault: decision.vault, ...(decision.login ? { login: decision.login } : {}) }, { parentToolUseId })
       this.ctx.syncAwaiting()
     }, { name: 'tool-calls.decide-login' })
+  }
+
+  /**
+   * A request a person answers later: the host opens its row, which is the
+   * request, and its card shows from the row as the host frees the parked
+   * call. No row (the save failed): the card registers here and blocks, as
+   * for a kind that does not detach. `stillWanted()` consumes the call's
+   * entry in flight, and is false when its result, a Stop or the session's
+   * end removed it meanwhile: the open then closes the row it made.
+   */
+  private openRequest(
+    kind: StreamRequestKind,
+    id: string,
+    card: Record<string, unknown>,
+    parentToolUseId: string | undefined,
+    stillWanted: () => boolean,
+  ): void {
+    const { agentSlug, sessionId } = this.ctx
+    const payload = { ...card, detached: true }
+    background(async () => {
+      let row: 'open' | 'answered' | null
+      try {
+        row = await this.ctx.host.call('openUserRequest', {
+          agentSlug,
+          request: { id, kind, scope: { agentSlug, sessionId }, blocking: true, autoApproved: false, parentToolUseId, payload },
+        })
+      } catch (error) {
+        console.error('[LiveSession] Opening a request a person answers later failed:', error instanceof Error ? error.message : error)
+        row = null
+      }
+      if (row) this.requestsOpened.add(id)
+      if (!stillWanted()) {
+        const stopped = this.stoppedOpens.delete(id)
+        if (row === 'open') this.dropOpenedRequest(id, stopped)
+        return
+      }
+      // The row shows the card, or holds an answer already, which goes to the agent as a message.
+      if (row) return
+      this.register(kind, id, card, { parentToolUseId })
+      this.ctx.syncAwaiting()
+    }, { name: 'tool-calls.open-request' })
+  }
+
+  /**
+   * A request whose row was opened: its call failed, or ended as the row opened. An unanswered row
+   * closes with its card, and one a Stop stopped tells the agent, as the Stop does for the rows it found.
+   */
+  private dropOpenedRequest(id: string, stopped = false): void {
+    if (!this.requestsOpened.has(id)) return
+    const { agentSlug, sessionId } = this.ctx
+    background(this.ctx.host.call('closeUserRequests', { agentSlug, sessionId, ...(stopped ? { requestIds: [id] } : { dropped: [id] }) }).catch((error: unknown) => {
+      console.error('[LiveSession] Closing the row of a request whose call ended failed:', error instanceof Error ? error.message : error)
+    }), { name: 'tool-calls.drop-request' })
   }
 
   /**
@@ -584,31 +682,33 @@ export class ToolCalls {
     }
 
     const { script, scriptType } = input
+    // First delivery wins, as for `parkUserInput`: a subagent's complete message carries the call again.
+    const existing = this.ctx.requests.getOpenRequest(toolUse.id)
+    if (this.requestOpens.has(toolUse.id) || this.requestsOpened.has(toolUse.id) || (existing && isReplayableUserInputRequest(existing)) || this.ctx.requests.getRecentResolution(toolUse.id)) return
 
     // Registered either way, flagged when a grant covers it: the client then
     // suppresses any fallback prompt for the brief window before the result.
     // The persisted grants are a settings read.
     await this.checkGrant(toolUse.id, parentToolUseId, async () =>
       (await this.ctx.computerUse.check('use_host_shell')) === 'granted', (autoApproved, stillWanted) => {
-      this.register('script_run', toolUse.id, { script, explanation: input.explanation, scriptType }, {
-        parentToolUseId,
-        autoApproved,
-      })
-      if (autoApproved) {
-        // After the registration: the run claims the request it settles.
-        background(runAutoApproved(this.ctx.runs, this.ctx.host, {
-          kind: 'script',
-          sessionId: this.ctx.sessionId,
-          toolUseId: toolUse.id,
-          script,
-          scriptType,
-        }, { stillWanted }), { name: 'tool-calls.auto-run-script' })
-      } else {
-        // Parked on the user: a Stop cancels the registered request from here on.
+      const card = { script, explanation: input.explanation, scriptType }
+      if (!autoApproved) {
+        // A person approves it later: it opens as every such request does, held in
+        // `requestOpens` while the row opens, where a Stop notes and cancels it.
         stillWanted()
-        // Only a request the user must answer makes the session wait.
-        this.ctx.syncAwaiting()
+        this.requestOpens.set(toolUse.id, parentToolUseId)
+        this.openRequest('script_run', toolUse.id, card, parentToolUseId, () => this.requestOpens.delete(toolUse.id))
+        return
       }
+      this.register('script_run', toolUse.id, card, { parentToolUseId, autoApproved })
+      // After the registration: the run claims the request it settles.
+      background(runAutoApproved(this.ctx.runs, this.ctx.host, {
+        kind: 'script',
+        sessionId: this.ctx.sessionId,
+        toolUseId: toolUse.id,
+        script,
+        scriptType,
+      }, { stillWanted }), { name: 'tool-calls.auto-run-script' })
     })
   }
 

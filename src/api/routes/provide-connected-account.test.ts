@@ -535,6 +535,7 @@ describe('provide-connected-account handler', () => {
     mockContainerFetch.mockResolvedValueOnce({
       ok: false,
       json: async () => ({ error: 'resolve failed' }),
+      text: async () => 'resolve failed',
     })
 
     const res = await postJson({

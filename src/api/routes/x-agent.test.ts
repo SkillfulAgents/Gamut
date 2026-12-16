@@ -2701,14 +2701,14 @@ describe('cross-agent authorization decision table', () => {
       // Allowed for all agents: no row names the target, the longest policy read.
       await setPolicy(CALLER_SLUG, 'read', null, 'allow')
       expect(await tablesRead(routeName, ROUTES[routeName].body(DISPLAY_SLUG)))
-        .toEqual({ status: 200, tables: ['agent_acl', 'agents', 'x_agent_policies'] })
+        .toEqual({ status: 200, tables: ['agent_acl', 'agents', 'session_waits', 'x_agent_policies'] })
     })
 
     it.each(READS)('/%s in local mode: the target and the policy', async (routeName) => {
       const { setPolicy } = await import('@shared/lib/services/x-agent-policy-service')
       await setPolicy(CALLER_SLUG, 'read', null, 'allow')
       expect(await tablesRead(routeName, ROUTES[routeName].body(DISPLAY_SLUG)))
-        .toEqual({ status: 200, tables: ['agents', 'x_agent_policies'] })
+        .toEqual({ status: 200, tables: ['agents', 'session_waits', 'x_agent_policies'] })
     })
 
     it('/download-file in auth mode: the target, the ACL and the policy', async () => {

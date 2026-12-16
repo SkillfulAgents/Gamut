@@ -279,7 +279,6 @@ test.describe('Connected Accounts - Agent Request Flow', () => {
 
     const toolCall = sessionPage.getToolCall('mcp__user-input__request_connected_account')
     await expect(toolCall).toBeVisible()
-    await expect(toolCall).toContainText('Waiting for input')
     await expect(requestCard).toContainText(new RegExp(toolkit, 'i'))
   })
 })

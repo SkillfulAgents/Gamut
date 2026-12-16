@@ -14,7 +14,8 @@
  * the agent is a double:
  * - the session store: an in-memory one per slug (`store(slug)`);
  * - the host: a recording port (`host`); calls it has no answer for, and
- *   every send, go on to `host.fallback` when one is given;
+ *   every send, go on to `host.fallback` when one is given; a request a
+ *   person answers later gets no row, so its card blocks;
  * - the container runtime: `runtime.client()` answers with `containerFetch`
  *   for the input resolutions the sessions post; the death and fatal hooks
  *   are mocks.
@@ -106,7 +107,8 @@ export function attachLiveSessionsHarness(
     }
     return found
   }
-  const host = createRecordingHostPort(options.answers, options.fallback)
+  // No row for a request a person answers later unless a test says otherwise: its card blocks.
+  const host = createRecordingHostPort({ openUserRequest: null, userRequests: [], closeUserRequests: () => {}, sendClosedNotices: () => {}, ...options.answers }, options.fallback)
   const answerFetch: ContainerClient['fetch'] = async () => new Response('{}')
   const deferToClient: SessionsRuntime['fatalResult'] = (client, kind) => client?.onFatalResult(kind) ?? 'settle'
   const containerFetch = vi.fn<ContainerClient['fetch']>(answerFetch)

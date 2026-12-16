@@ -14,3 +14,10 @@ export const SYSTEM_MESSAGE_PREFIX = '[SYSTEM] '
 export function isSystemMessageText(text: string): boolean {
   return text.startsWith(SYSTEM_MESSAGE_PREFIX)
 }
+
+const LINE_BREAK = /\r\n|\r|\n|\u2028|\u2029/
+
+/** Words that are not the host's, quoted line by line, so they never read as its own. */
+export function quoteLines(text: string): string {
+  return text.split(LINE_BREAK).map((line) => `> ${line}`).join('\n')
+}

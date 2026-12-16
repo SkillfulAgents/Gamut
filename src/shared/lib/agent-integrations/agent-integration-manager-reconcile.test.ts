@@ -59,6 +59,7 @@ vi.mock('@shared/lib/services/chat-integration-access-service', () => ({
   markNoticeSent: vi.fn(),
 }))
 
+vi.mock('@shared/lib/session-waits/user-request-waits', () => ({ userRequestWaits: { heldBy: async () => [] } }))
 vi.mock('./finished-setup', () => ({ clearCompletedChannel: vi.fn() }))
 
 vi.mock('@shared/lib/error-reporting', () => ({

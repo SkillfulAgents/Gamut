@@ -81,6 +81,7 @@ import {
   type AgentOperations,
   type DeliverResult,
   type FileStat,
+  type InputOps,
   type SessionSortBy,
 } from '@shared/lib/agent-actor'
 import { copyHostFileIntoWorkspace } from '@shared/lib/agent-actor/copy-into-workspace'
@@ -171,10 +172,12 @@ import {
   type VaultAccount,
   type VaultOwner,
 } from '@shared/lib/browser-vault/vault-service'
-import type {
-  UserInputRequestKind,
-  UserInputRequestScope,
+import {
+  isDetachedRequest,
+  type UserInputRequestKind,
+  type UserInputRequestScope,
 } from '@shared/lib/tools/requests/request-schema'
+import { retryFailedAnswers, retryUserAnswers } from '@shared/lib/services/user-requests'
 import { forkSession, type ForkSessionOpts } from '@shared/lib/services/session-fork-service'
 import { displaySlug, createJsonArrayStringifyTransform } from '@shared/lib/utils/file-storage'
 import {
@@ -267,7 +270,7 @@ import { widgetSchemeSchema, widgetSizeSchema } from '@shared/lib/widgets/widget
 import { getSessionIdsWithUnreadMentions, getSessionIdsWithUnreadNotifications, getUnreadMentionsByAgents, getUnreadNotificationPreviewsByAgents } from '@shared/lib/services/notification-service'
 import { invokedSessionResult, INVOKE_AGENT_TOOL, type InvokedSession } from '@shared/lib/services/x-agent/invoked-session-schema'
 import { recheckWaiter } from '@shared/lib/services/x-agent/wait-notices'
-import { sessionWaits, type SessionWait } from '@shared/lib/session-waits'
+import { ofKind, sessionWaits, type SessionWait } from '@shared/lib/session-waits'
 import { notificationManager } from '@shared/lib/notifications/notification-manager'
 import { markSessionUnread, clearSessionUnread, getSessionIdsMarkedUnread, getSessionIdsMarkedUnreadByAgents } from '@shared/lib/services/session-unread-service'
 import { deleteSessionAndRecords } from '@shared/lib/services/session-deletion'
@@ -2980,6 +2983,8 @@ agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
       const sessionName = (await actor.sessions.metadata(sessionId))?.name
       await notifySessionMentions(c, mentions, { agentSlug, agentName: agent.name, sessionId, sessionName, messageUuid })
     }
+    // An answer to one of its requests that could not go yet tries again.
+    background(retryUserAnswers(agentSlug, sessionId), { name: 'agents.retry-user-answers' })
     return c.json({ success: true, uuid: messageUuid, queued, credentialSource: credentialSource(delivery.provider) }, 201)
   } catch (error) {
     if (deliveryFailure(error)?.code === 'provider-not-attached') return new LlmProviderNotFoundError().toHttpResponse()
@@ -3082,8 +3087,9 @@ agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
       }
     }
     // None of these reads needs another's answer, so none waits for another.
-    const [live, effective, pendingWake, invokingAgent, forkSource, rosters, heldWaits, agentsHere] = await Promise.all([
-      actor.sessions.live(sessionId),
+    const [live, effective, pendingWake, invokingAgent, forkSource, rosters, held, agentsHere] = await Promise.all([
+      // Its request rows come with the session's waits below, read once.
+      actor.sessions.live(sessionId, { rows: false }),
       displayDefaults(),
       getPendingWakeForSession(agentSlug, sessionId),
       // Only its name is used, which the catalog holds: its instructions are not read.
@@ -3095,8 +3101,12 @@ agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
       // Shown in the header's row, which is auth mode's only.
       isAuthMode() ? agentsWaitingOnSessionsBestEffort(agentSlug, [sessionId]) : undefined,
     ])
+    const heldWaits = ofKind(held, 'agent-session')
+    const requestRows = ofKind(held, 'user-request')
     // A callee this session waits on may have been lost while nobody looked.
     if (heldWaits.length > 0) background(recheckWaiter(heldWaits), { name: 'agents.recheck-session-waits' })
+    // An answer to one of its requests whose send failed tries again.
+    background(retryFailedAnswers(requestRows), { name: 'agents.retry-user-answers' })
     const waitingOn = heldWaits.map(waitedOn)
 
     return c.json({
@@ -3110,7 +3120,7 @@ agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
       // condition the session lists use (the breadcrumb context menu hides
       // "Mark as Unread" while a session is working or awaiting input, since
       // no list renders an unread dot in that state).
-      isAwaitingInput: live.isAwaitingInput,
+      isAwaitingInput: live.isAwaitingInput || requestRows.some((row) => !row.notice),
       lastUsage: metadata?.lastUsage,
       scheduledTaskId: metadata?.scheduledTaskId,
       scheduledTaskName: metadata?.scheduledTaskName,
@@ -3359,6 +3369,7 @@ agents.post('/:id/sessions/:sessionId/interrupt', AgentUser(), async (c) => {
     // interrupt that fails, still marks the session stopped.
     const result = await getResolvedAgent(c).messages.stop(sessionId, {
       scope: body.data.scope,
+      closeRequests: true,
       escalateUntracked: true,
       denyReviews: true,
     })
@@ -3517,6 +3528,25 @@ async function gateOpenRequestAccess(
   return null
 }
 
+// What a decision the answer service did not take means to the card that sent it.
+function decisionRefused(c: Context, answered: Awaited<ReturnType<InputOps['answer']>>, error: string): Response | null {
+  switch (answered) {
+    case 'answered': return null
+    case 'not-open': return c.json({ success: true, alreadySettled: true })
+    case 'claimed': return c.json({ error: 'This request is already being handled' }, 409)
+    case 'undeliverable': return c.json({ error }, 500)
+  }
+}
+
+// A detached request's machine may be asleep: it reads the agent's connections and .env when it starts.
+// A start in flight may have read them before this decision was saved: the push waits for it.
+async function pushesToMachine(actor: ReturnType<typeof getResolvedAgent>, toolUseId: string): Promise<boolean> {
+  const open = await actor.inputs.get(toolUseId)
+  if (!open || !isDetachedRequest(open)) return true
+  await actor.container.startSettled()
+  return (await actor.container.status()).status === 'running'
+}
+
 // POST /api/agents/:id/sessions/:sessionId/provide-secret - Provide or decline a secret request
 agents.post('/:id/sessions/:sessionId/provide-secret', AgentUser(), async (c) => {
   try {
@@ -3540,23 +3570,8 @@ agents.post('/:id/sessions/:sessionId/provide-secret', AgentUser(), async (c) =>
 
     if (decline) {
       const reason = declineReason || 'User declined to provide the secret'
-
-      const rejectResponse = await actor.container.fetch(
-        `/inputs/${encodeURIComponent(toolUseId)}/reject`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ reason }),
-        }
-      )
-
-      if (!rejectResponse.ok) {
-        const error = await rejectResponse.json()
-        console.error('Failed to reject secret request:', error)
-        return c.json({ error: 'Failed to reject secret request' }, 500)
-      }
-
-      await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), toolUseId, 'declined')
+      const refusedDecision = decisionRefused(c, await actor.inputs.decline(toolUseId, reason), 'Failed to reject secret request')
+      if (refusedDecision) return refusedDecision
       trackServerEvent('request_declined', { type: 'secret', withReason: !!declineReason })
       return c.json({ success: true, declined: true })
     }
@@ -3575,13 +3590,13 @@ agents.post('/:id/sessions/:sessionId/provide-secret', AgentUser(), async (c) =>
 
     // Set environment variable in container FIRST
     console.log(`[provide-secret] Setting env var ${secretName} in container`)
-    const envResponse = await actor.container.fetch('/env', {
+    const envResponse = await pushesToMachine(actor, toolUseId) ? await actor.container.fetch('/env', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ key: secretName, value }),
-    })
+    }) : null
 
-    if (!envResponse.ok) {
+    if (envResponse && !envResponse.ok) {
       let errorDetails = 'Unknown error'
       try {
         const error = await envResponse.json()
@@ -3599,30 +3614,9 @@ agents.post('/:id/sessions/:sessionId/provide-secret', AgentUser(), async (c) =>
 
     // Resolve the pending input request
     console.log(`[provide-secret] Resolving pending request ${toolUseId}`)
-    const resolveResponse = await actor.container.fetch(
-      `/inputs/${encodeURIComponent(toolUseId)}/resolve`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ value }),
-      }
-    )
-
-    if (!resolveResponse.ok) {
-      let errorDetails = 'Unknown error'
-      try {
-        const error = await resolveResponse.json()
-        errorDetails = JSON.stringify(error)
-      } catch {
-        errorDetails = await resolveResponse.text()
-      }
-      console.error(
-        `[provide-secret] Failed to resolve request: ${errorDetails}`
-      )
-      return c.json({ error: 'Secret saved but failed to notify agent' }, 500)
-    }
-    console.log(`[provide-secret] Request ${toolUseId} resolved successfully`)
-    await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), toolUseId, 'answered')
+    const text = `Secret ${secretName} has been saved to /workspace/.env. When running Python scripts with uv, use: uv run --env-file .env your_script.py`
+    const refusedDecision = decisionRefused(c, await actor.inputs.answer(toolUseId, value, text), 'Secret saved but failed to notify agent')
+    if (refusedDecision) return refusedDecision
 
     return c.json({ success: true, saved: true })
   } catch (error) {
@@ -3654,23 +3648,8 @@ agents.post('/:id/sessions/:sessionId/provide-connected-account', AgentUser(), a
 
     if (decline) {
       const reason = declineReason || 'User declined to provide access'
-
-      const rejectResponse = await actor.container.fetch(
-        `/inputs/${encodeURIComponent(toolUseId)}/reject`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ reason }),
-        }
-      )
-
-      if (!rejectResponse.ok) {
-        const error = await rejectResponse.json()
-        console.error('Failed to reject connected account request:', error)
-        return c.json({ error: 'Failed to reject request' }, 500)
-      }
-
-      await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), toolUseId, 'declined')
+      const refusedDecision = decisionRefused(c, await actor.inputs.decline(toolUseId, reason), 'Failed to reject request')
+      if (refusedDecision) return refusedDecision
       trackServerEvent('request_declined', { type: 'connected_account', withReason: !!declineReason })
       return c.json({ success: true, declined: true })
     }
@@ -3725,7 +3704,7 @@ agents.post('/:id/sessions/:sessionId/provide-connected-account', AgentUser(), a
     )
     // A grant to a session that is waiting on it: the push must happen (a
     // cached "stopped" can be stale) and succeed. Logs the container's refusal itself.
-    if (!(await actor.container.syncConnectionEnvironment('connected-accounts', { confirm: true }))) {
+    if (!(await actor.container.syncConnectionEnvironment('connected-accounts', { confirm: await pushesToMachine(actor, toolUseId) }))) {
       console.error('[provide-connected-account] Failed to update metadata')
       return c.json(
         { error: 'Failed to update account metadata in container' },
@@ -3741,34 +3720,12 @@ agents.post('/:id/sessions/:sessionId/provide-connected-account', AgentUser(), a
       `[provide-connected-account] Resolving pending request ${toolUseId}`
     )
     const accountNames = validAccounts.map((a) => a.displayName)
-    const resolveResponse = await actor.container.fetch(
-      `/inputs/${encodeURIComponent(toolUseId)}/resolve`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          value: `Access granted to ${accountNames.length} account(s): ${accountNames.join(', ')}`,
-        }),
-      }
-    )
-
-    if (!resolveResponse.ok) {
-      let errorDetails = 'Unknown error'
-      try {
-        const error = await resolveResponse.json()
-        errorDetails = JSON.stringify(error)
-      } catch {
-        errorDetails = await resolveResponse.text()
-      }
-      console.error(
-        `[provide-connected-account] Failed to resolve request: ${errorDetails}`
-      )
-      return c.json({ error: 'Accounts mapped but failed to notify agent' }, 500)
-    }
-    console.log(
-      `[provide-connected-account] Request ${toolUseId} resolved successfully`
-    )
-    await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), toolUseId, 'answered')
+    const refusedDecision = decisionRefused(c, await actor.inputs.answer(
+      toolUseId,
+      `Access granted to ${accountNames.length} account(s): ${accountNames.join(', ')}`,
+      `Access to ${toolkit} has been granted. Make API calls through the proxy:\n\nURL: $PROXY_BASE_URL/<account_id>/<target_host>/<api_path>\nAuthorization: Bearer $PROXY_TOKEN\n\nAvailable ${toolkit} accounts:\n${validAccounts.map((a) => `- ${JSON.stringify(a.displayName)} (ID: ${a.id}, status: ${a.status})`).join('\n')}`,
+    ), 'Accounts mapped but failed to notify agent')
+    if (refusedDecision) return refusedDecision
 
     return c.json({
       success: true,
@@ -3798,18 +3755,9 @@ agents.post('/:id/sessions/:sessionId/decline-integration-setup', AgentUser(), a
     const gated = await gateRequestDecision(c, toolUseId, 'integration_setup')
     if (gated) return gated
 
-    const actor = getResolvedAgent(c)
-    const rejectResponse = await actor.container.fetch(`/inputs/${encodeURIComponent(toolUseId)}/reject`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ reason: declineReason || 'The user declined the setup request' }),
-    })
-    if (!rejectResponse.ok) {
-      console.error('Failed to reject integration setup request:', await rejectResponse.text())
-      return c.json({ error: 'Failed to decline the request in container' }, 502)
-    }
-
-    await actor.inputs.complete(c.req.param('sessionId'), toolUseId, 'declined')
+    const reason = declineReason || 'The user declined the setup request'
+    const refusedDecision = decisionRefused(c, await getResolvedAgent(c).inputs.decline(toolUseId, reason), 'Failed to decline the request in container')
+    if (refusedDecision) return refusedDecision
     trackServerEvent('request_declined', { type: 'integration_setup', withReason: !!declineReason })
     return c.json({ success: true, declined: true })
   } catch (error) {
@@ -3840,22 +3788,8 @@ agents.post('/:id/sessions/:sessionId/answer-question', AgentUser(), async (c) =
       // `skipped`: the person chose not to answer. The container ends the
       // question as an annotated answer (the reason is what the agent reads)
       // where the CLI supports it, and as a declined tool call otherwise.
-      const rejectResponse = await actor.container.fetch(
-        `/inputs/${encodeURIComponent(toolUseId)}/reject`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ reason, unanswered: 'skipped' }),
-        }
-      )
-
-      if (!rejectResponse.ok) {
-        const error = await rejectResponse.json()
-        console.error('Failed to reject question request:', error)
-        return c.json({ error: 'Failed to reject question request' }, 500)
-      }
-
-      await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), toolUseId, 'declined')
+      const refusedDecision = decisionRefused(c, await actor.inputs.decline(toolUseId, reason, 'skipped'), 'Failed to reject question request')
+      if (refusedDecision) return refusedDecision
       trackServerEvent('request_declined', { type: 'question', withReason: !!declineReason })
       return c.json({ success: true, declined: true })
     }
@@ -3866,28 +3800,8 @@ agents.post('/:id/sessions/:sessionId/answer-question', AgentUser(), async (c) =
 
     // Resolve the pending input request with the answers
     console.log(`[answer-question] Resolving pending request ${toolUseId}`)
-    const resolveResponse = await actor.container.fetch(
-      `/inputs/${encodeURIComponent(toolUseId)}/resolve`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ value: answers }),
-      }
-    )
-
-    if (!resolveResponse.ok) {
-      let errorDetails = 'Unknown error'
-      try {
-        const error = await resolveResponse.json()
-        errorDetails = JSON.stringify(error)
-      } catch {
-        errorDetails = await resolveResponse.text()
-      }
-      console.error(`[answer-question] Failed to resolve request: ${errorDetails}`)
-      return c.json({ error: 'Failed to submit answers' }, 500)
-    }
-    console.log(`[answer-question] Request ${toolUseId} resolved successfully`)
-    await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), toolUseId, 'answered')
+    const refusedDecision = decisionRefused(c, await actor.inputs.answer(toolUseId, answers), 'Failed to submit answers')
+    if (refusedDecision) return refusedDecision
 
     return c.json({ success: true })
   } catch (error) {
@@ -5178,6 +5092,14 @@ agents.post('/:id/sessions/:sessionId/run-script', AgentUser(), async (c) => {
 
     const actor = getResolvedAgent(c)
 
+    const open = await actor.inputs.get(toolUseId)
+    if (decline && open && isDetachedRequest(open)) {
+      const reason = declineReason || 'User denied script execution'
+      const refusedDecision = decisionRefused(c, await actor.inputs.decline(toolUseId, reason), 'Failed to reject script run request')
+      if (refusedDecision) return refusedDecision
+      trackServerEvent('request_declined', { type: 'script_run', withReason: !!declineReason })
+      return c.json({ success: true, declined: true })
+    }
     if (decline) {
       return await declineHostRun(c, toolUseId, declineReason || 'User denied script execution', async () => {
         await actor.inputs.complete(sessionId, toolUseId, 'declined')
@@ -5987,19 +5909,9 @@ agents.post('/:id/sessions/:sessionId/provide-remote-mcp', AgentUser(), async (c
     const actor = getResolvedAgent(c)
 
     if (body.decline) {
-      // Decline the request
-      const rejectResponse = await actor.container.fetch(`/inputs/${encodeURIComponent(body.toolUseId)}/reject`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          reason: body.declineReason || 'User declined to provide MCP access',
-        }),
-      })
-      if (!rejectResponse.ok) {
-        console.error('Failed to reject remote MCP request:', await rejectResponse.text())
-        return c.json({ error: 'Failed to decline the request in container' }, 502)
-      }
-      await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), body.toolUseId, 'declined')
+      const reason = body.declineReason || 'User declined to provide MCP access'
+      const refusedDecision = decisionRefused(c, await actor.inputs.decline(body.toolUseId, reason), 'Failed to decline the request in container')
+      if (refusedDecision) return refusedDecision
       trackServerEvent('request_declined', { type: 'remote_mcp', withReason: !!body.declineReason })
       return c.json({ success: true, status: 'declined' })
     }
@@ -6055,23 +5967,15 @@ agents.post('/:id/sessions/:sessionId/provide-remote-mcp', AgentUser(), async (c
     // Update container env var
     // A grant to a session that is waiting on it: the push must happen (a
     // cached "stopped" can be stale) and succeed. Logs the container's refusal itself.
-    if (!(await actor.container.syncConnectionEnvironment('remote-mcps', { confirm: true }))) {
+    if (!(await actor.container.syncConnectionEnvironment('remote-mcps', { confirm: await pushesToMachine(actor, body.toolUseId) }))) {
       console.error('Failed to update REMOTE_MCPS env var')
       return c.json({ error: 'Failed to update container environment' }, 502)
     }
 
     // Resolve the pending input request
-    const resolveResponse = await actor.container.fetch(`/inputs/${encodeURIComponent(body.toolUseId)}/resolve`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ value: requestedMcpIds }),
-    })
-    if (!resolveResponse.ok) {
-      console.error('Failed to resolve remote MCP request:', await resolveResponse.text())
-      return c.json({ error: 'Failed to resolve the request in container' }, 502)
-    }
-
-    await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), body.toolUseId, 'answered')
+    const text = 'Access to the remote MCP server has been granted.'
+    const refusedDecision = decisionRefused(c, await actor.inputs.answer(body.toolUseId, requestedMcpIds, text), 'Failed to resolve the request in container')
+    if (refusedDecision) return refusedDecision
     return c.json({ success: true, status: 'provided' })
   } catch (error) {
     console.error('Failed to provide remote MCP:', error)
@@ -7560,23 +7464,8 @@ agents.post('/:id/sessions/:sessionId/provide-file', AgentUser(), async (c) => {
 
     if (decline) {
       const reason = declineReason || 'User declined to provide the file'
-
-      const rejectResponse = await actor.container.fetch(
-        `/inputs/${encodeURIComponent(toolUseId)}/reject`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ reason }),
-        }
-      )
-
-      if (!rejectResponse.ok) {
-        const error = await rejectResponse.json()
-        console.error('Failed to reject file request:', error)
-        return c.json({ error: 'Failed to reject file request' }, 500)
-      }
-
-      await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), toolUseId, 'declined')
+      const refusedDecision = decisionRefused(c, await actor.inputs.decline(toolUseId, reason), 'Failed to reject file request')
+      if (refusedDecision) return refusedDecision
       trackServerEvent('request_declined', { type: 'file', withReason: !!declineReason })
       return c.json({ success: true, declined: true })
     }
@@ -7587,28 +7476,8 @@ agents.post('/:id/sessions/:sessionId/provide-file', AgentUser(), async (c) => {
 
     // Resolve the pending input request with the file path
     console.log(`[provide-file] Resolving pending request ${toolUseId} with path ${filePath}`)
-    const resolveResponse = await actor.container.fetch(
-      `/inputs/${encodeURIComponent(toolUseId)}/resolve`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ value: filePath }),
-      }
-    )
-
-    if (!resolveResponse.ok) {
-      let errorDetails = 'Unknown error'
-      try {
-        const error = await resolveResponse.json()
-        errorDetails = JSON.stringify(error)
-      } catch {
-        errorDetails = await resolveResponse.text()
-      }
-      console.error(`[provide-file] Failed to resolve request: ${errorDetails}`)
-      return c.json({ error: 'Failed to notify agent of uploaded file' }, 500)
-    }
-    console.log(`[provide-file] Request ${toolUseId} resolved successfully`)
-    await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), toolUseId, 'answered')
+    const refusedDecision = decisionRefused(c, await actor.inputs.answer(toolUseId, filePath, `User uploaded file to: ${JSON.stringify(filePath)}`), 'Failed to notify agent of uploaded file')
+    if (refusedDecision) return refusedDecision
 
     return c.json({ success: true, filePath })
   } catch (error) {

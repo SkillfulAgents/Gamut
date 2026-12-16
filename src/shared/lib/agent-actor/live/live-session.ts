@@ -119,8 +119,10 @@ export interface LiveSessionContext {
    * session forgotten and created again.
    */
   completions(): OrderedSends
-  /** Promote an automated session to interactive: it started waiting on the user. */
-  promote(): void
+  /** Tell the global feed if what the session publishes as waiting on a person changed, through `publish`; `again` after an idle frame cleared it. */
+  announceAwaiting(publish: (type: 'session_awaiting_input' | 'session_input_provided') => void, again?: boolean): void
+  /** Whether the session holds a request a person has not answered, or an answer not yet sent: its run is not done. */
+  holdsPersonRequest(): Promise<boolean>
   /** The session's journal tailers: they belong to the session, not to one attachment. */
   readonly workflows: WorkflowTailers
 }
@@ -731,6 +733,7 @@ export class LiveSession {
    */
   abandonHostRuns(): void {
     this.toolCalls.dropHostRunChecks()
+    this.toolCalls.dropRequestOpens()
   }
 
   /** Recovery claims this session: it was mid-turn when the runtime died. */
@@ -794,13 +797,18 @@ export class LiveSession {
    * The one idle finalizer: for the legacy result-driven idle, the runtime's
    * idle, a stop and a lost runtime.
    */
-  private finalizeIdle(): void {
+  private finalizeIdle(held?: Promise<boolean>): void {
     const outcome = this.isInterrupted ? 'cancelled' : this.lastResultCleanSuccess ? 'completed' : undefined
     // Truly settled: persist a clean success as the automation's outcome.
     // (A failure was persisted at its result; a stop never sets the flag.)
+    // A run with a request a person has not answered is not done.
     if (this.lastResultCleanSuccess) {
       this.lastResultCleanSuccess = false
-      this.persistAutomationStatus('succeeded')
+      const turn = this.turnGeneration
+      // Read after the turn: a later turn's outcome is that turn's to persist.
+      background((held ?? this.readHeld()).then((holds) => {
+        if (!holds && turn === this.turnGeneration) this.persistAutomationStatus('succeeded')
+      }), { name: 'live-session.persist-succeeded' })
     }
     this.isActive = false
     // An inactive session is never waiting on the user; left set, the raw
@@ -813,7 +821,8 @@ export class LiveSession {
     // A call parked on this session's own card outlives the turn: keep the
     // session awaiting, which also keeps an automation's stream from being
     // released (and the card dropped) under it.
-    this.syncAwaiting()
+    // The idle frame cleared every client's waiting flag: a session still waiting says so again.
+    this.syncAwaiting(true)
     this.ctx.releaseTransportIfIdle()
   }
 
@@ -839,9 +848,10 @@ export class LiveSession {
         })
         return
       }
-      this.finalizeIdle()
       // Notify at the real end of the work; a resume-exit pauses, it doesn't finish.
-      if (this.lastResultSubtype === 'success') this.notifyCompleted()
+      const held = this.lastResultSubtype === 'success' ? this.readHeld() : undefined
+      this.finalizeIdle(held)
+      if (held) this.notifyCompleted(held)
     } else if (!this.isActive && this.lastResultSubtype !== null) {
       // The error path already settled the turn.
       this.ctx.releaseTransportIfIdle()
@@ -903,7 +913,10 @@ export class LiveSession {
     this.subagents.dropHeldToolInputs()
     // The session is gone: a sign-in the host is still deciding raises no card.
     this.toolCalls.dropLoginDecisions()
-    if (!options.replaced) this.toolCalls.dropHostRunChecks()
+    if (!options.replaced) {
+      this.toolCalls.dropHostRunChecks()
+      this.toolCalls.dropRequestOpens()
+    }
   }
 
   // ===========================================================================
@@ -911,25 +924,18 @@ export class LiveSession {
   // ===========================================================================
 
   /**
-   * Recompute whether the session waits on the user, from the request store,
-   * and tell the global feed on the edges. An inactive session waits only on
-   * a call parked on its own card, which a background script can hold past
-   * the turn; its other requests died with the turn, and an agent-scoped
+   * Recompute whether the session's turn waits on the user, from the request
+   * store, and tell the global feed on the edges of what the session
+   * publishes (this, or a detached request open). An inactive session waits
+   * only on a call parked on its own card, which a background script can hold
+   * past the turn; its other requests died with the turn, and an agent-scoped
    * review is still open in every session.
    */
-  syncAwaiting(): void {
-    const awaiting =
+  syncAwaiting(again = false): void {
+    this.isAwaitingInput =
       (this.isActive && this.ctx.requests.isSessionAwaiting(this.ctx.sessionId)) ||
       this.ctx.requests.hasParkedCall(this.ctx.sessionId)
-    if (awaiting === this.isAwaitingInput) return
-    this.isAwaitingInput = awaiting
-    if (!awaiting) {
-      this.publish({ type: 'session_input_provided' })
-      return
-    }
-    this.publish({ type: 'session_awaiting_input' })
-    // A blocked automation surfaces in session lists and gets notified.
-    this.ctx.promote()
+    this.ctx.announceAwaiting((type) => this.publish({ type }), again)
   }
 
   /**
@@ -1000,9 +1006,10 @@ export class LiveSession {
    * it, and fail the container's pending input so a late click lands nowhere.
    */
   private invalidateSubagentRequests(parentToolId: string): void {
-    // Nor does a sign-in it asked for that the host is still deciding, or a
-    // host run whose grant check is in flight.
+    // Nor does a sign-in it asked for that the host is still deciding, a
+    // request whose row is opening, or a host run whose grant check is in flight.
     this.toolCalls.dropLoginDecisions(parentToolId)
+    this.toolCalls.dropRequestOpens((_, parent) => parent === parentToolId)
     this.toolCalls.dropHostRunChecks((parent) => parent === parentToolId)
     const orphaned = this.ctx.requests.resolveRequestsByParent(parentToolId, 'invalidated')
     if (orphaned.length === 0) return
@@ -1539,10 +1546,11 @@ export class LiveSession {
     if (this.stateEventsAuthority) return
     // Legacy containers: the result settles the turn.
     if (this.background.openCount() > 0) return
-    this.finalizeIdle()
     // Whether to SHOW an OS notification is the renderer's call (focus,
     // per-user viewing, notifyWhenUnfocused). A resume-exit pauses.
-    if (content.subtype !== 'resume') this.notifyCompleted()
+    const held = content.subtype !== 'resume' ? this.readHeld() : undefined
+    this.finalizeIdle(held)
+    if (held) this.notifyCompleted(held)
   }
 
   private trackResponse(event: string, properties: Record<string, unknown> = {}): void {
@@ -1787,7 +1795,7 @@ export class LiveSession {
    * and sent once known, so the notification's context lookup stops where
    * this turn did; a read that takes too long is not waited for.
    */
-  private notifyCompleted(): void {
+  private notifyCompleted(held: Promise<boolean>): void {
     const { agentSlug, sessionId, store } = this.ctx
     const responseText = this.response.answer
     const taggedUserIds = [...this.response.taggedUserIds]
@@ -1801,8 +1809,20 @@ export class LiveSession {
       .catch(() => null)
     // Read at the turn's end, announced in turn order: a later turn whose
     // read finishes first waits for this one.
-    this.ctx.completions().after(Promise.race([transcriptEnd, tooSlow]).finally(() => clearTimeout(timer)), (responseTranscriptEndOffset) => {
-      this.ctx.host.send('notification', { kind: 'session_complete', agentSlug, sessionId, responseText, responseTranscriptEndOffset, taggedUserIds })
+    // A session with a request a person has not answered is not done (`readHeld`).
+    this.ctx.completions().after(Promise.all([Promise.race([transcriptEnd, tooSlow]).finally(() => clearTimeout(timer)), held]), ([responseTranscriptEndOffset, holds]) => {
+      if (!holds) this.ctx.host.send('notification', { kind: 'session_complete', agentSlug, sessionId, responseText, responseTranscriptEndOffset, taggedUserIds })
+    })
+  }
+
+  /**
+   * Whether the session holds a request a person has not answered, read once at the turn's end
+   * for both its persisted status and its notification. A failed read counts as held: neither goes.
+   */
+  private readHeld(): Promise<boolean> {
+    return this.ctx.holdsPersonRequest().catch((error: unknown) => {
+      console.error('[LiveSession] Failed to read the session\'s requests to a person:', error)
+      return true
     })
   }
 

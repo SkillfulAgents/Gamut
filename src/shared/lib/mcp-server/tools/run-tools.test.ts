@@ -31,6 +31,13 @@ vi.mock('@shared/lib/signed-file-urls/signed-file-urls', async (original) => {
   }
 })
 
+// Answers kept for a session: what a wait asks to send again.
+const answers = vi.hoisted(() => ({ retryFailed: vi.fn(async (_rows: unknown[]) => {}) }))
+vi.mock('@shared/lib/services/user-requests', async (original) => ({
+  ...(await original<object>()),
+  retryFailedAnswers: (rows: unknown[]) => answers.retryFailed(rows),
+}))
+
 const analytics = vi.hoisted(() => ({ track: vi.fn() }))
 vi.mock('@shared/lib/analytics/server-analytics', () => ({
   trackServerEvent: (...args: unknown[]) => analytics.track(...args),
@@ -235,6 +242,7 @@ import { getFileDownload, prepareFileUpload } from './file-tools'
 import { listSessions } from './session-tools'
 import { getGuide } from './guide-tools'
 import { sessionWaits } from '@shared/lib/session-waits'
+import { userRequestWaits } from '@shared/lib/session-waits/user-request-waits'
 
 function person(userId: string, isAdmin = false): McpCallContext {
   return { userId, isAdmin, publicBaseUrl: 'https://gamut.test', credential: { kind: 'installation-token' }, scopes: ['read', 'run'] }
@@ -348,6 +356,20 @@ describe('the wait', () => {
     expect(waited.value.status).toBe('running')
   })
 
+  it('a request a Stop closed, beside a session it invoked, does not make an idle session complete', async () => {
+    const { value } = await call(invokeAgentTool, { agent: 'alpha', prompt: 'Delegate [slow]', wait_seconds: 0 }, person('alice'))
+    const session = fake.state.sessions.get(value.session_id)!
+    const waiter = { type: 'session' as const, agentSlug: session.agent, sessionId: session.id }
+    await sessionWaits.open({ waiter, on: { kind: 'agent-session', agentSlug: 'beta', sessionId: 'callee' }, since: Date.now(), cardsBefore: [], noted: [] })
+    const row = await userRequestWaits.open({ waiter, request: { id: 'r1', kind: 'secret', scope: { agentSlug: session.agent, sessionId: session.id }, blocking: true, autoApproved: false, payload: { secretName: 'K', detached: true } } as never })
+    expect(await sessionWaits.setNotice(row!.id, { ...row!, notice: { text: 'Stopped', uuid: 'n1', outcome: 'closed' } })).toBe(true)
+    fake.say(session, 'Asked beta')
+    session.active = false
+
+    const waited = await call(waitForSessionTool, { agent: 'alpha', session_id: session.id, wait_seconds: 1 }, person('alice'))
+    expect(waited.value.status).toBe('running')
+  })
+
   it('a turn that ends with an API error answers failed', async () => {
     const { value } = await call(invokeAgentTool, { agent: 'alpha', prompt: 'Break [fail]' }, person('alice'))
     expect(value).toMatchObject({ status: 'failed', last_message: 'API Error: overloaded' })
@@ -374,6 +396,18 @@ describe('who may run what', () => {
     expect((await call(invokeAgentTool, { agent: 'alpha', prompt: 'hi' }, person('nobody'))).error).toMatch(/Agent not found/)
     expect((await call(prepareFileUpload, { agent: 'alpha', filename: 'a.txt' }, person('victor'))).error).toMatch(/needs the user role or higher/)
     expect(fake.state.sessions.size).toBe(0)
+  })
+
+  it('a wait sends again the answers whose send failed, as the app\'s session read does; a refused wait does not', async () => {
+    const { value } = await call(invokeAgentTool, { agent: 'alpha', prompt: 'hi' }, person('alice'))
+    answers.retryFailed.mockClear()
+    await call(waitForSessionTool, { agent: 'alpha', session_id: value.session_id }, person('nobody'))
+    await backgroundSettled()
+    expect(answers.retryFailed).not.toHaveBeenCalled()
+
+    await call(waitForSessionTool, { agent: 'alpha', session_id: value.session_id }, person('victor'))
+    await backgroundSettled()
+    expect(answers.retryFailed).toHaveBeenCalledExactlyOnceWith([])
   })
 
   it('a viewer can wait on and download from a session; someone with no role cannot', async () => {

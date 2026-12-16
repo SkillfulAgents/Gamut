@@ -50,6 +50,7 @@ vi.mock('@shared/lib/services/agent-integration-session-service', () => ({
 }))
 vi.mock('../chat-integrations/resolve-awaiting-input', () => ({ consumeOrCancelAwaitingInput: async () => false }))
 vi.mock('@shared/lib/error-reporting', () => ({ captureException: vi.fn(), addErrorBreadcrumb: vi.fn() }))
+vi.mock('@shared/lib/services/user-requests', () => ({ closeUserRequestsOf: async () => {}, retryUserAnswers: async () => {} }))
 
 import { agentIntegrationManager } from './agent-integration-manager'
 import { registerTasks } from '@shared/lib/background-work/testing/register-tasks'

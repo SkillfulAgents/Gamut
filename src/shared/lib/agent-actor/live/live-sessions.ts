@@ -38,7 +38,7 @@ import { background } from '@shared/lib/background'
 import type { LlmProviderId } from '@shared/lib/llm-provider/provider-types'
 import { z } from 'zod'
 import { sessionFilePath, type SessionStore } from '../session-store'
-import type { HostPort } from '../host-port'
+import { isUnanswered, type HostPort } from '../host-port'
 import { rejectInput, type HostRunActor } from '../host-runs'
 import type { ActiveBackgroundTaskSnapshot } from './background-tasks'
 import { LiveSession, type LiveSessionContext, type SessionRuntime } from './live-session'
@@ -80,6 +80,8 @@ export interface SessionModelRuntime {
 
 /** How many sessions' runtimes an agent keeps (see `LiveSessions.recordRuntime`). */
 const RUNTIMES_KEPT = 200
+
+type PublishAwaiting = (type: 'session_awaiting_input' | 'session_input_provided') => void
 
 /** A send's active mark (see `LiveSessions.markSending`). */
 export interface SendingMark {
@@ -125,6 +127,12 @@ export class LiveSessions {
   private readonly completions = new Map<string, OrderedSends>()
   /** Sessions whose events are being tagged `provisional` (see `attachReplaying`). */
   private readonly provisionalSessions = new Set<string>()
+  /** Sessions the global feed last heard are waiting on a person (`announceAwaiting`). */
+  private readonly announcedAwaiting = new Set<string>()
+  /** Each session's latest dot read: reads finish in any order, and only the latest decides. */
+  private readonly dotReads = new Map<string, number>()
+  /** Sessions whose next dot read says a dot that went even when this process never said it (`announceRow`). */
+  private readonly restate = new Set<string>()
 
   constructor(private readonly deps: LiveSessionsDeps) {}
 
@@ -210,9 +218,73 @@ export class LiveSessions {
     return [...this.states.values()].some((state) => state.isAwaitingInput)
   }
 
-  /** The agent's sessions waiting on the user. */
-  awaitingIds(): string[] {
-    return [...this.states].filter(([, state]) => state.isAwaitingInput).map(([sessionId]) => sessionId)
+  /** The agent's sessions waiting on a person: turns held on an ask, and `rowSessionIds`, whose rows nobody answered. */
+  awaitingIds(rowSessionIds: string[]): string[] {
+    return [...new Set([...[...this.states].filter(([, state]) => state.isAwaitingInput).map(([sessionId]) => sessionId), ...rowSessionIds])]
+  }
+
+  /**
+   * Tell the global feed on the edges of what the session publishes as
+   * waiting, through `publish` (the live session's own, when it has one): its
+   * turn held on an ask, or a request row nobody answered. The rows are read
+   * before a dot the feed heard goes, and after an idle frame cleared it
+   * (`again`), as a restart or another process may have opened one. A session
+   * that starts waiting gets promoted, as an automation then needs a person.
+   */
+  announceAwaiting(sessionId: string, publish?: PublishAwaiting, again = false): void {
+    const read = (this.dotReads.get(sessionId) ?? 0) + 1
+    if (this.isAwaitingInput(sessionId)) {
+      this.dotReads.set(sessionId, read)
+      this.restate.delete(sessionId)
+      return this.publishAwaiting(sessionId, true, publish, again)
+    }
+    if (!again && !this.announcedAwaiting.has(sessionId)) return
+    this.dotReads.set(sessionId, read)
+    background(this.deps.host.call('userRequests', { agentSlug: this.deps.slug, sessionId }).then(
+      (rows) => {
+        if (this.dotReads.get(sessionId) !== read || this.isAwaitingInput(sessionId)) return
+        this.publishAwaiting(sessionId, rows.some(isUnanswered), publish, again, this.restate.delete(sessionId))
+      },
+      (error: unknown) => console.error('[LiveSessions] Failed to read the session\'s requests to a person:', error),
+    ), { name: 'live-sessions.announce-awaiting' })
+  }
+
+  private publishAwaiting(sessionId: string, awaiting: boolean, publish: PublishAwaiting | undefined, again: boolean, restate = false): void {
+    if (awaiting === this.announcedAwaiting.has(sessionId) && !(awaiting ? again : restate)) return
+    if (awaiting) this.announcedAwaiting.add(sessionId)
+    else this.announcedAwaiting.delete(sessionId)
+    const type = awaiting ? 'session_awaiting_input' : 'session_input_provided'
+    if (publish) publish(type)
+    else this.deps.host.send('global', { type, sessionId, agentSlug: this.deps.slug })
+    if (!awaiting) return
+    background(this.promoteAutomated(sessionId).catch((error) => {
+      console.error('[LiveSessions] Failed to promote automated session:', error)
+    }), { name: 'live-sessions.promote-automated' })
+  }
+
+  /**
+   * A request row opened or closed (`InputOps.announce`): on the wire as a store transition is, and
+   * the session's dot follows its rows, read now. Said even when unchanged here: another process or a
+   * restart may have left the clients' dot.
+   */
+  announceRow(transition: UserInputRequestTransition): void {
+    this.requestTransition(transition)
+    const { sessionId } = transition.request.scope
+    if (!sessionId) return
+    if (transition.type === 'resolved') this.restate.add(sessionId)
+    const state = this.states.get(sessionId)
+    if (state) state.syncAwaiting(true)
+    else this.announceAwaiting(sessionId, undefined, true)
+  }
+
+  /** The session's requests to a person whose row is opening now, as a Stop notes them. */
+  openingRequestIds(sessionId: string): string[] {
+    return this.states.get(sessionId)?.toolCalls.openingRequestIds() ?? []
+  }
+
+  /** A Stop stops the session's opens in flight, all or only `ids`: each closes the row it made when it lands, telling the agent. */
+  cancelRequestOpens(sessionId: string, ids?: string[]): void {
+    this.states.get(sessionId)?.toolCalls.dropRequestOpens((id) => !ids || ids.includes(id), 'stopped')
   }
 
   /** What `recordRuntime` last recorded for the session. */
@@ -1047,11 +1119,8 @@ export class LiveSessions {
       grantCapability: (capability) => this.grantCapability(sessionId, capability),
       resyncAwaiting: () => this.states.get(sessionId)?.syncAwaiting(),
       completions: () => this.completionsOf(sessionId),
-      promote: () => {
-        background(this.promoteAutomated(sessionId).catch((error) => {
-          console.error('[LiveSessions] Failed to promote automated session:', error)
-        }), { name: 'live-sessions.promote-automated' })
-      },
+      announceAwaiting: (publish, again) => this.announceAwaiting(sessionId, publish, again),
+      holdsPersonRequest: async () => (await this.deps.host.call('userRequests', { agentSlug: this.deps.slug, sessionId })).some((row) => row.answer !== 'closed'),
       workflows: this.workflowsOf(sessionId),
     }
     state = new LiveSession(ctx, prior)

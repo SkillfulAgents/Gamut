@@ -24,7 +24,9 @@ import { callerHasRoleOnTarget, userXAgentCaller } from '@shared/lib/services/x-
 import { invokeAgent } from '@shared/lib/services/x-agent/invoke'
 import type { XAgentFailure } from '@shared/lib/services/x-agent/operations'
 import { readLastAssistantReply } from '@shared/lib/services/x-agent/last-assistant-reply'
+import { retryFailedAnswers } from '@shared/lib/services/user-requests'
 import { sessionWaits } from '@shared/lib/session-waits'
+import { userRequestWaits } from '@shared/lib/session-waits/user-request-waits'
 import { resolveSignedUpload, takeSignedUpload } from '@shared/lib/signed-file-urls/signed-file-urls'
 import type { PendingUserInputRequest } from '@shared/lib/tools/requests/request-schema'
 import { isRecoveredRequest, isSinglePlainQuestion, requestQuestions, requestText } from '@shared/lib/tools/requests/request-text'
@@ -236,7 +238,8 @@ async function waitForSettle(
           started = !!last && last.uuid !== afterDelivery?.boundaryUuid
         }
         // Idle while waiting on a session it invoked is still at work: it resumes when that one finishes.
-        if (started && (await sessionWaits.heldBy({ type: 'session', agentSlug: target.slug, sessionId })).length === 0) return 'settled'
+        // A request a Stop closed waits on nobody: its notice adds to the transcript and starts no turn.
+        if (started && (await sessionWaits.heldBy({ type: 'session', agentSlug: target.slug, sessionId })).every((wait) => wait.on.kind === 'user-request' && wait.notice?.outcome === 'closed')) return 'settled'
       }
       const remaining = deadline - Date.now()
       if (call.signal.aborted || remaining <= 0) return 'running'
@@ -546,6 +549,8 @@ async function runWait(
   const target = await resolveTarget(ctx, request.agent, 'viewer')
   call.setAuditTarget({ agent: target.slug, sessionId: request.sessionId })
   if (!(await target.sessions.isKnown(request.sessionId))) throw sessionNotFound()
+  // As the app's session read: an answer whose send failed tries again, past the sweep's window too.
+  background(userRequestWaits.heldBy(target.slug, request.sessionId).then(retryFailedAnswers), { name: 'mcp.retry-user-answers' })
   // A turn running now: its reply is whatever lands after the last one seen
   // now or, when none lands, the last one there was.
   const runningNow = (await target.sessions.live(request.sessionId)).isActive
