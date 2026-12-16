@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
+  osNotificationContext,
   NotificationActionContextSchema,
   NotificationEventSchema,
   NotificationActionsArraySchema,
@@ -175,5 +176,27 @@ describe('NotificationActionsArraySchema', () => {
   it('SECURITY: rejects empty text', () => {
     const result = NotificationActionsArraySchema.safeParse([{ text: '' }])
     expect(result.success).toBe(false)
+  })
+})
+
+describe('osNotificationContext', () => {
+  it('keeps the discussion and reply even without an action button', () => {
+    const frame = {
+      agentSlug: 'agent', sessionId: 'parent', messageUuid: 'reply', notificationId: 'n1',
+      threadTarget: { kind: 'teammate', parentMessageUuid: 'd1' },
+    }
+    expect(osNotificationContext({ ...frame, title: 'New reply', body: 'Private text' })).toEqual(frame)
+  })
+
+  it('keeps review controls alongside child routing and trusts the outer delivery IDs', () => {
+    const context = osNotificationContext({
+      agentSlug: 'agent', sessionId: 'child', notificationId: 'n1',
+      threadTarget: { kind: 'agent', parentSessionId: 'parent' },
+      actionContext: { kind: 'proxy_review', reviewId: 'r', decisions: ['allow', 'deny'], sessionId: 'old' },
+    })
+    expect(NotificationActionContextSchema.parse(context)).toMatchObject({
+      kind: 'proxy_review', reviewId: 'r', decisions: ['allow', 'deny'], sessionId: 'child', notificationId: 'n1',
+    })
+    expect(context?.threadTarget).toEqual({ kind: 'agent', parentSessionId: 'parent' })
   })
 })

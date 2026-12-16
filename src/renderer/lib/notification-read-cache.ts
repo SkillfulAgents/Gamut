@@ -61,10 +61,10 @@ export function invalidateNotificationCaches(client: QueryClient, slug?: string,
 const readsEverything = (target: NotificationReadTarget) => target.kind === 'all' && !target.types
 // A row without a type (an agent's preview source) can't be matched against a
 // filtered read-all, so it is left for the server's confirmation to settle.
-const matches = (target: NotificationReadTarget, notification: Pick<ApiNotification, 'id' | 'sessionId'> & { type?: ApiNotification['type'] }) =>
+const matches = (target: NotificationReadTarget, notification: Pick<ApiNotification, 'id' | 'sessionId' | 'threadTarget'> & { type?: ApiNotification['type'] }) =>
   target.kind === 'all'
     ? !target.types || (notification.type !== undefined && target.types.includes(notification.type))
-    : target.kind === 'notification' ? notification.id === target.id : notification.sessionId === target.sessionId
+    : target.kind === 'notification' ? notification.id === target.id : notification.sessionId === target.sessionId && notification.threadTarget?.kind !== 'teammate'
 
 function optimisticCounts(counts: Counts, target: NotificationReadTarget, matched: ApiNotification[]): Counts {
   const types = counts.types && { ...counts.types }

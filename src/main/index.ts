@@ -63,7 +63,8 @@ import {
   runWebAuthSession,
 } from './web-auth-session'
 import { getPlatformBaseUrl, getPlatformCallbackUri } from '@shared/lib/platform-auth/config'
-import { osNotificationOptions, reviewIdOf, reviewNotificationId } from './os-notification-options'
+import { osNotificationContext } from '@shared/lib/notifications/notification-action-schema'
+import { dispatchThreadClick, osNotificationOptions, reviewIdOf, reviewNotificationId } from './os-notification-options'
 import { areOsNotificationsBlocked } from './notification-authorization'
 import { getBlockedMicrophonePermission, openMicrophoneSettings } from './microphone-permissions'
 import { probeNowPlaying, pauseNowPlaying, resumeNowPlaying, releaseAllNowPlaying, watchNowPlayingHolder } from './music-control'
@@ -179,6 +180,13 @@ app.name = 'SuperAgent'
 if (process.platform === 'darwin') {
   const { systemPreferences } = require('electron')
   systemPreferences.setUserDefault('AppleShowScrollBars', 'string', 'WhenScrolling')
+}
+
+function openThreadNotification(context: unknown) {
+  const renderer = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null
+  if (!dispatchThreadClick(context, renderer, pushPendingNotificationEvent)) return false
+  showOrCreateMainWindow()
+  return true
 }
 
 // Use a more exotic default port to avoid conflicts
@@ -733,6 +741,7 @@ ipcMain.handle('show-notification', (
   if (!Notification.isSupported()) return
   const notification = new Notification(osNotificationOptions({ title, body, actions, context }))
   notification.on('click', () => {
+    if (openThreadNotification(context)) return
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.show()
       mainWindow.focus()
@@ -1552,13 +1561,12 @@ function startNotificationListener(): void {
           Notification.isSupported()
         ) {
           const actions = data.actions as Array<{ text: string }> | undefined
-          const context = data.actionContext as
-            | { agentSlug?: string; sessionId?: string | null; kind?: string; reviewId?: string }
-            | undefined
+          const context = osNotificationContext(data)
           const notification = new Notification(
             osNotificationOptions({ title: data.title, body: data.body, actions, context }),
           )
           notification.on('click', () => {
+            if (openThreadNotification(context)) return
             // Queue navigation so the renderer routes the user to the
             // right session on mount. Also queue the click event itself
             // so the dispatcher can mark the DB notification as read —

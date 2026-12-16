@@ -45,6 +45,7 @@ vi.mock('@shared/lib/services/user-settings-service', () => ({
 
 import { WebPushChannel } from './web-push-channel'
 import type { NotificationEvent } from '../notification-event'
+import { notificationPath } from '../notification-destination'
 
 function makeEvent(overrides: Partial<NotificationEvent> = {}): NotificationEvent {
   return {
@@ -286,6 +287,26 @@ describe('auth-mode agent access gate', () => {
     expect(mocks.sendNotification).toHaveBeenCalledTimes(1)
     const [target] = mocks.sendNotification.mock.calls[0] as unknown as [{ endpoint: string }]
     expect(target.endpoint).toBe('https://push/b')
+  })
+
+  it.each([
+    [{ kind: 'agent', parentSessionId: 'main' }, 'sideChatId=child'],
+    [{ kind: 'teammate', parentMessageUuid: 'discussion' }, 'threadMessageId=discussion'],
+  ] as const)('keeps the exact %o discussion and reply on a web push click', async (threadTarget, expected) => {
+    mocks.listPushSubscriptionsForAgentMembers.mockReturnValue([makeSubscription({ userId: 'user-b' })])
+    const row = {
+      agentSlug: 'agent-x',
+      sessionId: threadTarget.kind === 'agent' ? 'child' : 'main',
+      messageUuid: 'a&b#c',
+      threadTarget,
+    }
+    await channel.deliver(makeEvent({
+      ...row, type: 'session_mention', recipientUserId: 'user-b', navigatePath: notificationPath(row),
+    }))
+    const payload = JSON.parse(mocks.sendNotification.mock.calls[0][1] as unknown as string)
+    expect(payload.notification.navigate).toBe(
+      'https://host.tailnet.ts.net/agents/agent-x/sessions/main?' + expected + '&threadReplyId=a%26b%23c',
+    )
   })
 
   it("opens a mention on the message it tags, the id encoded once", async () => {

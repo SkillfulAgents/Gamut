@@ -64,7 +64,7 @@ A session is registered (an entry with metadata, no transcript) a moment before 
 
 The file is the index's portable form (`services/session-metadata-file.ts`). Its only runtime reader is the local actor, which takes in one it finds in the workspace before it first uses the index (`beforeFirstUse`, once per workspace).
 
-- **A full export** takes in a file still in the workspace first, then writes it into the archive from the index, each entry carrying `lastActivityAt`. Nothing is written into the workspace.
+- **A full export** takes in a file still in the workspace first, then writes it into the archive from the index, each entry carrying `lastActivityAt`. It includes only transcripts that were in that snapshot. This keeps a side chat created during export from arriving on import without its parent link and transcript boundary. Nothing is written into the workspace.
 - **A full import** takes the archive's file into the new agent's index and removes it from the workspace. `lastActivityAt` is trusted, since an extracted transcript's mtime is the time of the import; a transcript the file does not mention is statted when first listed. A template import never carries the file.
 - **A workspace from an older build** has one. Data migration `0010-import-session-metadata` takes every local agent's file into its index and removes it. It reads only the file; the transcripts are statted by the first listing. While some agent's could not be taken in (an error, or a workspace with nothing in it, which is how one whose volume is not mounted looks), the migration answers `'incomplete'`, is not recorded, and runs again on the next boot. The actor's own check covers a file that appears later: a volume mounted after boot, an import that stopped before taking its file in, or a file an older build wrote after a downgrade.
 
@@ -74,7 +74,7 @@ Ingesting never replaces metadata the index already holds, so running it again o
 
 An agent used to read its sessions' names from the file, and could rename one by editing it. The file is gone from the workspace, so the session helpers in its container (`agent-container/bin`) ask the host instead, at `/api/x-agent/sessions`, with the agent's own proxy token (`SUPERAGENT_HOST_API_URL` and `PROXY_TOKEN` are in every tool call's environment):
 
-- `GET /` answers the names of the caller's sessions. `list-sessions.py` headlines each session with it, and falls back to first messages, saying why, when the host cannot be reached.
+- `GET /` returns names and the IDs of ordinary transcripts, including unnamed sessions. The history helpers filter by ID before reading files so a side chat cannot appear through search, a prefix, `latest` or a full read. They stop if a configured host cannot identify eligible transcripts.
 - `PATCH /:sessionId` renames one. It takes a name and nothing else: how a session was started and who started it are not the agent's to say, which the file never enforced.
 - `DELETE /:sessionId` deletes one, through `deleteSessionAndRecords()`, the same function the app's own delete uses, so the notifications, unread marks and pending wake go with it. A session that is running or waiting for input is refused, which covers the one the agent is in.
 
@@ -87,3 +87,45 @@ To look at an agent's session metadata by hand, an admin reads `GET /api/debug/a
 - A test file that builds local session stores or real actors needs a place for the index. With a database: `perTestDatabase()` (`db/testing/per-test-database.ts`). Without one: mock `db-session-index-storage` with `inMemorySessionIndexModule()`.
 - A test that drives live sessions with the session service mocked usually mocks `services/session-activity` too. Recording activity stores it in the background, and a background failure (no database, or one closed by the test's teardown) fails a test run by design.
 - `perf/` pins the file operations of the session routes under a simulated network volume. Tighten a budget in the same change that earns it.
+
+## Side chats
+
+A discussion has its own ID and a fixed source message in the main session. Several discussions can share the same source. The first saved reply captures the runtime settings from main. Opening the drawer alone creates nothing. When a person mentions the agent, the host links an agent session to that discussion and records a receipt for the first question.
+
+The source can be a human message or an agent answer. A native fork can include later turns through the latest safe completed turn at send time. The container verifies the inclusive boundary. When no safe boundary exists, the host prepares an empty child with a null boundary and sends the answer and a limited excerpt of recent visible activity. An older image that cannot prepare the reserved ID fails before delivery. Restart the agent on a compatible image to continue. Runs are independent and share the same agent workspace and tool effects.
+
+The host reserves every child in the index before copying a transcript. The preparing phase can be retried because delivery has not started. After delivery may have started, a retry needs proof of the exact first question in the child transcript. An unconfirmed child stays hidden. The human reply stays visible. A missing acknowledgment leaves delivery uncertain. Check the original receipt and never submit a new request ID automatically. Parent deletion also removes pending children.
+
+### Drawer API
+
+Use `/api/agents/:id/sessions/:sessionId/side-chats` with the original main session ID. Creating a sibling always uses this parent. Readers need access to the parent. Sending, renaming and stopping require agent user access. Deleting requires agent admin access.
+
+| Request relative to the collection | Behavior |
+| --- | --- |
+| GET with `projection=anchors` | Returns child and discussion IDs, source and latest message IDs, reply count and any unread agent count for this viewer. Main groups them once to count siblings. No live state or rosters. |
+| GET | Fetch a single `childId` or filter by `anchorMessageUuid` or `search`. Page with `cursor` and `limit`. The drawer receives `chats` and `nextCursor`. Only list pages fetch participant names. |
+| GET `/:childId/messages` | Use the main transcript page, delta and media-reference protocol. The actor verifies the accepted first question as a lower bound before returning rows or media. A cold read can scan back to find the boundary. A warm read verifies the cached offset. The agent reader reuses the same boundary even if the SDK merged the first two sends. |
+| GET `/:childId/stream` | Follow this conversation with SSE. Supply `Last-Event-ID` on reconnect. Refresh the drawer list on parent `side_chats_updated` events and reconnect. |
+| POST `/:childId/read` | Send `{ throughMessageUuid }` when the newest reply is visible. A 409 means refresh before advancing the viewer's read position. |
+| PATCH `/:childId` | Rename with `{ name }`. Deleting the parent removes its discussions and their child sessions together. |
+| POST `/:childId/interrupt` | Stop only this child. |
+
+### Discussion replies
+
+Use `POST /threads/:discussionId/replies` under the main session for every reply. Send `{ anchorMessageUuid, requestId, text, invokeAgent }`. Generate a fresh discussion UUID per sibling and a fresh request UUID per intentional reply. Reuse both on retry. A new reply returns 201 and a replay returns 200. The field `parentMessageUuid` holds the discussion ID.
+
+A new reply to an agent answer starts with a removable @agent. Opening a saved discussion restores the draft or leaves the composer empty. To bring the agent into a discussion, send `invokeAgent: true` with a matching mention in the prose. Plain replies from any participant queue behind the first request, including while the child starts. If joining fails, those replies stay visible and cannot start a child on their own. Starting a reply with a teammate selected from the mention picker uses main chat’s silent opener. It skips one agent turn, even if the agent is named later. The message remains available as context on a later turn.
+
+A retry preserves the original routing decision. Only a definite failure allows a retry. Resubmitting a pending or uncertain reply checks for acceptance without sending it again. When a tab closes before acknowledgment, the drawer recognizes the same body, filenames and file contents. It reuses the request ID with `recoverUpload: true`. Only the original sender can recover the saved reply. A new upload path cannot change that reply or trigger another agent turn. A delivered reply never starts a second turn. Only the sender can cancel a queued agent request. Its human reply stays visible and later reads identify the canceled request. Each agent request carries its own cutoff for reading earlier discussion messages.
+
+Under the same main session, `GET /threads` returns summaries with a per-person unread count. `GET /threads/:parentMessageUuid` returns the latest 50 replies oldest first and a `before` cursor. Fetch the original message through `/source` if it is outside loaded history. When the drawer has unloaded sources, `GET /threads/source-matches?search=…` checks distinct discussion anchors in one transcript pass and returns matching IDs. Loaded source text stays searchable locally. Post `{ throughReplyId }` to the discussion’s `/read` endpoint when the latest reply becomes visible. The database assigns each reply a stable position. Display order, read progress and in-thread request boundaries all use this position, even if client clocks disagree.
+
+A teammate reply lives outside the agent transcript. Retention removes the parent and children together only when every member is eligible. The actor rechecks recent human activity under the lifecycle locks. An agent cannot delete the parent while a child is running or awaiting input. Notification delivery starts after the reply commits. The inbox retains the discussion ID and target reply ID for teammate replies and the parent session ID for agent threads. Reading main leaves the viewer’s teammate notifications intact.
+
+### Explicit sharing
+
+Use **Reply in main** to attach a removable link to a discussion. The draft sends `sideChatReference` with `version: 2` and `discussionId`. The host verifies the parent and discussion, resolves the source title and stamps the main message UUID. A queued send retains that identity. An unavailable reference returns 409 and leaves the draft editable.
+
+The agent can run `python3 /opt/gamut/bin/read-side-chat.py <parent-message-uuid>` for the latest page, including later replies. Pass the opaque cursor with `--before` for earlier pages. Each read verifies the original main message and resolves the discussion’s current child. This includes a child created after sharing. The reader merges visible agent turns with stored replies and omits duplicate requests. Sibling discussions stay separate. Adding a reply does not start a turn in main.
+
+A live link only changes access to conversation history. Files, memory and tool effects remain shared across the agent workspace.

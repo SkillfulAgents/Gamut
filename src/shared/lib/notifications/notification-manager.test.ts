@@ -821,3 +821,34 @@ describe('signalAutomationRun', () => {
     expect(mocks.apnsSignal).toHaveBeenCalledTimes(1)
   })
 })
+
+it('keeps child completions in the drawer and routes mentions to the parent with the child selected', async () => {
+  mockGetSessionMetadata.mockResolvedValue({ sideChat: { parentSessionId: 'main', pending: false } })
+  await notificationManager.triggerSessionComplete('child', 'agent-x', { responseText: 'Side reply' })
+  expect(mockCreateNotification).not.toHaveBeenCalled()
+  await notificationManager.triggerSessionMention({
+    sessionId: 'child', agentSlug: 'agent-x', messageUuid: 'message',
+    recipientUserId: 'user-b', senderName: 'Dana', text: 'Please look',
+  })
+  expect(mockPublishGlobal).toHaveBeenCalledWith(expect.objectContaining({
+    navigatePath: '/agents/agent-x/sessions/main?sideChatId=child&threadReplyId=message',
+    threadTarget: { kind: 'agent', parentSessionId: 'main' },
+  }))
+})
+
+it('persists and sends the same teammate destination without querying the audience per recipient', async () => {
+  const threadTarget = { kind: 'teammate', parentMessageUuid: 'source' }
+  mockGetSessionMetadata.mockClear()
+  await notificationManager.triggerThreadReply({
+    sessionId: 'main', agentSlug: 'agent-x', parentMessageUuid: 'source', replyId: 'reply',
+    recipientUserIds: ['user-b', 'user-c'], senderName: 'Dana', text: 'Please look',
+  })
+  expect(mockGetSessionMetadata).not.toHaveBeenCalled()
+  for (const recipientUserId of ['user-b', 'user-c']) {
+    const row = { threadTarget, recipientUserId, sessionId: 'main', messageUuid: 'reply' }
+    expect(mockCreateNotification).toHaveBeenCalledWith(expect.objectContaining(row))
+    expect(mockPublishGlobal).toHaveBeenCalledWith(expect.objectContaining({
+      ...row, navigatePath: '/agents/agent-x/sessions/main?threadMessageId=source&threadReplyId=reply',
+    }))
+  }
+})

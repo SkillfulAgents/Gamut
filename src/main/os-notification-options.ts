@@ -1,4 +1,20 @@
-import type { NotificationConstructorOptions } from 'electron'
+import type { NotificationConstructorOptions, WebContents } from 'electron'
+import { threadNotificationSchema } from '@shared/lib/notifications/notification-destination'
+
+// A notification can outlive the renderer that posted it. A thread click
+// carries its own navigation target, so deliver exactly one event to the
+// current window or leave it for the renderer's mount-time flush.
+export function dispatchThreadClick(
+  context: unknown,
+  renderer: Pick<WebContents, 'send' | 'isLoading'> | null,
+  queue: (event: { type: 'click'; context: unknown }) => void,
+) {
+  if (!threadNotificationSchema.safeParse(context).success) return false
+  const event = { type: 'click' as const, context }
+  if (!renderer || renderer.isLoading()) queue(event)
+  else renderer.send('notification-event', event)
+  return true
+}
 
 /** What the renderer and the notification stream attach to an OS notification. */
 interface OsNotificationContext {

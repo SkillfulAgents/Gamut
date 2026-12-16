@@ -28,7 +28,8 @@ export interface NotificationEvent {
   actionContext?: Record<string, unknown>
   /** A targeted notification (a mention, or one for a session's participants): every channel delivers it to this user only. */
   recipientUserId?: string
-  /** The message a mention tags, so a click lands on it. */
+  threadTarget?: import('@shared/lib/notifications/notification-destination').ThreadTarget
+  /** The transcript message or teammate reply a click lands on. */
   messageUuid?: string
 }
 

@@ -722,6 +722,11 @@ vi.mock('@shared/lib/services/session-unread-service', () => ({
   deleteSessionUnreadMarks: vi.fn(() => Promise.resolve(0)),
 }))
 
+vi.mock('@shared/lib/session-threads/thread-service', () => ({
+  deleteSessionThreads: vi.fn(() => Promise.resolve()),
+  deleteAgentThreadsStatements: vi.fn(() => []),
+}))
+
 vi.mock('@shared/lib/services/todo-service', () => ({
   unlinkTodosFromSessions: vi.fn(() => Promise.resolve()),
 }))
@@ -1007,6 +1012,7 @@ function unreadPreviews(sessionsByAgent: Map<string, Set<string>>): Map<string, 
   ]))
 }
 import { markSessionUnread, clearSessionUnread, getSessionIdsMarkedUnread, getSessionIdsMarkedUnreadByAgents, deleteSessionUnreadMarks } from '@shared/lib/services/session-unread-service'
+import { deleteSessionThreads } from '@shared/lib/session-threads/thread-service'
 import { unlinkTodosFromSessions } from '@shared/lib/services/todo-service'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { userInputRequestManager } from '@shared/lib/agent-actor/testing/routers/request-manager'
@@ -6473,6 +6479,40 @@ describe('GET /:id/sessions/:sessionId/subagent/:agentId/messages', () => {
     vi.mocked(readJsonl).mockResolvedValue([])
   })
 
+  it('uses only the scoped child for subagent inventory, transcript and media', async () => {
+    const actor = agentRegistry.get('test-agent')
+    const spies = [
+      vi.spyOn(actor.sessions, 'isSideChat').mockImplementation(async id => id === 'child'),
+      vi.spyOn(actor.sessions, 'metadata').mockImplementation(async id => id === 'child' ? {
+        sideChat: { parentSessionId: 'main', anchorMessageUuid: crypto.randomUUID(), pending: false },
+      } : null),
+      vi.spyOn(actor.sessions, 'fileRealPathWithinAgent').mockResolvedValue(true),
+    ]
+    const inventory = vi.spyOn(actor.sessions, 'subagents').mockResolvedValue([{ id: 'sub-1' }])
+    const page = vi.spyOn(actor.messages, 'page').mockResolvedValue({ messages: [], nextCursor: null })
+    const media = vi.spyOn(actor.messages, 'media').mockResolvedValue(undefined)
+    vi.mocked(decodeMediaRef).mockReturnValue({ v: 1, u: 'u-1', o: 10, s: 100, l: 200, h: 'fp' })
+    const base = '/api/agents/test-agent/sessions/'
+    const scope = base + 'main/side-chats/child'
+    try {
+      for (const suffix of ['/subagents', '/subagent/sub-1/messages?limit=20', '/subagent/sub-1/media/ref']) {
+        expect((await getReq(app, base + 'other/side-chats/child' + suffix)).status).toBe(404)
+        expect((await getReq(app, base + 'child' + suffix)).status).toBe(404)
+      }
+      expect(inventory).not.toHaveBeenCalled()
+      expect(page).not.toHaveBeenCalled()
+      expect(media).not.toHaveBeenCalled()
+      expect((await getReq(app, scope + '/subagents')).status).toBe(200)
+      expect(inventory).toHaveBeenCalledWith('child')
+      expect((await getReq(app, scope + '/subagent/sub-1/messages?limit=20')).status).toBe(200)
+      expect(page).toHaveBeenCalledWith('child', expect.objectContaining({ subagent: { subagentId: 'sub-1' } }))
+      expect((await getReq(app, scope + '/subagent/sub-1/media/ref')).status).toBe(410)
+      expect(media).toHaveBeenCalledWith('child', expect.anything(), expect.anything(), { subagentId: 'sub-1' })
+    } finally {
+      for (const spy of [...spies, inventory, page, media]) spy.mockRestore()
+    }
+  })
+
   it('returns the transformed transcript as a parseable JSON array', async () => {
     vi.mocked(readJsonl).mockResolvedValue([
       { type: 'user', message: { role: 'user', content: 'hi' } },
@@ -6580,6 +6620,16 @@ describe('DELETE /:id/sessions/:sessionId', () => {
 
     expect(res.status).toBe(204)
     expect(deleteSessionUnreadMarks).toHaveBeenCalledWith('test-agent', ['sess-1'])
+  })
+
+  it('removes the threads on the deleted session', async () => {
+    // Nothing could open them again once the session is gone.
+    vi.mocked(deleteSession).mockResolvedValue(true)
+
+    const res = await deleteReq(app, URL)
+
+    expect(res.status).toBe(204)
+    expect(deleteSessionThreads).toHaveBeenCalledWith('test-agent', ['sess-1'])
   })
 
   it('lets go of the deleted session on every Todo board', async () => {
@@ -8095,6 +8145,29 @@ describe('cancel queued message — DELETE /:id/sessions/:sessionId/queued-messa
     withdrawSessionMentions = vi.spyOn(notificationManager, 'withdrawSessionMentions').mockResolvedValue()
   })
   afterEach(() => withdrawSessionMentions.mockRestore())
+
+  it('checks ownership before canceling a queued thread invocation', async () => {
+    const actor = agentRegistry.get('test-agent')
+    const cancel = vi.spyOn(await import('./session-threads'), 'cancelThreadQueueEntry').mockResolvedValue(null)
+    const spies = [
+      cancel,
+      vi.spyOn(actor.sessions, 'isSideChat').mockImplementation(async id => id === 'child'),
+      vi.spyOn(actor.sessions, 'metadata').mockImplementation(async id => id === 'child' ? {
+        sideChat: { parentSessionId: 'main', anchorMessageUuid: crypto.randomUUID(), pending: false },
+      } : null),
+    ]
+    try {
+      const url = URL.replace('sess-1', 'main/side-chats/child')
+      expect((await deleteReq(app, url)).status).toBe(404)
+      expect(cancel).toHaveBeenCalledWith(expect.anything(), 'main', 'child', UUID)
+      cancel.mockResolvedValue(true)
+      expect(await (await deleteReq(app, url)).json()).toEqual({ cancelled: true })
+      expect(mockCancelQueuedMessage).not.toHaveBeenCalled()
+      expect(withdrawSessionMentions).not.toHaveBeenCalled()
+    } finally {
+      for (const spy of spies) spy.mockRestore()
+    }
+  })
 
   it('forwards to the container and returns cancelled: true', async () => {
     mockCancelQueuedMessage.mockResolvedValue(true)
@@ -12504,6 +12577,43 @@ describe('run-script and computer-use decisions run through the actor', () => {
     expect(await computerUsePermissionManager.checkPermission('test-agent', 'list_apps_windows')).toBe('granted')
   })
 
+  it('approves and releases the app in the requesting thread, never through another parent or sibling', async () => {
+    const host = machine({ output: 'ok' })
+    const actor = agentRegistry.get('test-agent')
+    const children = new Set(['sess-1', 'sibling', 'pending'])
+    vi.spyOn(actor.sessions, 'isSideChat').mockImplementation(async id => children.has(id))
+    vi.spyOn(actor.sessions, 'metadata').mockImplementation(async id => children.has(id) ? {
+      sideChat: { parentSessionId: 'parent', anchorMessageUuid: crypto.randomUUID(), pending: id === 'pending' },
+    } : null)
+    const release = vi.spyOn(actor.inputs.computerUse, 'releaseApp')
+    const path = (scope: string) => '/api/agents/test-agent/sessions/' + scope + '/computer-use'
+    const approval = {
+      toolUseId: 'thread-use', method: 'click', params: {}, appName: 'Calculator',
+      permissionLevel: 'use_application', grantType: 'timed',
+    }
+    const permission = () => computerUsePermissionManager.checkPermission('test-agent', 'use_application', 'Calculator')
+    park('thread-use', 'computer_use')
+    for (const scope of ['sess-1', 'other/side-chats/sess-1', 'parent/side-chats/pending']) {
+      expect((await postJson(app, path(scope), approval)).status).toBe(404)
+      expect((await postJson(app, path(scope) + '/revoke', {})).status).toBe(404)
+    }
+    expect((await postJson(app, path('parent/side-chats/sibling'), approval)).status).toBe(404)
+    expect(host).not.toHaveBeenCalledWith('computerUse', expect.anything())
+    expect(release).not.toHaveBeenCalled()
+    const child = path('parent/side-chats/sess-1')
+    expect((await postJson(app, child, approval)).status).toBe(200)
+    expect(host).toHaveBeenCalledWith('computerUse', expect.objectContaining({
+      caller: { agentSlug: 'test-agent', sessionId: 'sess-1' },
+    }))
+    expect(await permission()).toBe('granted')
+    const result = await postJson(app, child + '/revoke', {})
+    expect(result.status).toBe(200)
+    expect(await result.json()).toEqual({ success: true, revoked: 'Calculator' })
+    expect(release).toHaveBeenCalledExactlyOnceWith('sess-1')
+    expect(await permission()).toBe('prompt_needed')
+    expect(mockLiveSessions.emit).toHaveBeenCalledWith('test-agent', 'sess-1', { type: 'computer_use_app_changed', app: null })
+  })
+
   it('computer-use: answers 428 with the permissions, runs nothing and leaves the request open', async () => {
     const permissions = { accessibility: false, screen_recording: true }
     const host = machine({ permissions })
@@ -12652,6 +12762,34 @@ describe('cross-agent session scoping', () => {
   })
 
   describe('POST /sessions/:sessionId/interrupt', () => {
+    it('stops only a committed child under its actual parent and forwards the requested scope', async () => {
+      const actor = agentRegistry.get(ATTACKER)
+      const stop = vi.spyOn(actor.messages, 'stop').mockResolvedValue({
+        path: 'interrupted', interrupted: true, processKept: false, escalated: false,
+      })
+      const spies = [
+        stop,
+        vi.spyOn(actor.sessions, 'isKnown').mockResolvedValue(true),
+        vi.spyOn(actor.sessions, 'isSideChat').mockImplementation(async id => id === 'child' || id === 'pending'),
+        vi.spyOn(actor.sessions, 'metadata').mockImplementation(async id => id === 'child' || id === 'pending' ? {
+          sideChat: { parentSessionId: OWN_SESSION, anchorMessageUuid: crypto.randomUUID(), pending: id === 'pending' },
+        } : null),
+      ]
+      try {
+        const interrupt = (path: string) => postJson(app, url(path, '/interrupt'), { scope: 'all' })
+        for (const path of ['child', 'other/side-chats/child', OWN_SESSION + '/side-chats/pending']) {
+          expect((await interrupt(path)).status).toBe(404)
+        }
+        expect(stop).not.toHaveBeenCalled()
+        expect((await interrupt(OWN_SESSION + '/side-chats/child')).status).toBe(200)
+        expect(stop).toHaveBeenCalledExactlyOnceWith('child', {
+          scope: 'all', escalateUntracked: true, denyReviews: true,
+        })
+      } finally {
+        for (const spy of spies) spy.mockRestore()
+      }
+    })
+
     it('404s on a foreign session and never marks it interrupted', async () => {
       const res = await postJson(app, url(VICTIM_SESSION, '/interrupt'), {})
 

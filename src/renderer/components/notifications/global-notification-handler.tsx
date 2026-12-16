@@ -1,3 +1,5 @@
+import { notificationDestination, threadNotificationSchema } from '@shared/lib/notifications/notification-destination'
+import { isViewingThread } from '../threads/use-visible-thread-read'
 import { invalidatePendingUserRequests } from '@renderer/lib/pending-request-cache'
 import { invalidateSnapshot } from '@renderer/lib/query-snapshot'
 import { readPlatformNotifications } from '@renderer/lib/platform-notification-read-cache'
@@ -52,6 +54,7 @@ import { PRESENCE_CHANGED_EVENT, presenceChangedEventSchema } from '@shared/lib/
 import { createInvalidationCoalescer } from '@renderer/lib/invalidation-coalescer'
 import type { UserSettingsData } from '@shared/lib/services/user-settings-service'
 import {
+  osNotificationContext,
   NotificationActionContextSchema,
   NotificationEventSchema,
   NotificationActionsArraySchema,
@@ -176,6 +179,12 @@ export function GlobalNotificationHandler() {
     const eventResult = NotificationEventSchema.safeParse(rawEvent)
     if (!eventResult.success) return
     const event = eventResult.data
+
+    const thread = threadNotificationSchema.safeParse(event.context)
+    if (thread.success && event.type === 'click') {
+      void navigate({ to: '/agents/$slug/sessions/$sessionId', ...notificationDestination(thread.data) })
+      return
+    }
 
     // Mark the DB notification as read on ANY interaction (body click or
     // action button) — otherwise the unread badge keeps counting events
@@ -414,7 +423,11 @@ export function GlobalNotificationHandler() {
             if (agentSlug && !canAccessAgentRef.current(agentSlug)) break
 
             const notificationSessionId = data.sessionId as string | undefined
-            const isViewingNotificationSession = notificationSessionId === selectedSessionIdRef.current
+            const thread = threadNotificationSchema.safeParse(data)
+            const isViewingNotificationSession = thread.success
+              ? resolveRouteAgentId(selectedAgentRef.current ?? undefined, queryClient.getQueryData<ApiAgent[]>(['agents'])) === thread.data.agentSlug
+                && isViewingThread(thread.data.threadTarget, thread.data.sessionId, selectedSessionIdRef.current)
+              : notificationSessionId === selectedSessionIdRef.current
             const isTabVisible = document.visibilityState === 'visible'
 
             const notificationType = data.notificationType as string | undefined
@@ -432,7 +445,7 @@ export function GlobalNotificationHandler() {
             const notifyWhenUnfocused =
               userSettingsRef.current?.notifications?.notifyWhenUnfocused === true
             const isAppActive =
-              notificationType === 'session_waiting' || notificationType === 'session_mention' || notifyWhenUnfocused
+              thread.success || notificationType === 'session_waiting' || notificationType === 'session_mention' || notifyWhenUnfocused
                 ? isTabVisible && document.hasFocus()
                 : isTabVisible
 
@@ -475,19 +488,7 @@ export function GlobalNotificationHandler() {
               const actions = actionsResult.success && actionsResult.data.length > 0
                 ? actionsResult.data
                 : undefined
-              const baseContext = (data.actionContext as Record<string, unknown> | undefined) ?? {}
-              // Always carry agentSlug/sessionId in context so clicking the
-              // notification navigates to the right place (otherwise main just
-              // focuses the window and drops the user on the homepage). Also
-              // carry notificationId so the dispatcher can mark the DB record
-              // as read when the user interacts with the OS notification.
-              const context = {
-                ...baseContext,
-                agentSlug: agentSlug ?? baseContext.agentSlug,
-                sessionId: notificationSessionId ?? baseContext.sessionId,
-                notificationId: data.notificationId ?? baseContext.notificationId,
-                messageUuid: data.messageUuid,
-              }
+              const context = osNotificationContext(data)
               // Web Notifications have no context round-trip — wire the click
               // straight to the platform detail route (Electron routes the
               // click through dispatchNotificationEvent instead).
@@ -502,9 +503,11 @@ export function GlobalNotificationHandler() {
                       to: '/notifications/$id',
                       params: { id: platformNotificationId },
                     })
-                : undefined
+                : thread.success
+                  ? () => void navigate({ to: '/agents/$slug/sessions/$sessionId', ...notificationDestination(thread.data) })
+                  : undefined
               showOSNotification(title, body, onClick, { actions, context })
-            } else if (suppressedByActiveView && typeof data.notificationId === 'string') {
+            } else if (suppressedByActiveView && !thread.success && typeof data.notificationId === 'string') {
               // Popup suppressed because the user is actively viewing this
               // focused session — but the backend still created the DB record.
               // Mark it read here, otherwise the unread badge inflates for a

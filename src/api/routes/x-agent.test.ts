@@ -1252,7 +1252,7 @@ describe('/invoke', () => {
     expect(res.status).toBe(404)
     // Checked against the TARGET, whose container the session would be driven
     // on — not the caller, who never owns it either way.
-    expect(mockSessionIsKnown).toHaveBeenCalledWith(expect.objectContaining({ slug: TARGET_SLUG }), 'third-agent-session')
+    expect(mockSessionIsKnown).toHaveBeenCalledWith(expect.objectContaining({ slug: TARGET_SLUG }), 'third-agent-session', { excludeSideChats: true })
     expect(mockSubscribeToSession).not.toHaveBeenCalled()
     expect(mockMarkSessionActive).not.toHaveBeenCalled()
     expect(mockSendMessage).not.toHaveBeenCalled()
@@ -1940,7 +1940,7 @@ describe('/get-transcript', () => {
     })
 
     expect(res.status).toBe(404)
-    expect(mockSessionIsKnown).toHaveBeenCalledWith(expect.objectContaining({ slug: TARGET_SLUG }), 'third-agent-session')
+    expect(mockSessionIsKnown).toHaveBeenCalledWith(expect.objectContaining({ slug: TARGET_SLUG }), 'third-agent-session', { excludeSideChats: true })
     expect(mockIsSessionActive).not.toHaveBeenCalled()
     expect(mockIsSessionAwaitingInput).not.toHaveBeenCalled()
     expect(mockWaitForIdle).not.toHaveBeenCalled()
@@ -2380,7 +2380,7 @@ describe('display-slug resolution', () => {
     mockListSessions.mockResolvedValue([])
     const res = await authedFetch('/x-agent/get-sessions', { slug: DISPLAY_SLUG })
     expect(res.status).toBe(200)
-    expect(mockListSessions).toHaveBeenCalledWith(expect.objectContaining({ slug: TARGET_ID }))
+    expect(mockListSessions).toHaveBeenCalledWith(expect.objectContaining({ slug: TARGET_ID }), { excludeSideChats: true })
   })
 
   it('returns 404 for a well-formed display slug whose id does not exist', async () => {

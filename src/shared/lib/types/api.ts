@@ -579,6 +579,7 @@ export interface ApiNotification {
   /** Set on a mention: it is this user's alone. */
   recipientUserId?: string | null
   /** The message a mention points at. */
+  threadTarget?: import('@shared/lib/notifications/notification-destination').ThreadTarget | null
   messageUuid?: string | null
   createdAt: Date
   readAt: Date | null

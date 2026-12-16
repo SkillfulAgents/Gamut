@@ -56,6 +56,23 @@ function typeCounts(overrides: Partial<NotificationTypeCounts> = {}): Notificati
 }
 
 describe('optimistic notification reads', () => {
+  it('keeps a discussion mention unread when the parent session opens', async () => {
+    const { client } = seed()
+    const thread: ApiNotification = {
+      ...notification('n2'), type: 'session_mention', threadTarget: { kind: 'teammate', parentMessageUuid: 'discussion' },
+    }
+    client.setQueryData(['notifications', 15, 0], { items: [notification(), thread], total: 2 })
+    client.setQueryData(['notifications', 'unread-count'], { count: 2, mentions: 1 })
+    const pending = deferred()
+    vi.mocked(apiFetch).mockReturnValueOnce(pending.promise)
+    const operation = readNotifications(client, { kind: 'session', sessionId: 's1' })
+    await waitFor(() => expect(page(client).items.map(item => item.isRead)).toEqual([true, false]))
+    expect(client.getQueryData(['notifications', 'unread-count'])).toMatchObject({ count: 1, mentions: 1 })
+    pending.resolve(response())
+    await operation
+    expect(page(client).items[1].isRead).toBe(false)
+  })
+
   it.each([
     { kind: 'session', sessionId: 's1' },
     { kind: 'notification', id: 'n1' },

@@ -3,6 +3,12 @@ import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 import { eq } from 'drizzle-orm'
+import { transcriptPath } from './session-store'
+import { sideChatPrompt, tagSideChatSend } from '@shared/lib/services/side-chat-context'
+import { decodeMediaRef } from '@shared/lib/services/session-media'
+import { addThreadReply } from '@shared/lib/session-threads/thread-service'
+import { prepareReference, readSharedSideChat } from '@shared/lib/services/side-chat-reference'
+import { transcriptSenders } from '@shared/lib/services/message-author-annotation-service'
 import * as schema from '@shared/lib/db/schema'
 import type { AppDatabase } from '@shared/lib/db/drivers/types'
 import { createTestDatabase, type TestDatabase } from '@shared/lib/db/testing/create-test-database'
@@ -26,6 +32,7 @@ const parts = () =>
       createRuntime: () => ({
         isStopping: () => false,
         isStarting: () => false,
+        noteSessionActivity: vi.fn(),
         syncAgentStatus: async () => ({ status: 'stopped', port: null }),
         getCachedInfo: () => ({ status: 'stopped', port: null }),
         getClient: async () => ({ isDefinitelyStopped: async () => true }),
@@ -65,6 +72,102 @@ describe('LocalAgentActor', () => {
 
     expect(actor).toBeInstanceOf(BaseAgentActor)
     await actor.dispose()
+  })
+
+  it('limits thread pages, deltas and media refs to the committed child and its verified question', async () => {
+    await writeAgentDirectory('research')
+    const actor = new LocalAgentActor('research', parts())
+    await actor.ready()
+    try {
+      const parentSessionId = 'parent'
+      const anchorMessageUuid = crypto.randomUUID()
+      const first = crypto.randomUUID()
+      const stamp = new Date().toISOString()
+      const scope = { parentSessionId }
+      await actor.sessions.register(parentSessionId)
+      await actor.sessions.register('child', 'Thread', {
+        creationSetup: { userId: 'alice', requestId: crypto.randomUUID(), initialMessageUuid: first },
+        sideChat: { parentSessionId, anchorMessageUuid, pending: false },
+      })
+      const prompt = sideChatPrompt({ anchorMessageUuid, anchor: 'Parent only', recent: '', afterBoundary: '' }, parentSessionId, 'Question', true)
+      const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(30000)])
+      const tool = (id: string) => [
+        { type: 'assistant', timestamp: stamp, uuid: crypto.randomUUID(),
+          message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'Read', input: {} }] } },
+        { type: 'user', timestamp: stamp, uuid: crypto.randomUUID(),
+          message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id,
+            content: [{ type: 'image', source: { type: 'base64', media_type: 'image/png', data: png.toString('base64') } }] }] } },
+      ]
+      const rows = [...tool('inherited'), { type: 'user', timestamp: stamp, uuid: first, message: { role: 'user', content: prompt } }, ...tool('own')]
+      const path = transcriptPath(actor.store, 'child')
+      await actor.store.files.putDoc(path, rows.map(r => JSON.stringify(r)).join('\n') + '\n')
+      const opts = { limit: 20, media: 'ref' as const }
+      const page = await actor.messages.page('child', { ...scope, ...opts })
+      expect(page.messages.map(m => m.id)).toEqual([first, rows[3].uuid])
+      expect(JSON.stringify(page)).not.toMatch(/inherited|Parent only|AAAAAA/)
+      const delta = await actor.messages.delta('child', { ...scope, after: first, media: 'ref' })
+      expect(delta.messages).toEqual(page.messages)
+      const refOf = (items: typeof page.messages) => {
+        const item = items.find(m => m.type === 'assistant')
+        if (item?.type !== 'assistant') throw new Error('Expected a tool call')
+        const result: unknown = item.toolCalls[0].result
+        if (!Array.isArray(result)) throw new Error('Expected an image block')
+        return decodeMediaRef(result[0].id)!
+      }
+      const own = refOf(page.messages)
+      const inherited = refOf((await actor.messages.page('child', opts)).messages)
+      expect(await actor.messages.media('child', inherited, undefined, scope)).toBeUndefined()
+      const image = await actor.messages.media('child', own, undefined, scope)
+      expect(Buffer.from(await new Response(image!.stream).arrayBuffer())).toEqual(png)
+      expect(await actor.messages.media('child', own, undefined, { parentSessionId: 'other' })).toBeUndefined()
+      await actor.sessions.updateMetadata('child', { sideChat: { ...scope, anchorMessageUuid, pending: true } })
+      expect((await actor.messages.page('child', { ...scope, ...opts })).messages).toEqual([])
+      expect((await actor.messages.delta('child', { ...scope, after: first })).resync).toBe(true)
+      expect(await actor.messages.media('child', own, undefined, scope)).toBeUndefined()
+    } finally {
+      await actor.dispose()
+    }
+  })
+
+  it('keeps a queued live link tied to its author and discussion after materialization', async () => {
+    await writeAgentDirectory('research')
+    const actor = new LocalAgentActor('research', parts())
+    await actor.ready()
+    try {
+      const sessionId = 'parent'
+      const parentMessageUuid = crypto.randomUUID()
+      const messageUuid = crypto.randomUUID()
+      const userId = 'alice'
+      const key = { agentSlug: actor.slug, sessionId, parentMessageUuid }
+      const timestamp = new Date().toISOString()
+      const path = transcriptPath(actor.store, sessionId)
+      await testDb.insert(schema.agents).values({ slug: actor.slug, name: 'Research', createdAt: new Date(), runtime: 'local' })
+      await testDb.insert(schema.user).values({ id: userId, name: 'Alice', email: 'alice@example.com' })
+      await testDb.insert(schema.messageAuthor).values([parentMessageUuid, messageUuid].map(id => ({ id, agentSlug: actor.slug, userId, sessionId })))
+      await actor.store.files.putDoc(path, JSON.stringify({ type: 'user', uuid: parentMessageUuid, sessionId, timestamp, message: { content: 'Question' } }) + '\n')
+      const add = (text: string) => addThreadReply({ ...key, requestId: crypto.randomUUID(), anchorMessageUuid: parentMessageUuid, text, userId, taggedUserIds: [] })
+      await add('Initial reply')
+      const suffix = await prepareReference(actor, sessionId, messageUuid, {
+        version: 2, discussionId: parentMessageUuid,
+      })
+      expect(suffix).toContain('Shared thread v2')
+      await add('Added later')
+      const prompt = tagSideChatSend(messageUuid, 'Review' + suffix)
+      const source_uuid = crypto.randomUUID()
+      await actor.store.files.append(path, JSON.stringify({ type: 'attachment', uuid: crypto.randomUUID(), sessionId, timestamp,
+        attachment: { type: 'queued_command', source_uuid, commandMode: 'prompt', prompt } }) + '\n')
+      const [share] = (await actor.messages.page(sessionId, { limit: 1 })).messages
+      expect(share.id).toBe(messageUuid)
+      expect((await transcriptSenders(actor.slug, sessionId, [share.id])).get(share.id)).toMatchObject({ name: 'Alice' })
+      expect(await readSharedSideChat(actor, sessionId, source_uuid)).toBeNull()
+      expect(await readSharedSideChat(actor, sessionId, messageUuid)).toMatchObject({
+        kind: 'thread', turns: [{ text: 'Initial reply' }, { text: 'Added later' }],
+      })
+      expect(await actor.messages.remove(sessionId, messageUuid)).toBe(true)
+      expect(await readSharedSideChat(actor, sessionId, messageUuid)).toBeNull()
+    } finally {
+      await actor.dispose()
+    }
   })
 
   describe('delete', () => {

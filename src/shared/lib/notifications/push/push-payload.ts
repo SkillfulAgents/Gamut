@@ -16,7 +16,7 @@ export function buildDeclarativePushPayload(
 ): { web_push: 8030; notification: { title: string; body: string; navigate: string } } {
   // eslint-disable-next-line local-rules/no-unhandled-throwing-builtins -- origin is zod-url-validated at the subscribe boundary; per-subscription failures are isolated in the channel
   const navigate = new URL(event.navigatePath, origin)
-  if (event.messageUuid) navigate.searchParams.set('message', event.messageUuid)
+  if (event.messageUuid && !event.threadTarget) navigate.searchParams.set('message', event.messageUuid)
   return {
     web_push: 8030,
     notification: {

@@ -266,6 +266,21 @@ describe('NotificationsView', () => {
     expect(link).toHaveAttribute('data-params', JSON.stringify({ slug: 'bot-1', sessionId: 'sess-42' }))
   })
 
+  it.each([
+    [{ kind: 'agent', parentSessionId: 'main' }, { sideChatId: 'child', threadReplyId: 'reply' }],
+    [{ kind: 'teammate', parentMessageUuid: 'anchor' }, { threadMessageId: 'anchor', threadReplyId: 'reply' }],
+  ] as const)('opens the parent and specific discussion for %o', (threadTarget, search) => {
+    mockNotificationsData = {
+      items: [makeNotification({ id: '1', agentSlug: 'bot-1', threadTarget,
+        sessionId: threadTarget.kind === 'agent' ? 'child' : 'main', messageUuid: 'reply' })],
+      total: 1,
+    }
+    renderWithProviders(<NotificationsView />)
+    const link = screen.getByText('Notification 1').closest('a')
+    expect(link).toHaveAttribute('data-params', JSON.stringify({ slug: 'bot-1', sessionId: 'main' }))
+    expect(link).toHaveAttribute('data-search', JSON.stringify(search))
+  })
+
   it('links a mention to the message it tags', () => {
     mockNotificationsData = {
       items: [makeNotification({ id: '1', type: 'session_mention', agentSlug: 'bot-1', sessionId: 'sess-42', messageUuid: 'msg-7' })],

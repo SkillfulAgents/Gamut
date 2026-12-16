@@ -60,10 +60,20 @@ def _session_path(session_id):
     return "/x-agent/sessions/" + urllib.parse.quote(session_id, safe="")
 
 
-def session_names(timeout=5):
-    """The names of this agent's sessions, by session id."""
-    names = (_request("GET", "/x-agent/sessions", timeout=timeout) or {}).get("names")
-    return names if isinstance(names, dict) else {}
+def session_history(timeout=5):
+    """Resolve eligible files before opening any transcript, including for grep."""
+    if "SUPERAGENT_HOST_API_URL" not in os.environ and "PROXY_TOKEN" not in os.environ:
+        # Standalone use on local transcript fixtures, outside a running agent.
+        return {}, None
+    try:
+        history = _request("GET", "/x-agent/sessions", timeout=timeout)
+    except HostError as error:
+        raise SystemExit(f"Could not check session history: {error}") from None
+    ids = history.get("sessionIds") if isinstance(history, dict) else None
+    if not isinstance(ids, list) or not all(isinstance(value, str) for value in ids):
+        raise SystemExit("Could not check session history: missing or invalid session IDs")
+    names = history.get("names")
+    return (names if isinstance(names, dict) else {}), {f"{value}.jsonl" for value in ids}
 
 
 def rename_session(session_id, name):
@@ -80,3 +90,10 @@ def decide(request, timeout=45):
     The timeout covers the decision model and, when it fails, the summarizer model.
     """
     return _request("POST", "/x-agent/decide", request, timeout=timeout)
+
+
+def side_chat_reference(session_id, message_uuid, before=None):
+    path = _session_path(session_id) + "/side-chat-references/" + urllib.parse.quote(message_uuid, safe="")
+    if before:
+        path += "?" + urllib.parse.urlencode({"before": before})
+    return _request("GET", path)

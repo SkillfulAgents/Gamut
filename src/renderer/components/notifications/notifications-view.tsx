@@ -1,3 +1,4 @@
+import { notificationDestination } from '@shared/lib/notifications/notification-destination'
 import { ArrowRight, Bell, Check, CheckCheck, ChevronLeft, ChevronRight, Loader2, Megaphone } from 'lucide-react'
 import { useMemo, useState, type ReactNode } from 'react'
 import { format, isToday, isYesterday, isThisYear } from 'date-fns'
@@ -154,7 +155,7 @@ function NotificationRow({
   const handleClick = () => {
     // The <AppLink> owns the actual navigation now (real <a href> → web new-tab
     // on cmd-click).
-    if (!notification.isRead) {
+    if (!notification.isRead && !notification.threadTarget) {
       markRead.mutate(notification.id)
     }
   }
@@ -207,8 +208,7 @@ function NotificationRow({
   const link = sessionId ? (
     <AppLink
       to="/agents/$slug/sessions/$sessionId"
-      params={{ slug: notification.agentSlug, sessionId }}
-      search={{ message: notification.messageUuid ?? undefined }}
+      {...notificationDestination(notification)}
       onClick={handleClick}
       className={ROW_CLASS_NAME}
     >

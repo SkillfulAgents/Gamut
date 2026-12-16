@@ -1,3 +1,4 @@
+import { SessionIndex } from '@shared/lib/agent-actor/session-index'
 vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
   (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('test-agent'))
 
@@ -361,6 +362,8 @@ describe('provide-remote-mcp handler', () => {
   let app: ReturnType<typeof createApp>
 
   beforeEach(() => {
+    // This fixture has ordinary sessions and no session-index database.
+    vi.spyOn(SessionIndex.prototype, 'get').mockResolvedValue(null)
     vi.clearAllMocks()
     app = createApp()
     mockInsertValues.mockResolvedValue(undefined)
@@ -475,6 +478,8 @@ describe('Agent Settings remote MCP live sync', () => {
   let app: ReturnType<typeof createApp>
 
   beforeEach(() => {
+    // This fixture has ordinary sessions and no session-index database.
+    vi.spyOn(SessionIndex.prototype, 'get').mockResolvedValue(null)
     vi.clearAllMocks()
     app = createApp()
     mockGetHostApiBaseUrl.mockResolvedValue('http://10.20.107.8:3000')

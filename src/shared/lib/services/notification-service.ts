@@ -10,6 +10,8 @@
  * its recipient: every read for a user applies visibleTo().
  */
 
+import { threadTargetSchema, type ThreadTarget } from '@shared/lib/notifications/notification-destination'
+import { replyIdsThrough } from '@shared/lib/session-threads/thread-service'
 import { db } from '@shared/lib/db'
 import { inList } from '@shared/lib/db/bound-parameters'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
@@ -36,6 +38,7 @@ export interface CreateNotificationParams {
   /** A targeted row: only this user sees it, and its read state is theirs. */
   recipientUserId?: string
   /** The transcript message a targeted row points at. */
+  threadTarget?: ThreadTarget
   messageUuid?: string
 }
 
@@ -150,6 +153,7 @@ export async function createNotification(
     isRead: false,
     recipientUserId: params.recipientUserId ?? null,
     messageUuid: params.messageUuid ?? null,
+    threadTarget: params.threadTarget ?? null,
     createdAt: new Date(),
   }
 
@@ -183,13 +187,14 @@ function visibleRows(userId: string | undefined) {
  * `types` narrows the list to those notification types (the Notifications page filters).
  */
 export async function listNotifications(limit: number = 50, userId?: string, offset: number = 0, types?: readonly NotificationType[]): Promise<Notification[]> {
-  return db
+  const rows = await db
     .select()
     .from(notifications)
     .where(and(visibleRows(userId), ofTypes(types)))
     .orderBy(desc(notifications.createdAt))
     .limit(limit)
     .offset(offset)
+  return rows.map(row => row.threadTarget ? { ...row, threadTarget: threadTargetSchema.parse(row.threadTarget) } : row)
 }
 
 export async function countNotifications(userId?: string, types?: readonly NotificationType[]): Promise<number> {
@@ -429,6 +434,20 @@ export async function markAsRead(notificationId: string, sourceClientId?: string
   return result[0]?.agentSlug ?? null
 }
 
+export async function markThreadNotificationsRead(
+  agentSlug: string, sessionId: string, parentMessageUuid: string, viewerId: string, throughReplyId: string,
+) {
+  const rows = await db.update(notifications).set({ isRead: true, readAt: new Date() })
+    .where(and(
+      eq(notifications.agentSlug, agentSlug),
+      eq(notifications.sessionId, sessionId),
+      eq(notifications.recipientUserId, viewerId),
+      eq(notifications.isRead, false),
+      inArray(notifications.messageUuid, replyIdsThrough({ agentSlug, sessionId, parentMessageUuid }, throughReplyId)),
+    )).returning(changeAudience())
+  publishChanges(rows)
+}
+
 /**
  * Mark all notifications for a session as read.
  * When userId is provided, only marks notifications for agents the user has
@@ -437,6 +456,7 @@ export async function markAsRead(notificationId: string, sourceClientId?: string
 export async function markSessionNotificationsRead(sessionId: string, userId?: string, sourceClientId?: string): Promise<number> {
   const conditions = [
     eq(notifications.sessionId, sessionId),
+    or(isNull(notifications.threadTarget), sql`json_extract(${notifications.threadTarget}, '$.kind') = 'agent'`),
     eq(notifications.isRead, false),
   ]
 

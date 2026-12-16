@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { threadNotificationSchema } from './notification-destination'
 
 /**
  * Schemas for notification action payloads.
@@ -56,6 +57,28 @@ export const NotificationMetadataSchema = z
     sessionId: z.string().min(1).optional(),
   })
   .passthrough()
+
+// The closed-window Electron listener and the renderer receive the same
+// frame. Delivery IDs live outside actionContext, which can be absent for
+// a plain mention. Both paths must round-trip the same click destination.
+const osNotificationFrameSchema = threadNotificationSchema.partial().extend({
+  notificationId: z.string().optional(),
+  actionContext: NotificationMetadataSchema.nullish(),
+})
+
+export function osNotificationContext(frame: unknown) {
+  const parsed = osNotificationFrameSchema.safeParse(frame)
+  if (!parsed.success) return undefined
+  const { actionContext, agentSlug, sessionId, notificationId, messageUuid, threadTarget } = parsed.data
+  return {
+    ...actionContext,
+    agentSlug: agentSlug ?? actionContext?.agentSlug,
+    sessionId: sessionId ?? actionContext?.sessionId,
+    notificationId: notificationId ?? actionContext?.notificationId,
+    messageUuid,
+    threadTarget,
+  }
+}
 
 export const NotificationEventSchema = z.object({
   type: z.enum(['click', 'action']),

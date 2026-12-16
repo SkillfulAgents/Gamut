@@ -70,9 +70,9 @@ export async function pagedMessagesResponse(
   sessionId: string,
   query: MessagesListQuery,
   annotate: (items: TransformedItem[]) => Promise<void>,
-  subagent?: SubagentTranscriptRef,
+  scope?: SubagentTranscriptRef | { parentSessionId: string },
 ): Promise<Response> {
-  const inside = subagent ? { subagent } : {}
+  const inside = scope && 'parentSessionId' in scope ? scope : scope ? { subagent: scope } : {}
   // The renderer aborts superseded refetches; honor that server-side too.
   // The signal threads down to the tail reader so an abandoned request
   // stops paying for transcript reads (multi-second on network volumes)
@@ -128,12 +128,12 @@ export async function mediaResponse(
   c: Context,
   actor: AgentOperations,
   sessionId: string,
-  subagent?: SubagentTranscriptRef,
+  scope?: SubagentTranscriptRef | { parentSessionId: string },
 ): Promise<Response> {
   const ref = decodeMediaRef(c.req.param('ref') ?? '')
   if (!ref) return c.json({ error: 'Invalid media reference' }, 400)
 
-  const blob = await actor.messages.media(sessionId, ref, c.req.raw.signal, subagent)
+  const blob = await actor.messages.media(sessionId, ref, c.req.raw.signal, scope)
   // Deletion and retention rewrite transcripts in place, so a ref the client
   // still holds can address bytes that have moved or gone. Gone for good —
   // the client shows a placeholder rather than retrying.

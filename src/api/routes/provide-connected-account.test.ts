@@ -1,3 +1,4 @@
+import { SessionIndex } from '@shared/lib/agent-actor/session-index'
 import { agentFixture } from '@shared/lib/agent-actor/testing/agent-fixture'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { Hono } from 'hono'
@@ -222,6 +223,8 @@ describe('provide-connected-account handler', () => {
   let app: ReturnType<typeof createApp>
 
   beforeEach(() => {
+    // This fixture has ordinary sessions and no session-index database.
+    vi.spyOn(SessionIndex.prototype, 'get').mockResolvedValue(null)
     vi.clearAllMocks()
     app = createApp()
     mockInsertValues.mockResolvedValue(undefined)
@@ -600,6 +603,8 @@ describe('decline-integration-setup handler', () => {
   })
 
   beforeEach(() => {
+    // This fixture has ordinary sessions and no session-index database.
+    vi.spyOn(SessionIndex.prototype, 'get').mockResolvedValue(null)
     vi.clearAllMocks()
     app = createApp()
     userInputRequestManager.reset()

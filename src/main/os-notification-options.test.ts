@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { osNotificationOptions, reviewIdOf, reviewNotificationId } from './os-notification-options'
+import { describe, expect, it, vi } from 'vitest'
+import { dispatchThreadClick, osNotificationOptions, reviewIdOf, reviewNotificationId } from './os-notification-options'
 
 describe('osNotificationOptions', () => {
   it('turns action labels into buttons', () => {
@@ -49,5 +49,28 @@ describe('reviewIdOf', () => {
     expect(reviewIdOf(undefined)).toBeUndefined()
     expect(reviewIdOf({ kind: 'proxy_review' })).toBeUndefined()
     expect(reviewIdOf({ kind: 'x_agent_review', reviewId: 'r-1' })).toBeUndefined()
+  })
+})
+
+describe('dispatchThreadClick', () => {
+  it('chooses the current renderer at click time, including after reopening', () => {
+    const context = {
+      agentSlug: 'scout', sessionId: 'child', messageUuid: 'reply',
+      threadTarget: { kind: 'agent', parentSessionId: 'main' },
+    }
+    const queue = vi.fn()
+    const renderer = { send: vi.fn(), isLoading: vi.fn(() => true) }
+    const event = { type: 'click', context }
+    expect(dispatchThreadClick(context, null, queue)).toBe(true)
+    expect(queue).toHaveBeenCalledWith(event)
+    expect(dispatchThreadClick(context, renderer, queue)).toBe(true)
+    expect(queue).toHaveBeenCalledTimes(2)
+    expect(renderer.send).not.toHaveBeenCalled()
+    renderer.isLoading.mockReturnValue(false)
+    expect(dispatchThreadClick(context, renderer, queue)).toBe(true)
+    expect(renderer.send).toHaveBeenCalledWith('notification-event', event)
+    expect(dispatchThreadClick({ agentSlug: 'scout', sessionId: 'main' }, renderer, queue)).toBe(false)
+    expect(renderer.send).toHaveBeenCalledTimes(1)
+    expect(queue).toHaveBeenCalledTimes(2)
   })
 })

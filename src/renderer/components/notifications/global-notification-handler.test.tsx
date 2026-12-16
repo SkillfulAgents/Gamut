@@ -33,7 +33,7 @@ vi.stubGlobal('EventSource', MockEventSource)
 
 vi.mock('@renderer/lib/env', () => ({
   getApiBaseUrl: () => 'http://localhost:3000',
-  isElectron: () => false,
+  isElectron: vi.fn(() => false),
 }))
 
 vi.mock('@renderer/lib/os-notifications', () => ({
@@ -299,6 +299,114 @@ describe('GlobalNotificationHandler — pending-request SSE pathway', () => {
       'Dana Lee mentioned you', 'look at this', undefined,
       expect.objectContaining({ context: expect.objectContaining({ sessionId: 'sess-1', messageUuid: 'msg-7' }) }),
     )
+  })
+
+  it('keeps a teammate reply unread in main and opens its actual drawer on click', async () => {
+    const { showOSNotification } = await import('@renderer/lib/os-notifications')
+    const { useRouteLocation } = await import('@renderer/router/use-route-location')
+    vi.mocked(useRouteLocation).mockReturnValue({
+      view: { kind: 'session', id: 'main' }, selectedAgentSlug: 'my-agent',
+    } as unknown as ReturnType<typeof useRouteLocation>)
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
+    render(<QueryClientProvider client={queryClient}><GlobalNotificationHandler /></QueryClientProvider>)
+    simulateSSEMessage(getLatestEventSource(), {
+      type: 'os_notification', notificationType: 'session_mention', notificationId: 'n1',
+      sessionId: 'main', agentSlug: 'my-agent', title: 'Reply', body: 'Update', messageUuid: 'r1',
+      threadTarget: { kind: 'teammate', parentMessageUuid: 'm1' },
+    })
+    const click = vi.mocked(showOSNotification).mock.lastCall?.[2]
+    expect(click).toBeTypeOf('function')
+    click?.()
+    expect(mockNavigate).toHaveBeenCalledWith({
+      to: '/agents/$slug/sessions/$sessionId', params: { slug: 'my-agent', sessionId: 'main' },
+      search: { threadMessageId: 'm1', threadReplyId: 'r1' },
+    })
+  })
+
+  it.each([
+    { kind: 'teammate', sessionId: 'main', notificationType: 'session_mention', threadTarget: { kind: 'teammate', parentMessageUuid: 'd1' } },
+    { kind: 'agent', sessionId: 'child', notificationType: 'session_waiting', threadTarget: { kind: 'agent', parentSessionId: 'main' } },
+  ])('suppresses only the focused, visible $kind discussion and leaves read receipts to the drawer', async target => {
+    const { showOSNotification } = await import('@renderer/lib/os-notifications')
+    const { apiFetch } = await import('@renderer/lib/api')
+    const { useRouteLocation } = await import('@renderer/router/use-route-location')
+    vi.mocked(showOSNotification).mockClear()
+    vi.mocked(apiFetch).mockClear()
+    queryClient.setQueryData(['agents'], [{ slug: 'my-agent', displaySlug: 'display-agent' }])
+    vi.mocked(useRouteLocation).mockReturnValue({
+      view: { kind: 'session', id: 'main' }, selectedAgentSlug: 'display-agent',
+    } as unknown as ReturnType<typeof useRouteLocation>)
+    const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    const { getByTestId } = render(
+      <QueryClientProvider client={queryClient}>
+        <GlobalNotificationHandler />
+        <div data-testid="drawer" data-active-discussion="d1" data-child-session="child" />
+      </QueryClientProvider>,
+    )
+    const drawer = getByTestId('drawer')
+    Object.defineProperties(drawer, { clientHeight: { value: 200 }, scrollHeight: { value: 500 } })
+    drawer.scrollTop = 300
+    const event = {
+      type: 'os_notification', notificationId: 'n1', agentSlug: 'my-agent', title: 'Reply', body: 'Update',
+      ...target,
+    }
+    const send = (changes = {}) => simulateSSEMessage(getLatestEventSource(), { ...event, ...changes })
+    send()
+    expect(showOSNotification).not.toHaveBeenCalled()
+    send(target.kind === 'teammate'
+      ? { threadTarget: { kind: 'teammate', parentMessageUuid: 'd2' } }
+      : { sessionId: 'other-child' })
+    send({ agentSlug: 'other-agent' })
+    send(target.kind === 'teammate'
+      ? { sessionId: 'other-parent' }
+      : { threadTarget: { kind: 'agent', parentSessionId: 'other-parent' } })
+    expect(showOSNotification).toHaveBeenCalledTimes(3)
+    focus.mockReturnValue(false)
+    send()
+    focus.mockReturnValue(true)
+    visibility.mockReturnValue('hidden')
+    send()
+    visibility.mockReturnValue('visible')
+    drawer.scrollTop = 0
+    send()
+    drawer.scrollTop = 300
+    delete drawer.dataset.activeDiscussion
+    send()
+    expect(showOSNotification).toHaveBeenCalledTimes(7)
+    await Promise.resolve()
+    expect(apiFetch).not.toHaveBeenCalled()
+  })
+
+  it('drains a queued native thread click directly into the drawer without a generic read', async () => {
+    const { isElectron } = await import('@renderer/lib/env')
+    const { apiFetch } = await import('@renderer/lib/api')
+    const { osNotificationContext } = await import('@shared/lib/notifications/notification-action-schema')
+    const context = osNotificationContext({
+      agentSlug: 'agent', sessionId: 'child', notificationId: 'n1', messageUuid: 'reply',
+      threadTarget: { kind: 'agent', parentSessionId: 'parent' },
+    })
+    vi.mocked(isElectron).mockReturnValue(true)
+    vi.mocked(apiFetch).mockClear()
+    mockNavigate.mockClear()
+    const original = Object.getOwnPropertyDescriptor(window, 'electronAPI')
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
+      flushPendingNotificationEvents: async () => ({ events: [{ type: 'click', context }], navigations: [] }),
+    } })
+    try {
+      render(<QueryClientProvider client={queryClient}><GlobalNotificationHandler /></QueryClientProvider>)
+      await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith({
+        to: '/agents/$slug/sessions/$sessionId', params: { slug: 'agent', sessionId: 'parent' },
+        search: { sideChatId: 'child', threadReplyId: 'reply' },
+      }))
+      expect(mockNavigate).toHaveBeenCalledOnce()
+      expect(apiFetch).not.toHaveBeenCalled()
+    } finally {
+      vi.mocked(isElectron).mockReturnValue(false)
+      if (original) Object.defineProperty(window, 'electronAPI', original)
+      else Reflect.deleteProperty(window, 'electronAPI')
+    }
   })
 
   // For chattier types (chat-integration, session-complete) we keep the

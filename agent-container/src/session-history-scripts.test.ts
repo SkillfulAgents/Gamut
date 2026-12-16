@@ -538,7 +538,7 @@ describeWithPython('session-history helper scripts', () => {
         req.on('end', () => {
           const call = { method: req.method!, url: req.url!, authorization: req.headers.authorization, body: raw ? JSON.parse(raw) : undefined };
           calls.push(call);
-          const answer = respond?.(call) ?? (call.method === 'GET' ? { status: 200, body: { names } }
+          const answer = respond?.(call) ?? (call.method === 'GET' ? { status: 200, body: { names, sessionIds: ['eeeeeeee-5555', 'ffffffff-6666'] } }
             : call.method === 'PATCH' ? { status: 200, body: { id: 'x', name: (call.body as { name: string }).name } }
             : { status: 204 });
           res.writeHead(answer.status, { 'Content-Type': 'application/json' });
@@ -596,31 +596,43 @@ describeWithPython('session-history helper scripts', () => {
       expect(rows).toEqual([expect.objectContaining({ session_id: 'eeeeeeee-5555', name: 'Pricing decision', first_user_message: 'first thing I typed' })]);
     });
 
-    it('still lists, by first message and saying why, when the app refuses or cannot be reached', async () => {
-      writeSession('eeeeeeee-5555', userText('u1', 'first thing I typed'));
-      respond = () => ({ status: 500, body: { error: 'Index unavailable' } });
+    it('filters before grep, latest, prefix resolution and explicit full reads', async () => {
+      writeSession('eeeeeeee-5555', userText('u1', 'ordinary'));
+      writeSession('eeeeeeee-0000', userText('u1', 'inherited secret'));
+      respond = () => ({ status: 200, body: { names, sessionIds: ['eeeeeeee-5555'] } });
 
-      const refused = await list();
-      expect(refused.code).toBe(0);
-      expect(refused.stdout).toContain('first thing I typed');
-      expect(refused.stdout).toContain('Session names are missing (Index unavailable (HTTP 500))');
+      expect(JSON.parse((await list(['--json', '--grep', 'secret'])).stdout)).toEqual([]);
+      for (const id of ['latest', 'eeeeeeee']) {
+        const { stdout, code } = await runWithApp(READ, [id, '--dir', sessionsDir]);
+        expect(code).toBe(0);
+        expect(stdout).toContain('ordinary');
+        expect(stdout).not.toContain('secret');
+      }
+      const hidden = await runWithApp(READ, ['eeeeeeee-0000', '--full', '--allow-current', '--dir', sessionsDir]);
+      expect(hidden.code).not.toBe(0);
+      expect(hidden.stdout).toBe('');
+    });
 
-      const unreachable = await list([], { SUPERAGENT_HOST_API_URL: 'http://127.0.0.1:1/api' });
-      expect(unreachable.code).toBe(0);
-      expect(unreachable.stdout).toContain('first thing I typed');
-      expect(unreachable.stdout).toContain('Session names are missing (The app could not be reached');
-
-      // --json stays JSON, note or no note.
-      expect(JSON.parse((await list(['--json'])).stdout)).toHaveLength(1);
+    it('refuses to guess which transcripts are safe when the index is unavailable', async () => {
+      writeSession('eeeeeeee-5555', userText('u1', 'inherited secret'));
+      for (const answer of [{ status: 500 }, { status: 200, body: { names, sessionIds: [42] } }]) {
+        respond = () => answer;
+        for (const result of [await list(), await runWithApp(READ, ['latest', '--dir', sessionsDir])]) {
+          expect(result.code).not.toBe(0);
+          expect(result.stdout).toBe('');
+        }
+      }
+      expect((await list([], { SUPERAGENT_HOST_API_URL: 'http://127.0.0.1:1/api' })).code).not.toBe(0);
+      expect((await list([], { PROXY_TOKEN: '' })).code).not.toBe(0);
     });
 
     it('ignores an answer that is not a map of names', async () => {
       writeSession('eeeeeeee-5555', userText('u1', 'first thing I typed'));
-      respond = () => ({ status: 200, body: { names: ['not', 'a', 'map'] } });
+      respond = () => ({ status: 200, body: { sessionIds: ['eeeeeeee-5555'], names: ['not', 'a', 'map'] } });
 
       expect((await list()).stdout).toContain('first thing I typed');
 
-      respond = () => ({ status: 200, body: { names: { 'eeeeeeee-5555': { not: 'text' } } } });
+      respond = () => ({ status: 200, body: { sessionIds: ['eeeeeeee-5555'], names: { 'eeeeeeee-5555': { not: 'text' } } } });
       expect((await list()).stdout).toContain('first thing I typed');
     });
 
