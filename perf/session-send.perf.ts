@@ -136,8 +136,9 @@ describe('session create + send — small profile', () => {
     // name the first message gives the session are rows of the session
     // index: no file is written for either.
     // One readFile is the actor's first use of the index: a session-metadata.json still in the workspace is taken in.
+    // A stat and a readdir are the spend ledger pricing the first turn, in the background (agent-spend-service).
     expectWithinBudget('small: create session', measurement, {
-      totalOps: 7,
+      totalOps: 9,
       ops: { readFile: 3, rename: 0, 'handle.sync': 0 },
       wallMs: 100,
     })
@@ -154,9 +155,12 @@ describe('session create + send — small profile', () => {
     // realpath for the workspace root, the first time an actor resolved a
     // path. The root is held open now, and where it is comes from the kernel
     // without a visit to the storage.)
-    const unchanged = { totalOps: 4, ops: { realpath: 1, readFile: 0, rename: 0, 'handle.sync': 0 }, wallMs: 80 }
+    // The spend ledger prices the session at the turn's start, in the background beside delivery
+    // (agent-spend-service): a stat before the POST, then two readdirs, an open and two reads of the
+    // transcript before the response. No wall time moves: none of it is ahead of the send.
+    const unchanged = { totalOps: 5, ops: { realpath: 1, readFile: 0, rename: 0, 'handle.sync': 0 }, wallMs: 80 }
     expectWithinBudget('small: send, unchanged session (delivered)', delivered!, unchanged)
-    expectWithinBudget('small: send, unchanged session (response)', measurement, unchanged)
+    expectWithinBudget('small: send, unchanged session (response)', measurement, { ...unchanged, totalOps: 10 })
     await endTurn()
   })
 
@@ -175,9 +179,10 @@ describe('session create + send — small profile', () => {
     // has to land before the container has the message (the container's
     // credential callback checks the stored binding), so nothing is left to
     // write after the POST, and nothing of it is a file operation.
-    const switched = { totalOps: 4, ops: { readFile: 0, rename: 0, 'handle.sync': 0 }, wallMs: 80 }
+    // Plus the spend ledger's turn-start read, as in the unchanged send.
+    const switched = { totalOps: 5, ops: { readFile: 0, rename: 0, 'handle.sync': 0 }, wallMs: 80 }
     expectWithinBudget('small: send, model switch (delivered)', delivered!, switched)
-    expectWithinBudget('small: send, model switch (response)', measurement, switched)
+    expectWithinBudget('small: send, model switch (response)', measurement, { ...switched, totalOps: 10 })
     await endTurn()
   })
 })

@@ -38,6 +38,7 @@ import { Trash2, ClipboardCopy, Download, Pencil, Eye, Split, Minimize2, Loader2
 import { toast } from 'sonner'
 import { apiFetch } from '@renderer/lib/api'
 import { downloadBlob } from '@renderer/lib/download'
+import { formatCost } from '@renderer/lib/currency'
 import { AddSessionToTodoItem } from '@renderer/components/todo/todo-add-session-item'
 import type { SessionUsageTotals } from '@shared/lib/types/usage'
 
@@ -46,12 +47,6 @@ type UsageState =
   | { status: 'loading' }
   | { status: 'success'; totals: SessionUsageTotals }
   | { status: 'error' }
-
-function formatCost(cost: number): string {
-  if (cost > 0 && cost < 0.0001) return '<$0.0001'
-  const digits = cost > 0 && cost < 0.01 ? 4 : 2
-  return `$${cost.toFixed(digits)}`
-}
 
 type MenuActionStatus = 'idle' | 'running' | 'done'
 

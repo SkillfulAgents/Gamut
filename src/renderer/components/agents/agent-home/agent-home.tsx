@@ -29,6 +29,7 @@ import { useMediaQuery } from '@renderer/hooks/use-media-query'
 import { HomeBookmarks } from './home-bookmarks'
 import { HomePanel } from './home-collapsible'
 import { HomeVolumes } from './home-volumes'
+import { HomeBudget } from './home-budget'
 import { AgentSettingsColumn } from './agent-settings-column'
 import { useRefreshWidgetsOnVisit } from '@renderer/hooks/use-widgets'
 import { HomeFinishSetup } from './home-finish-setup'
@@ -390,7 +391,8 @@ export function AgentHome({ agent, onSessionCreated }: AgentHomeProps) {
                 </div>
               </>
             )}
-            {!isOwner && <HomePanel><HomeVolumes agentSlug={agent.slug} /></HomePanel>}
+            {/* Owners find the Budget card under Show more, in the side panel members do not get. */}
+            {!isOwner && <HomePanel><HomeVolumes agentSlug={agent.slug} /><HomeBudget agentSlug={agent.slug} /></HomePanel>}
           </div>
 
           {sidePanelBeside && (
