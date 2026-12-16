@@ -182,6 +182,9 @@ export abstract class BaseLlmProvider {
     return 'false'
   }
 
+  /** The CLI sees the app URL, not the upstream that determines its request features. */
+  get firstPartyAnthropic(): 'api' | 'subscription' | undefined { return undefined }
+
   /** Media-generation instructions for the agent, added only to sessions using this provider. */
   readonly mediaPrompt: string | undefined = undefined
 

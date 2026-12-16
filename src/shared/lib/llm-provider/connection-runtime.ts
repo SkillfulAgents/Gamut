@@ -118,6 +118,7 @@ export const LLM_ENV_KEYS = [
   'ANTHROPIC_AUTH_TOKEN',
   'ANTHROPIC_BASE_URL',
   'ANTHROPIC_CUSTOM_HEADERS',
+  '_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL',
   'CLAUDE_CODE_OAUTH_TOKEN',
   'CLAUDE_CODE_USE_BEDROCK',
   'CLAUDE_CODE_USE_VERTEX',
@@ -148,6 +149,11 @@ export async function connectionRuntime(resolved: ResolvedConnection, agentId: s
   for (const [key, value] of Object.entries(runtimeEnv)) {
     if (!LLM_ENV_KEYS.includes(key as typeof LLM_ENV_KEYS[number]) && !/^AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN)$/.test(key)) env[key] = value
   }
+  const firstParty = provider.firstPartyAnthropic
+  if (firstParty) env._CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL = '1'
+  // The CLI no longer sees OAuth. Restore the subscription cache default without
+  // putting the app bearer in CLAUDE_CODE_OAUTH_TOKEN (which triggers calls outside the app).
+  if (firstParty === 'subscription') env.CLAUDE_CODE_PROMPT_CACHE_TTL ??= '1h'
   // SDK background calls, including WebFetch extraction, use the chat connection's endpoint.
   if (!env.ANTHROPIC_DEFAULT_HAIKU_MODEL && !env.ANTHROPIC_SMALL_FAST_MODEL) {
     env.ANTHROPIC_DEFAULT_HAIKU_MODEL = helperModel(provider.getDefaultModel('summarizer'))

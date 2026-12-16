@@ -119,6 +119,57 @@ it('prewarms the authenticated agent default without accepting a nominated provi
 })
 
 
+it.each([
+  { name: 'direct', base: undefined, subscription: false, firstParty: true },
+  { name: 'explicit Anthropic URL', base: 'https://api.anthropic.com/', subscription: false, firstParty: true },
+  { name: 'Claude subscription', base: undefined, subscription: true, firstParty: true },
+  { name: 'gateway', base: 'https://api.anthropic.com.gateway.example/proxy', subscription: false, firstParty: false },
+])('preserves $name CLI features while keeping provider credentials in the app', async ({ base, subscription, firstParty }) => {
+  const provider = subscription ? 'claude-subscription' : 'anthropic'
+  const credential = subscription ? 'sk-ant-oat01-fixture' : 'fixture-key'
+  const apiKeys = subscription ? { claudeSubscriptionToken: credential } : { anthropicApiKey: credential }
+  await handle.db.update(llmConnections).set({ provider, config: JSON.stringify(connectionConfigSchema.parse({
+    apiKeys, runtimeEnv: base ? { ANTHROPIC_BASE_URL: base } : {},
+  })) }).where(eq(llmConnections.id, state.currentId)).run()
+
+  for (const operation of ['resolve', 'prewarm']) {
+    const response = await request(operation, operation === 'resolve' ? { sessionId: 'own-session' } : {})
+    const runtime = await response.json()
+    expect(runtime.hostProxy).toBe(true)
+    expect(JSON.stringify(runtime)).not.toContain(credential)
+    expect(runtime.env.ANTHROPIC_BASE_URL).toBe('')
+    expect(runtime.env._CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL).toBe(firstParty ? '1' : '')
+    expect(runtime.env.CLAUDE_CODE_PROMPT_CACHE_TTL).toBe(subscription ? '1h' : undefined)
+  }
+
+  const upstream = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ ok: true }))
+  try {
+    const betas = ['claude-code-20250219']
+    if (firstParty) betas.push('prompt-caching-scope-2026-01-05')
+    if (subscription) betas.push('extended-cache-ttl-2025-04-11')
+    const cache = subscription ? { type: 'ephemeral', ttl: '1h' } : { type: 'ephemeral' }
+    const content = [{ type: 'text', text: 'Hello', cache_control: cache }]
+    const body = { model: 'model', messages: [{ role: 'user', content }] }
+    const response = await app.request('/runtime/s/own-session/v1/messages?beta=true', {
+      method: 'POST',
+      headers: { authorization: 'Bearer agent-test-token', 'x-gamut-connection': state.currentId, 'anthropic-beta': betas.join(',') },
+      body: JSON.stringify(body),
+    })
+    expect(response.status).toBe(200)
+    expect(upstream).toHaveBeenCalledOnce()
+    const [url, init] = upstream.mock.calls[0]
+    expect(String(url)).toBe(`${base?.replace(/\/$/, '') ?? 'https://api.anthropic.com'}/v1/messages?beta=true`)
+    expect(init?.redirect).toBe('error')
+    const headers = new Headers(init?.headers)
+    expect(headers.get('authorization')).toBe(subscription ? `Bearer ${credential}` : null)
+    expect(headers.get('x-api-key')).toBe(subscription ? null : credential)
+    expect(headers.get('x-gamut-connection')).toBeNull()
+    if (subscription) betas.push('oauth-2025-04-20')
+    expect(headers.get('anthropic-beta')).toBe(betas.join(','))
+    expect(init?.body).toBe(JSON.stringify(body))
+  } finally { upstream.mockRestore() }
+})
+
 it('keeps subscription credentials in the app, including during prewarm', async () => {
   await handle.db.update(llmConnections).set({ provider: 'grok-subscription', config: JSON.stringify(connectionConfigSchema.parse({
     oauth: { accessToken: 'private-access', refreshToken: 'never-container-refresh', expiresAt: Date.now() + 3600000 },

@@ -6,7 +6,7 @@ import { extractErrorMessage, inferErrorStatus, type ProviderErrorPresentation }
 
 export const CLAUDE_SUBSCRIPTION_RECONNECT = 'Run `claude setup-token` again, then replace the token in Settings → Model Providers.'
 
-/** Subscription credentials are consumed by Claude Code, never a direct SDK client. */
+/** Only the app authenticates subscription requests on behalf of Claude Code. */
 export class ClaudeSubscriptionLlmProvider extends BaseLlmProvider {
   readonly id = 'claude-subscription' as const
   readonly name = 'Claude Subscription'
@@ -15,6 +15,7 @@ export class ClaudeSubscriptionLlmProvider extends BaseLlmProvider {
   protected readonly settingsKeyField = 'claudeSubscriptionToken' as const
   protected readonly envVarName = 'CLAUDE_CODE_OAUTH_TOKEN'
   override async toolSearchEnv() { return 'true' as const }
+  override get firstPartyAnthropic() { return 'subscription' as const }
   override readonly supportsDirectApi = false
 
   // Optional connections never adopt ambient host or legacy settings credentials.
