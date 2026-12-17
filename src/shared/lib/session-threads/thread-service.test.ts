@@ -34,7 +34,7 @@ import { belongsToThread } from './thread-schema'
 import { appendMentions } from '../utils/mentions'
 import { batch } from '../db/batch'
 import { eq, sql } from 'drizzle-orm'
-import { agentAcl, agents, messageAuthor, sessionThreads, sessionThreadReplies, sessionThreadReads, user } from '../db/schema'
+import { agentAcl, agents, llmConnections, messageAuthor, sessionThreads, sessionThreadReplies, sessionThreadReads, user } from '../db/schema'
 
 const WEST = 'user-west'
 const GRAHAM = 'user-graham'
@@ -95,6 +95,26 @@ describe('session threads', () => {
       { discussionId: first.discussionId, anchorMessageUuid: PARENT, replyCount: 2, model: 'before', unreadCount: 0, childId: 'child' },
       { discussionId: second.discussionId, model: 'after', unreadCount: 1 },
     ])
+  })
+
+  it('opens a thread without the connection when the session names one that is gone, as a later deletion leaves it', async () => {
+    const at = new Date(0)
+    await testDb.insert(llmConnections).values({ id: 'kept', name: 'Kept', provider: 'anthropic', config: '{}', createdAt: at, updatedAt: at })
+    const pick = { model: 'some-model', effort: 'high', speed: 'fast' } as const
+    const stored = (discussionId: string) =>
+      testDb.select().from(sessionThreads).where(eq(sessionThreads.discussionId, discussionId)).get()
+    const open = async (discussionId: string, llmProviderId: string) => {
+      const thread = { ...key, discussionId }
+      const reply = await addThreadReply({ ...thread, userId: WEST, text: 'hello', taggedUserIds: [], runtime: { ...pick, llmProviderId } })
+      expect((await threadReplyPage(thread)).replies.map(r => r.id)).toEqual([reply.id])
+      return stored(discussionId)
+    }
+    expect(await open('on-kept', 'kept')).toMatchObject({ ...pick, llmProviderId: 'kept' })
+    expect(await open('on-gone', 'deleted-connection')).toMatchObject({ ...pick, llmProviderId: null })
+    expect((await getThread({ ...key, discussionId: 'on-gone' }))?.runtime).toEqual({ ...pick, llmProviderId: null })
+
+    await testDb.delete(llmConnections).where(eq(llmConnections.id, 'kept'))
+    expect(await stored('on-kept')).toMatchObject({ ...pick, llmProviderId: null })
   })
 
   it('keeps truncated mention metadata out of the thread selector', async () => {
