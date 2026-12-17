@@ -9,6 +9,7 @@
  * from a workspace once ingested: a local actor takes in one it finds
  * before it first uses the index.
  */
+import { WorkspaceFileError } from '../agent-actor/workspace-path'
 import { createHash } from 'crypto'
 import type { SessionMetadata } from '../types/agent'
 import { CONFIG_DOCS, ConfigDocError } from '@shared/lib/agent-actor/config-schema'
@@ -43,7 +44,12 @@ function clearThreadOwnership(meta: SessionMetadata) {
 export async function exportSessionMetadata(store: SessionStore) {
   const metadata: PortableSessionMetadataMap = Object.create(null)
   const unregisteredIds: string[] = []
-  for (const { sessionId, meta, transcript } of await store.index.entries()) {
+  const entries = await store.index.entries().catch((error: unknown) => {
+    if (error instanceof WorkspaceFileError && error.code === 'not-accessible') return null
+    throw error
+  })
+  if (!entries) return { metadata: null, transcriptsDir: store.transcriptsDir, unregisteredIds }
+  for (const { sessionId, meta, transcript } of entries) {
     if (!meta) {
       if (transcript) unregisteredIds.push(sessionId)
       continue
