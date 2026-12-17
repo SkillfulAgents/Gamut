@@ -19,6 +19,7 @@ A staging failure reports its reason and removes the partial copy.
 A container start, and a drive sync on a running agent, wait up to 20 seconds for a drive still making its first copy.
 A drive that misses that wait is mounted once its copy lands, with no restart.
 Attachments share one copy at `getDataDir()/volumes/<volume id>/copy/`.
+The sync reaches that folder only through `GithubDisk` (`github-disk.ts`), so a runtime with no disk can keep it elsewhere.
 Validated `sync.json` records the base commit and each path's blob SHA and mode.
 The app writes that state atomically.
 It records the new base after publication finishes.
