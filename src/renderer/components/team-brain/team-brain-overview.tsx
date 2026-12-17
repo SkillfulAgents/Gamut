@@ -1,9 +1,8 @@
-import { getApiBaseUrl } from '@renderer/lib/env'
 import { useTargetSwitch } from '@renderer/hooks/use-target-switch'
 import { useChangeCloudBrain, useCloudTeamBrain } from '@renderer/hooks/use-cloud-team-brain'
 import { readsCloudBrain, sameCloudDrive, type CloudBrainView } from '@shared/lib/config/cloud-team-brain-schema'
 import { Dialog, DialogContent, DialogTitle } from '@renderer/components/ui/dialog'
-import { VolumeFileBrowser } from '@renderer/components/volumes/volume-file-browser'
+import { VolumeFileBrowser, volumeFileUrls } from '@renderer/components/volumes/volume-file-browser'
 import { ReaderChoices, scheduleLabel } from './team-brain-connect'
 import type { MountSummaryWithHealth } from '@shared/lib/types/mount'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from 'react'
@@ -233,8 +232,7 @@ function OverviewBody({
     onDrawerNarrowChange(false)
     if (cloud) {
       if (file.more) return setBrowse(true)
-      const url = `${getApiBaseUrl()}/api/volume-definitions/${encodeURIComponent(cloud.previewId)}/file?${new URLSearchParams({ path: file.id })}`
-      openFile(`/Team Brain/${file.id}`, scope, undefined, { inlineUrl: `${url}&inline=true`, downloadUrl: url })
+      openFile(`/Team Brain/${file.id}`, scope, undefined, volumeFileUrls(cloud.previewId, file.id))
       return
     }
     if (!mount) return
