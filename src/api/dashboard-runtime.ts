@@ -9,6 +9,8 @@ export interface DashboardRuntimeInjectionOptions {
   basePath: string
   slug: string
   polyfillJs?: string
+  /** A dashboard pass's prefix: the browser starts loading assets before the runtime can correct the base. */
+  basePrefix?: string
 }
 
 function withTrailingSlash(pathname: string): string {
@@ -199,16 +201,16 @@ export function injectDashboardRuntime(
   const existingManagedBase = html.match(
     /<base\b(?=[^>]*\bdata-gamut-dashboard-base\b)[^>]*>/i,
   )
-  const baseTag = /<base\b[^>]*>/i.test(html)
-    ? ''
-    : `<base data-gamut-dashboard-base href="${escapeHtmlAttribute(basePath)}">`
+  const managedBaseTag = `<base data-gamut-dashboard-base href="${escapeHtmlAttribute((options.basePrefix ?? '') + basePath)}">`
+  const baseTag = /<base\b[^>]*>/i.test(html) ? '' : managedBaseTag
   const scriptTag = `<script>${getDashboardRuntimeJs(basePath, options.slug)}${options.polyfillJs ?? ''}</script>`
 
   // The browser must parse the managed base before the runtime can update it
   // with an outer proxy prefix, but the runtime must still precede app assets.
   if (existingManagedBase) {
-    const pos = existingManagedBase.index! + existingManagedBase[0].length
-    return html.slice(0, pos) + scriptTag + html.slice(pos)
+    const start = existingManagedBase.index!
+    const base = options.basePrefix ? managedBaseTag : existingManagedBase[0]
+    return html.slice(0, start) + base + scriptTag + html.slice(start + existingManagedBase[0].length)
   }
 
   const tag = baseTag + scriptTag
