@@ -190,6 +190,7 @@ export class CloudflareAgentActor implements AgentActor {
     byWebhookTrigger: this.rpc('sessions.byWebhookTrigger'),
     forScheduledExecution: this.rpc('sessions.forScheduledExecution'),
     recordActivity: this.rpc('sessions.recordActivity'),
+    recordModelSwitch: this.rpc('sessions.recordModelSwitch'),
     recordRuntime: this.rpc('sessions.recordRuntime'),
     subagents: this.rpc('sessions.subagents'),
     subagentTranscript: this.rpc('sessions.subagentTranscript'),

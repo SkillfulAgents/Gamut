@@ -1,3 +1,4 @@
+import { ConnectionPriority } from './connection-priority'
 import { ProviderUsage } from './provider-usage'
 import { ProviderLogo } from './provider-logo'
 import { SubscriptionSignIn } from './subscription-sign-in'
@@ -210,6 +211,8 @@ export function LlmConnectionsTab() {
           </DialogContent>
         </Dialog>
       </SettingsSection>
+      {data && <ConnectionPriority connections={data.connections} routes={data.modelRoutes ?? []}
+        canManageShared={canManageGlobalSettings} userId={isAuthMode ? user?.id ?? null : null} />}
       {canManageGlobalSettings && (
         <SettingsSection title="Global settings">
           <SettingsCard>

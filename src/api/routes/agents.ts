@@ -3112,6 +3112,7 @@ agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
       // no list renders an unread dot in that state).
       isAwaitingInput: live.isAwaitingInput,
       lastUsage: metadata?.lastUsage,
+      modelSwitchNotice: metadata?.modelSwitches?.find(item => effective && 'wireModel' in effective && item.model === effective.wireModel && item.primary === effective.llmProviderId)?.notice,
       scheduledTaskId: metadata?.scheduledTaskId,
       scheduledTaskName: metadata?.scheduledTaskName,
       webhookTriggerId: metadata?.webhookTriggerId,

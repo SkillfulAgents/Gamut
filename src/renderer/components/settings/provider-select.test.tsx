@@ -61,8 +61,9 @@ describe('provider dropdown with usage', () => {
     expect(screen.getByRole('option', { name: 'Grok Sign-in expired' })).toBeInTheDocument()
     expect(screen.getByRole('option', { name: 'Codex' })).toBeInTheDocument()
   })
-  it('preserves the single-connection picker with no extra dropdown', () => {
-    const { container } = render(<ProviderSelect connections={connections.slice(0, 1)} value="Codex" onChange={vi.fn()} />)
-    expect(container).toBeEmptyDOMElement()
+  it('names the only connection without adding a dropdown', () => {
+    render(<ProviderSelect connections={connections.slice(0, 1)} value="Codex" onChange={vi.fn()} />)
+    expect(screen.getByText('Codex')).toBeVisible()
+    expect(screen.queryByRole('combobox')).not.toBeInTheDocument()
   })
 })

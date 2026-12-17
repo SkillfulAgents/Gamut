@@ -1,3 +1,4 @@
+import { routeMessages } from '@shared/lib/llm-provider/route-messages'
 import { bodyLimit } from 'hono/body-limit'
 import { bindLaunch, launchingConnection } from '@shared/lib/llm-provider/launch-binding'
 import { getPlatformContainerToken } from '@shared/lib/platform-attribution/container-token'
@@ -72,11 +73,13 @@ async function sessionProvider(slug: string, sessionId: string) {
   const [known, metadata, settings] = await Promise.all([
     actor.sessions.isKnown(sessionId), actor.sessions.metadata(sessionId), getSettings(),
   ])
-  if (metadata && !known) return null
-  const id = metadata ? metadata.llmProviderId : await launchingConnection(slug, sessionId)
+  const launch = metadata?.createdAt ? undefined : await launchingConnection(slug, sessionId)
+  if (!launch && !known) return null
+  const id = launch ?? metadata?.llmProviderId
   if (!id) return null
   const row = await getConnection(id)
-  return row ? { id, provider: providerForConnection(row), settings } : null
+  const switches = metadata?.modelSwitches ?? (launch ? [] : undefined)
+  return row ? { id, row, actor, switches, provider: providerForConnection(row), settings } : null
 }
 
 const maxBodyBytes = 32 * 1024 * 1024
@@ -107,10 +110,14 @@ routes.on(['GET', 'POST'], '/s/:sessionId/*', async c => {
     },
   }))
   const init: RequestInit & { duplex: 'half' } = { body, duplex: 'half' }
-  const name = session.provider.id === 'platform' ? (await agents.get(slug))?.name : undefined
+  const name = session.provider.id === 'platform' || session.settings.modelRoutes?.length ? (await agents.get(slug))?.name : undefined
   try {
-    const response = await session.provider.sendAgentMessages({
+    const response = await routeMessages(session, {
       request: new Request(raw, init), connectionId: session.id, agent: { id: slug, name }, settings: session.settings, countTokens,
+    }, async (change, provider) => {
+      await session.actor.sessions.recordModelSwitch(sessionId, change)
+      await session.actor.sessions.recordRuntime(sessionId, { provider: provider.id })
+      await session.actor.sessions.broadcastUpdate(sessionId)
     })
     return bytes > maxBodyBytes ? c.body(null, 413) : relay(response)
   } catch (error) {

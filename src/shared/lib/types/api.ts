@@ -167,6 +167,7 @@ export interface ApiWaitedOnSession {
  * Session response from API
  */
 export interface ApiSession extends RuntimeOptions {
+  modelSwitchNotice?: string
   id: string
   agentSlug: string
   name: string

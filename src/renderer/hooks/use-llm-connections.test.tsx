@@ -111,7 +111,7 @@ describe('useLlmConnections', () => {
     pending.get('/api/llm-connections')?.resolve(respond(catalog))
 
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
-    expect(result.current.data?.connections).toEqual([{ id: 'scoped' }])
+    expect(result.current.data?.connections).toEqual([{ id: 'scoped', canManage: false }])
     expect(result.current.data?.defaultSelection).toBeNull()
   })
 

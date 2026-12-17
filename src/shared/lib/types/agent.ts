@@ -77,7 +77,15 @@ export interface SessionUsage {
 }
 
 /** What the app keeps about a session, in the agent's session index. */
+export interface ModelSwitch {
+  model: string
+  primary: string
+  active: string
+  notice: string
+}
+
 export interface SessionMetadata extends RuntimeOptions {
+  modelSwitches?: ModelSwitch[]
   /** Receipt registered with the first turn so interrupted setup can safely resume. */
   creationSetup?: {
     requestId?: string

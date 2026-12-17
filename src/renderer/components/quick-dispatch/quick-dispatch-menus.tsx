@@ -1,3 +1,4 @@
+import { ModelProviderMenu } from '@renderer/components/settings/model-provider-menu'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AtSign, Check, FileIcon, FolderOpen, Loader2, Search } from 'lucide-react'
 import { cn } from '@shared/lib/utils'
@@ -128,6 +129,9 @@ export function ModelEffortMenu({ state, maxHeight }: { state: ComposerOptionsSt
         />
       </div>
       <div className="shrink-0 px-1 pb-1 pt-2">
+        {selected && state.setConnection && <ModelProviderMenu model={selected.id} routes={state.modelRoutes}
+          connections={(state.connections ?? []).filter(c => c.catalog.some(m => m.id === selected.id))}
+          value={state.llmProviderId} onChange={id => state.setConnection?.(id, selected.id)} />}
         <EffortSection levels={efforts} value={effort} onChange={setEffort} />
         {/* Same gate and Effort → Speed order as the composer popover. */}
         {speeds.length > 1 && <SpeedSection speeds={speeds} value={speed} onChange={setSpeed} />}

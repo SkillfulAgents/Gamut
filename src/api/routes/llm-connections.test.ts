@@ -762,3 +762,31 @@ describe('an Auto default, for clients that know only models (iOS, an older desk
     expect(await list()).toMatchObject({ defaultSelection: { model: 'small' }, defaultSelectionAuto: true, connections: [{ name: 'Renamed' }] })
   })
 })
+
+describe('model priority', () => {
+  it('requires explicit consent for paid backup and keeps the saved order', async () => {
+    const a = await (await request('', 'POST', draft())).json()
+    const b = await (await request('', 'POST', { ...draft(), name: 'Backup' })).json()
+    const route = { personal: false, model: 'model', connections: [a.id, b.id] }
+    expect((await request('/priority/model', 'PUT', route)).status).toBe(400)
+    expect(state.settings.modelRoutes).toBeUndefined()
+    expect((await request('/priority/model', 'PUT', { ...route, allowPaid: true })).status).toBe(400)
+    expect((await request('/priority/model', 'PUT', { ...route, confirmedPaidIds: [a.id] })).status).toBe(400)
+    expect((await request('/priority/model', 'PUT', { ...route, confirmedPaidIds: [b.id] })).status).toBe(200)
+    expect(state.settings.modelRoutes).toEqual([{ model: 'model', connections: [a.id, b.id], userId: null, paidFallbackIds: [b.id] }])
+    expect((await request(`/${b.id}`, 'DELETE')).status).toBe(200)
+    expect(state.settings.modelRoutes).toMatchObject([{ connections: [a.id], paidFallbackIds: [] }])
+    expect((await request('/priority/model', 'PUT', { ...route, connections: [] })).status).toBe(200)
+    expect(state.settings.modelRoutes).toEqual([])
+  })
+
+  it('keeps personal routes private and rejects another member’s backup', async () => {
+    const a = await (await request('', 'POST', draft('alice'), 'alice')).json()
+    const b = await (await request('', 'POST', draft('bob'), 'bob')).json()
+    const route = { personal: true, model: 'model', connections: [a.id] }
+    expect((await request('/priority/model', 'PUT', { ...route, connections: [a.id, b.id] }, 'alice')).status).toBe(400)
+    expect((await request('/priority/model', 'PUT', route, 'alice')).status).toBe(200)
+    expect((await (await request('', 'GET', undefined, 'bob')).json()).modelRoutes).toEqual([])
+    expect((await request('/priority/model', 'PUT', { ...route, personal: false }, 'alice')).status).toBe(403)
+  })
+})

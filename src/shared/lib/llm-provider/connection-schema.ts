@@ -5,6 +5,17 @@ import { LLM_PROVIDER_IDS } from './provider-types'
 import { AUTO_MODEL, autoModelNames, autoModelsSchema, storedAutoModelsSchema } from './auto-model'
 import { catalogOverrideEntrySchema, isFamilyAlias, modelCatalogSchema, modelDefinitionSchema, type ModelDefinition, type CatalogOverrideEntry } from './model-catalog-schema'
 
+export const modelRouteSchema = z.object({
+  model: z.string().min(1).max(256),
+  connections: z.array(z.string().min(1).max(128)).max(8).refine(ids => new Set(ids).size === ids.length),
+})
+export type ModelRoute = z.infer<typeof modelRouteSchema>
+export const savedRoutesSchema = z.array(modelRouteSchema.extend({
+  userId: z.string().nullable(),
+  paidFallbackIds: z.array(z.string().min(1)).max(7).optional(),
+})).max(512)
+export type SavedRoute = z.infer<typeof savedRoutesSchema>[number]
+
 export const modelSelectionSchema = z.object({
   llmProviderId: z.string().min(1),
   model: z.string().min(1),

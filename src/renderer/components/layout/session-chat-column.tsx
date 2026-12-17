@@ -42,6 +42,7 @@ interface SessionChatColumnProps {
   lastActivityAt?: Date | null
   contextUsage?: SessionUsage | null
   // Pending scheduled wake (long sleep) — renders the auto-resume banner
+  modelSwitchNotice?: string
   pendingWakeAt?: string
   pendingWakeTaskId?: string
   pendingWakeNote?: string
@@ -64,6 +65,7 @@ export function SessionChatColumn({
   onMessageFailed,
   lastActivityAt,
   contextUsage,
+  modelSwitchNotice,
   pendingWakeAt,
   pendingWakeTaskId,
   pendingWakeNote,
@@ -147,6 +149,7 @@ export function SessionChatColumn({
                       readOnly={isViewOnly}
                     />
                   )}
+                  {modelSwitchNotice && <p role="status" className="px-3 py-1 text-xs text-muted-foreground">{modelSwitchNotice}</p>}
                   {staleSession.showNotice && (
                     <StaleSessionNotice
                       onIgnore={staleSession.ignore}

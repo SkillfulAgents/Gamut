@@ -1,4 +1,4 @@
-import { modelSelectionSchema } from '../llm-provider/connection-schema'
+import { modelSelectionSchema, savedRoutesSchema, type SavedRoute } from '../llm-provider/connection-schema'
 import { parseStoredGlobalPricing, type GlobalModelPricing } from '../llm-provider/global-pricing-schema'
 import { voiceSettingsSchema, type VoiceSettings } from '../voice/routing'
 import { decisionSettingsSchema, type DecisionSettings } from '../decision/types'
@@ -321,6 +321,7 @@ export interface PushSettings {
 export const DEFAULT_APNS_RELAY_URL = 'https://apn-relay.gamutagents.com'
 
 export interface AppSettings {
+  modelRoutes?: SavedRoute[]
   /** Connection selections; absent only before the legacy import. */
   llmDefault?: import('../llm-provider/connection-schema').ModelSelection
   llmSummarizer?: import('../llm-provider/connection-schema').ModelSelection | null
@@ -518,6 +519,7 @@ export type ModelPickerSettingsResponse = Pick<
 > & {
   // Every provider's catalog (over 100 KB); only this response carries it.
   llmProviderStatus: LlmProviderInfo[]
+  modelRoutes?: SavedRoute[]
   connections?: import('../llm-provider/connection-schema').ConnectionInfo[]
   defaultSelection?: import('../llm-provider/connection-schema').ModelSelection
   /** The saved default is Auto; `defaultSelection` and `models.agentModel` name the model it falls back to, for clients that know only models. */
@@ -673,6 +675,7 @@ function mergeLoadedSettings(loaded: Record<string, any>): AppSettings {
     },
     apiKeys: loaded.apiKeys,
     llmProvider: loaded.llmProvider,
+    modelRoutes: loaded.modelRoutes === undefined ? undefined : savedRoutesSchema.parse(loaded.modelRoutes),
     llmDefault: loaded.llmDefault === undefined ? undefined : modelSelectionSchema.parse(loaded.llmDefault),
     llmSummarizer: loaded.llmSummarizer == null ? loaded.llmSummarizer : modelSelectionSchema.parse(loaded.llmSummarizer),
     llmLegacyProviderId: loaded.llmLegacyProviderId,

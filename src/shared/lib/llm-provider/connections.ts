@@ -413,10 +413,16 @@ export async function deleteConnection(id: string, viewer: ConnectionViewer): Pr
     if (reason) throw new Error(reason)
     await db.delete(llmConnections).where(eq(llmConnections.id, id)).run()
     const provider = providerSchema.parse(row.provider)
-    if (id === legacyLlmProviderId(provider)) {
-      const config = parseConnectionJson(connectionConfigSchema, row.config)
-      // Only changes the draft: the mutator may run again on a write conflict.
+    const legacy = id === legacyLlmProviderId(provider)
+    if (legacy || settings.modelRoutes?.some(route => route.connections.includes(id))) {
       await mutateSettings((s) => {
+        s.modelRoutes = s.modelRoutes?.filter(route => route.connections[0] !== id).map(route => ({
+          ...route,
+          connections: route.connections.filter(connection => connection !== id),
+          paidFallbackIds: route.paidFallbackIds?.filter(connection => connection !== id),
+        }))
+        if (!legacy) return
+        const config = parseConnectionJson(connectionConfigSchema, row.config)
         for (const key of providerCredentialFields[provider]) delete s.apiKeys?.[key]
         for (const [key, value] of Object.entries(config.runtimeEnv)) {
           if (s.customEnvVars?.[key] === value) delete s.customEnvVars[key]

@@ -282,6 +282,7 @@ export function createSessionDelivery(
       ...(effort ? { effort } : {}),
       ...(speed ? { speed } : {}),
       ...request.metadata,
+      modelSwitches: [],
     }
     // Create started the turn. Marked first, so a result replayed during the
     // attach lands on an active session instead of reading as settled.
