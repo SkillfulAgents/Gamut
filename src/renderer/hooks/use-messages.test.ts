@@ -2,7 +2,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { renderHook, act, waitFor } from '@testing-library/react'
 import { createElement } from 'react'
-import { SideChatScope } from '@renderer/context/side-chat-scope'
 import { useSessionSubagents } from './use-session-subagents'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 
@@ -786,18 +785,17 @@ describe('useMessages forward delta', () => {
 })
 
 describe('sibling queryFns abort wiring', () => {
-  it('scopes both subagent files and pages to the open thread', async () => {
+  it('requests subagent files and pages using the same session ID', async () => {
     const wrapper = createWrapper()
     renderHook(() => {
       useSessionSubagents('agent-1', 's1')
       useSubagentMessages('s1', 'agent-1', 'sub-1')
     }, {
-      wrapper: ({ children }) => wrapper({ children: createElement(SideChatScope.Provider,
-        { value: { parent: 'main', child: 's1' } }, children) }),
+      wrapper,
     })
     await waitFor(() => expect(inflight.map(call => call.url)).toEqual([
-      '/api/agents/agent-1/sessions/main/side-chats/s1/subagents',
-      '/api/agents/agent-1/sessions/main/side-chats/s1/subagent/sub-1/messages?limit=300&media=ref',
+      '/api/agents/agent-1/sessions/s1/subagents',
+      '/api/agents/agent-1/sessions/s1/subagent/sub-1/messages?limit=300&media=ref',
     ]))
   })
 

@@ -117,3 +117,20 @@ it('uses plain text for titles before truncating the original message', () => {
   expect(threadTitle('## **' + 'a'.repeat(140) + '**')).toBe('a'.repeat(120))
   expect(threadTitle('---')).toBe('Thread')
 })
+
+it('keeps the shared model stable while resolving fresh anchors on demand', async () => {
+  const client = new QueryClient()
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  )
+  const { result } = renderHook(() => useSideChats('agent', 'main', 'viewer'), { wrapper })
+  const initial = result.current
+  await act(async () => {
+    client.setQueryData(['messages', 'main', 'agent'], {
+      messages: [{ type: 'assistant', id: 'source', content: { text: 'New text' }, createdAt: new Date() }],
+    })
+  })
+  expect(initial.parentFor('source').content.text).toBe('New text')
+  expect(result.current).toBe(initial)
+  client.clear()
+})

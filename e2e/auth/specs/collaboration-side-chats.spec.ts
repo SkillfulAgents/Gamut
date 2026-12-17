@@ -99,7 +99,7 @@ test('teammates open an agent reply, send and share a scoped side chat', async (
     const other = await graham.context.newPage()
     await openSession(other, agent.slug, sessionId)
     const path = endpoint + '/sessions/' + sessionId
-    const root = path + '/side-chats'
+    const root = endpoint + '/sessions'
     const errors: string[] = []
     for (const tab of [page, other]) {
       tab.on('pageerror', (e) => errors.push(e.message))
@@ -256,7 +256,7 @@ test('teammates open an agent reply, send and share a scoped side chat', async (
       const ready = new Promise<void>(resolve => window.addEventListener('resume-agent', () => resolve(), { once: true }))
       window.fetch = async (input, init) => {
         const url = input instanceof Request ? input.url : String(input)
-        if (url.includes('/side-chats/' + id + '/messages')) await ready
+        if (url.includes('/sessions/' + id + '/messages')) await ready
         return original(input, init)
       }
     }, child.childId)
@@ -397,7 +397,7 @@ test('independent identities, concurrent starts, receipts and revoked access', a
         [owner, west],
         [member, graham],
       ] as const) {
-        const transcript = async () => (await (await c.get(root + '/' + child.id + '/messages')).json()).messages
+        const transcript = async () => (await (await c.get(endpoint + '/sessions/' + child.id + '/messages')).json()).messages
         await expect.poll(async () => (await transcript()).length).toBe(2)
         const messages = await transcript()
         expect(messages[0]).toMatchObject({
@@ -412,7 +412,7 @@ test('independent identities, concurrent starts, receipts and revoked access', a
     const indexed = await joinedThreads(c, path)
     expect(new Set(indexed.map(row => row.childId))).toEqual(ids)
     const id = indexed[0].childId
-    const child = root + '/' + id
+    const child = endpoint + '/sessions/' + id
     const row = async (actor: APIRequestContext) => (await joinedThreads(actor, path)).find(r => r.childId === id)!
     await expect.poll(async () => (await row(a)).replyCount).toBe(2)
     const cutoff = (await row(a)).lastAgentMessageUuid
@@ -420,17 +420,16 @@ test('independent identities, concurrent starts, receipts and revoked access', a
     expect((await row(a)).agentUnreadCount).toBe(0)
     expect((await row(b)).agentUnreadCount).toBeGreaterThan(0)
     expect((await row(c)).agentUnreadCount).toBeGreaterThan(0)
-    const actionBase = endpoint + '/sessions/' + id
-    expect((await b.post(actionBase + '/typing', { data: {} })).status()).toBe(404)
-    for (const suffix of ['/messages', '/raw-log', '/stream', '/side-chats', '/threads']) {
+    expect((await b.post(child + '/typing', { data: {} })).status()).toBe(404)
+    for (const suffix of ['/raw-log', '/usage', '/side-chats', '/threads']) {
       expect((await b.get(endpoint + '/sessions/' + id + suffix, { timeout: 5000 })).status()).toBe(404)
     }
     for (const suffix of ['', '/messages', '/typing', '/interrupt', '/answer-question', '/upload-file']) {
       expect([403, 404]).toContain(
-        (await c.post(suffix ? actionBase + suffix : root, { data: { content: 'Denied' } })).status(),
+        (await c.post(suffix ? child + suffix : root, { data: { content: 'Denied' } })).status(),
       )
     }
-    expect([403, 404]).toContain((await c.patch(child, { data: { name: 'Denied' } })).status())
+    expect([403, 404]).toContain((await c.patch(root + '/' + id, { data: { name: 'Denied' } })).status())
     expect([403, 404]).toContain((await c.delete(child)).status())
     for (const url of [root, child, child + '/messages', child + '/stream']) {
       expect([403, 404]).toContain((await d.get(url, { timeout: 5000 })).status())
@@ -667,7 +666,7 @@ test('a teammate can interrupt a shared run and loses the open thread on revocat
     await expect(peer.getByTestId('stop-button')).toBeVisible()
     expect((await page.request.delete(endpoint + '/access/' + member.id)).ok()).toBeTruthy()
     await expect(peer).toHaveCount(0, { timeout: 10000 })
-    const transcript = endpoint + '/sessions/' + sessionId + '/side-chats/' + childId + '/messages'
+    const transcript = endpoint + '/sessions/' + childId + '/messages'
     expect([403, 404]).toContain((await other.request.get(transcript)).status())
     await expect(panel).toContainText('Finished the slow work.', { timeout: 20000 })
     await expect(other.getByText('Finished the slow work.')).toHaveCount(0)

@@ -1,3 +1,5 @@
+import { isSubmitEnter } from '@renderer/lib/enter-key'
+import { Button } from '@renderer/components/ui/button'
 import { threadTitle } from '@shared/lib/session-threads/thread-title'
 import { useDraftText, useDraftsStore } from '@renderer/context/drafts-context'
 import { useVisibleThreadRead } from './use-visible-thread-read'
@@ -20,6 +22,8 @@ import { appendAttachedFiles } from '@shared/lib/utils/attached-files'
 import {
   useMarkThreadRead,
   useSendThreadReply,
+  ThreadReplyRejected,
+  uncertainThreadDelivery,
   useThreadReplies,
 } from '@renderer/hooks/use-session-threads'
 
@@ -125,6 +129,7 @@ export function ThreadTrayContent({
     const sentDraft = savedDraft ?? (text ? draft : undefined)
     if (sentDraft !== savedDraft) setDraft(sentDraft)
     const sent = new Set(files.attachments.map((a) => a.id))
+    let attempted = false
     try {
       // The session agent is the recipient, not another agent to delegate to.
       // Only a fresh mention can bring the agent in. The host knows whether
@@ -148,6 +153,7 @@ export function ThreadTrayContent({
           recoverInvitation: !edited && !text,
         } : undefined,
       )
+      attempted = true
       await sendReply.mutateAsync({
         discussionId,
         anchorMessageUuid: parent.id,
@@ -165,18 +171,16 @@ export function ThreadTrayContent({
         ...(current?.text === sentDraft ? { text: undefined } : {}),
         attachments: current?.attachments?.filter((a) => !sent.has(a.id)),
       })
-    } catch {
-      toast.error('Could not confirm delivery. Retry to check without sending twice.')
+    } catch (error) {
+      if (error instanceof ThreadReplyRejected) toast.error(error.message)
+      else toast.error(attempted ? uncertainThreadDelivery : 'Could not prepare this reply. Try again.')
     } finally {
       submitting.current = false
     }
   }
 
-  // Enter sends, as in the session composer; on touch it is a new line and
-  // the send button sends, so autocorrect's Return never fires a reply.
   const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return
-    if (window.matchMedia?.('(pointer: coarse)').matches) return
+    if (!isSubmitEnter(event)) return
     event.preventDefault()
     void send()
   }
@@ -239,7 +243,7 @@ export function ThreadTrayContent({
       )}
       {page.isError && (
         <p role="alert" className="p-4">
-          Could not load replies. <button onClick={() => void page.refetch()}>Retry</button>
+          Could not load replies. <Button type="button" variant="link" size="sm" onClick={() => void page.refetch()}>Retry</Button>
         </p>
       )}
       {canReply && summary && (

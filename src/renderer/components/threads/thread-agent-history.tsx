@@ -210,7 +210,6 @@ function ThreadAgentHistory({ discussionId, childId, model, data, rows, delivere
                           void refreshThreads(cache, [...threadsQueryKey(model.sessionId), 'replies', agentSlug, discussionId])
                           toast(cancelled ? 'Agent request canceled' : 'Agent already picked up the request')
                         },
-                        onError: () => toast.error('Could not cancel the agent request'),
                       },
                     )
                   }

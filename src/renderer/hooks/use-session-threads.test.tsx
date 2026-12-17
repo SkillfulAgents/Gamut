@@ -127,3 +127,18 @@ it('restores author queue controls, then leaves a cancelled request in the discu
   await waitFor(() => expect(result.current.data).toEqual([{ ...row, invocationStatus: 'cancelled' }]))
   client.clear()
 })
+
+it.each([400, 403, 404, 409, 500])('distinguishes a rejected reply from uncertain delivery for HTTP %d', async status => {
+  const client = new QueryClient()
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  )
+  vi.mocked(apiFetch).mockResolvedValueOnce(Response.json({ error: 'Thread source mismatch' }, { status }))
+  const { result } = renderHook(() => useSendThreadReply('agent', 'main'), { wrapper })
+  await act(async () => {
+    await expect(result.current.mutateAsync({
+      discussionId: 'thread', anchorMessageUuid: crypto.randomUUID(), requestId: crypto.randomUUID(), text: 'Hello',
+    })).rejects.toThrow(status === 500 ? /Could not confirm delivery/ : 'Thread source mismatch')
+  })
+  client.clear()
+})

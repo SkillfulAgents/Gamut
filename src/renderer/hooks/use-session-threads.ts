@@ -125,6 +125,9 @@ export function useMarkThreadRead(agentSlug: string, sessionId: string) {
   })
 }
 
+export class ThreadReplyRejected extends Error {}
+export const uncertainThreadDelivery = 'Could not confirm delivery. Retry to check without sending twice.'
+
 export function useSendThreadReply(agentSlug: string, sessionId: string) {
   const queryClient = useQueryClient()
   return useMutation({
@@ -141,7 +144,12 @@ export function useSendThreadReply(agentSlug: string, sessionId: string) {
           body: JSON.stringify(reply),
         },
       )
-      if (!res.ok) throw new Error('Failed to send reply')
+      // Timeouts and server failures may follow a successful write.
+      if (res.status >= 400 && res.status < 500 && res.status !== 408) {
+        const reason = z.object({ error: z.string().trim().min(1) }).safeParse(await res.json().catch(() => null))
+        throw new ThreadReplyRejected(reason.success ? reason.data.error : 'Could not send this reply.')
+      }
+      if (!res.ok) throw new Error(uncertainThreadDelivery)
       return threadReplyAcceptedSchema.parse(await res.json())
     },
     onSettled: () => refreshThreads(queryClient, threadsQueryKey(sessionId)),

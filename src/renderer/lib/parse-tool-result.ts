@@ -22,7 +22,6 @@ interface ContentBlock {
 export interface ToolResultMediaContext {
   agentSlug: string
   sessionId: string
-  sessionPath?: (id: string) => string
   /** The result is in this subagent's transcript, or a workflow agent's with `workflowRunId`. */
   subagent?: { subagentId: string; workflowRunId?: string }
 }
@@ -106,7 +105,7 @@ function mediaRefSrc(block: ContentBlock, media?: ToolResultMediaContext): strin
       : `/subagent/${encodeURIComponent(subagent.subagentId)}`
   const path =
     `/api/agents/${encodeURIComponent(media.agentSlug)}` +
-    `/sessions/${(media.sessionPath ?? encodeURIComponent)(media.sessionId)}${inside}/media/${block.id}`
+    `/sessions/${encodeURIComponent(media.sessionId)}${inside}/media/${block.id}`
   return `${getApiBaseUrl()}${path}`
 }
 

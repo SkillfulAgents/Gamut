@@ -1,5 +1,4 @@
 import type { ThreadReferenceRequest } from '@shared/lib/utils/side-chat-reference'
-import { useSessionPath } from '@renderer/context/side-chat-scope'
 import { apiFetch } from '@renderer/lib/api'
 import type { RuntimeOptions } from '@shared/lib/container/runtime-options'
 import { readAgentRuntimeError } from '@shared/lib/agent-runtime-errors/agent-runtime-request-error'
@@ -189,7 +188,6 @@ const NONE_DELETED: ReadonlySet<string> = new Set()
 
 // Trailing page only unless the caller uses fetchOlder (MessageList). Other hook instances see ~MESSAGES_PAGE_LIMIT.
 export function useMessages(sessionId: string | null, agentSlug: string | null) {
-  const sessionPath = useSessionPath()
   const { data: deletedIds = EMPTY_IDS } = useQuery({
     queryKey: deletedMessagesKey(sessionId ?? ''),
     queryFn: async (): Promise<string[]> => [],
@@ -200,7 +198,7 @@ export function useMessages(sessionId: string | null, agentSlug: string | null) 
   const deleted = useMemo(() => new Set(deletedIds), [deletedIds])
   return useTranscriptMessages({
     queryKey: ['messages', sessionId, agentSlug],
-    url: sessionId && agentSlug ? `/api/agents/${agentSlug}/sessions/${sessionPath(sessionId)}/messages` : null,
+    url: sessionId && agentSlug ? `/api/agents/${agentSlug}/sessions/${sessionId}/messages` : null,
     refetchInterval: () =>
       sessionId && isSessionStreamOpen(sessionId) ? MESSAGES_POLL_WITH_OPEN_STREAM_MS : MESSAGES_POLL_MS,
     deleted,
@@ -427,12 +425,12 @@ export function useSendMessage(options: {
        */
       shouldQuery?: boolean
     } & RuntimeOptions) => {
-      const res = await apiFetch(`/api/agents/${data.agentSlug}/sessions/${encodeURIComponent(data.sessionId)}/messages`, {
+      const res = await apiFetch(`/api/agents/${data.agentSlug}/sessions/${data.sessionId}/messages`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           content: data.content,
-          sideChatReference:data.sideChatReference,
+          sideChatReference: data.sideChatReference,
           ...(data.effort ? { effort: data.effort } : {}),
           ...(data.speed ? { speed: data.speed } : {}),
           ...(data.model ? { model: data.model } : {}),
@@ -481,7 +479,7 @@ export function useCancelQueuedMessage() {
   return useMutation({
     mutationFn: async (data: { sessionId: string; agentSlug: string; uuid: string }) => {
       const res = await apiFetch(
-        `/api/agents/${data.agentSlug}/sessions/${encodeURIComponent(data.sessionId)}/queued-messages/${encodeURIComponent(data.uuid)}`,
+        `/api/agents/${data.agentSlug}/sessions/${data.sessionId}/queued-messages/${encodeURIComponent(data.uuid)}`,
         { method: 'DELETE' }
       )
       if (!res.ok) throw new Error('Failed to cancel queued message')
@@ -505,7 +503,7 @@ export function useUploadFile() {
     }) => {
       return uploadFileChunked<{ path: string; filename: string; size: number }>({
         url: data.sessionId
-          ? `/api/agents/${data.agentSlug}/sessions/${encodeURIComponent(data.sessionId)}/upload-file`
+          ? `/api/agents/${data.agentSlug}/sessions/${data.sessionId}/upload-file`
           : `/api/agents/${data.agentSlug}/upload-file`,
         file: data.file,
         fields: data.relativePath ? { relativePath: data.relativePath } : undefined,
@@ -521,7 +519,7 @@ export function useUploadFolder() {
   return useMutation({
     mutationFn: async (data: { sessionId?: string; agentSlug: string; sourcePath: string }) => {
       const url = data.sessionId
-        ? `/api/agents/${data.agentSlug}/sessions/${encodeURIComponent(data.sessionId)}/upload-folder`
+        ? `/api/agents/${data.agentSlug}/sessions/${data.sessionId}/upload-folder`
         : `/api/agents/${data.agentSlug}/upload-folder`
       const res = await apiFetch(url, {
         method: 'POST',
@@ -590,17 +588,16 @@ export function useSubagentMessages(
   agentSlug: string | null,
   subagentId: string | null
 ) {
-  const sessionPath = useSessionPath()
   return useTranscriptMessages({
     queryKey: ['subagent-messages', sessionId, agentSlug, subagentId],
-    url: sessionId && agentSlug && subagentId ? subagentMessagesUrl(agentSlug, sessionPath(sessionId), subagentId) : null,
+    url: sessionId && agentSlug && subagentId ? subagentMessagesUrl(agentSlug, sessionId, subagentId) : null,
     // Stream events refresh it (see use-message-stream).
     refetchInterval: false,
   })
 }
 
 export function subagentMessagesUrl(agentSlug: string, sessionId: string, subagentId: string): string {
-  return `/api/agents/${agentSlug}/sessions/${sessionId}/subagent/${encodeURIComponent(subagentId)}/messages`
+  return `/api/agents/${agentSlug}/sessions/${sessionId}/subagent/${subagentId}/messages`
 }
 
 /**
@@ -672,7 +669,7 @@ export function useInterruptSession() {
 
   return useMutation({
     mutationFn: async ({ sessionId, agentSlug, scope = 'turn', signal }: { sessionId: string; agentSlug: string; scope?: InterruptScope; signal?: AbortSignal }) => {
-      const res = await apiFetch(`/api/agents/${agentSlug}/sessions/${encodeURIComponent(sessionId)}/interrupt`, {
+      const res = await apiFetch(`/api/agents/${agentSlug}/sessions/${sessionId}/interrupt`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ scope }),
@@ -693,7 +690,7 @@ export function useStopBackgroundTask() {
   return useMutation({
     mutationFn: async ({ sessionId, agentSlug, taskId }: { sessionId: string; agentSlug: string; taskId: string }) => {
       const res = await apiFetch(
-        `/api/agents/${agentSlug}/sessions/${encodeURIComponent(sessionId)}/tasks/${encodeURIComponent(taskId)}/stop`,
+        `/api/agents/${agentSlug}/sessions/${sessionId}/tasks/${encodeURIComponent(taskId)}/stop`,
         { method: 'POST' },
       )
       if (!res.ok) throw new Error('Failed to stop background task')

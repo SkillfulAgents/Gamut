@@ -46,12 +46,7 @@ async function request(path: string, method = 'GET', body?: unknown, signal?: Ab
     signal,
     ...(body ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}),
   })
-  if (!res.ok)
-    throw Error(
-      res.status === 409
-        ? 'This conversation changed. Refresh and try again.'
-        : 'Could not update the thread. Try again.',
-    )
+  if (!res.ok) throw new Error('Could not load or update the thread.')
   return res.status === 204 ? null : await res.json()
 }
 
@@ -60,20 +55,17 @@ export function useSideChats(agentSlug: string, sessionId: string, viewer: strin
   const session = '/api/agents/' + agentSlug + '/sessions/' + sessionId
   const root = session + '/side-chats'
   const listKey = useMemo(() => [...threadsQueryKey(sessionId), 'list', agentSlug, viewer], [sessionId, agentSlug, viewer])
-  const parents = useQuery<MessagesPage>({ queryKey: ['messages', sessionId, agentSlug], queryFn: skipToken })
-  const sources = useMemo(() => new Map(parents.data?.messages.map((item) => [item.id, item])), [parents.data])
-  const parentFor = useCallback(
-    (id: string): ApiMessage => {
-      const source = sources.get(id)
-      return source?.type === 'assistant' || source?.type === 'user'
-        ? { ...source, toolCalls: [], createdAt: new Date(source.createdAt) }
-        : { id, type: 'assistant', content: { text: 'View original answer' }, createdAt: new Date(0), toolCalls: [] }
-    },
-    [sources],
-  )
+  // Only the open list subscribes to the transcript. A citation or notification
+  // resolves its source at click time without refreshing every Reply button.
+  const messagesKey = useMemo(() => ['messages', sessionId, agentSlug], [sessionId, agentSlug])
+  const parentFor = useCallback((id: string) => {
+    const source = client.getQueryData<MessagesPage>(messagesKey)?.messages.find(item => item.id === id)
+    return threadSource(id, source)
+  }, [client, messagesKey])
   return useMemo(
     () => ({
       parentFor,
+      messagesKey,
       listPath: session + '/threads/page',
       listKey,
       async rename(id: string, name: string) {
@@ -81,8 +73,14 @@ export function useSideChats(agentSlug: string, sessionId: string, viewer: strin
         await client.invalidateQueries({ queryKey: threadSummaryKey(agentSlug, sessionId, viewer) })
       },
     }),
-    [agentSlug, sessionId, viewer, parentFor, root, session, listKey, client],
+    [agentSlug, sessionId, viewer, parentFor, messagesKey, root, session, listKey, client],
   )
+}
+
+function threadSource(id: string, source?: MessagesPage['messages'][number]): ApiMessage {
+  return source?.type === 'assistant' || source?.type === 'user'
+    ? { ...source, toolCalls: [], createdAt: new Date(source.createdAt) }
+    : { id, type: 'assistant', content: { text: 'View original answer' }, createdAt: new Date(0), toolCalls: [] }
 }
 
 export function useThreadPage(
@@ -105,12 +103,13 @@ export function useThreadPage(
     },
     getNextPageParam: (page) => page.nextCursor,
   })
-  const { parentFor } = side
+  const parents = useQuery<MessagesPage>({ queryKey: side.messagesKey, queryFn: skipToken, subscribed: enabled })
   const chats = useMemo(() => {
+    const sources = new Map(parents.data?.messages.map(item => [item.id, item]))
     const results = new Map<string, ThreadRow>()
     for (const page of query.data?.pages ?? []) {
       for (const row of page.chats) {
-        const parent = parentFor(row.anchorMessageUuid)
+        const parent = threadSource(row.anchorMessageUuid, sources.get(row.anchorMessageUuid))
         results.set(row.id, {
           id: row.id,
           title: row.name || sourceTitle(parent),
@@ -120,6 +119,6 @@ export function useThreadPage(
       }
     }
     return [...results.values()]
-  }, [query.data, parentFor])
+  }, [query.data, parents.data])
   return { ...query, chats }
 }

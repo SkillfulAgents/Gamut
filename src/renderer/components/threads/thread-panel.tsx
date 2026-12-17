@@ -208,12 +208,12 @@ function ThreadPanelContent({ model }: { model: ThreadModel }) {
           <div className="min-h-0 overflow-y-auto p-3">
             {model.threadError && !parent && (
               <p role="alert">
-                Could not load threads. <button onClick={() => void model.retryThreads()}>Retry</button>
+                Could not load threads. <Button type="button" variant="link" size="sm" onClick={() => void model.retryThreads()}>Retry</Button>
               </p>
             )}
             {page.isError && (
               <p role="alert">
-                Could not load the thread list. <button onClick={() => void page.refetch()}>Retry</button>
+                Could not load the thread list. <Button type="button" variant="link" size="sm" onClick={() => void page.refetch()}>Retry</Button>
               </p>
             )}
             {!page.isError && !page.isLoading && !page.chats.length && (

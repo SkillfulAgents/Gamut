@@ -25,7 +25,6 @@ test('concurrent siblings, a retried send, scoped history and parent deletion', 
     const original = await readParent()
     const anchorMessageUuid = original.find((m) => m.type === 'assistant')?.id
     expect(anchorMessageUuid).toBeTruthy()
-    const root = path + '/side-chats'
     const summaries = async () => {
       const response = await request.get(path + '/threads')
       expect(response.ok()).toBeTruthy()
@@ -61,11 +60,11 @@ test('concurrent siblings, a retried send, scoped history and parent deletion', 
     const sibling = chats.find(row => row.discussionId === two)!.childId!
     expect(id).toBeTruthy()
     expect(sibling).toBeTruthy()
-    const chat = root + '/' + id
+    const chat = sessions + '/' + id
     const readChild = async () => (await (await request.get(chat + '/messages')).json()).messages
     await expect.poll(async () => (await readChild()).length).toBe(2)
     expect((await readChild())[0].content.text).toContain('The baseline is 52.')
-    expect(await (await request.get(root + '/' + sibling + '/messages')).text()).not.toContain('The baseline is 52.')
+    expect(await (await request.get(sessions + '/' + sibling + '/messages')).text()).not.toContain('The baseline is 52.')
     // A gated input route must reach the same validator as a main-session decision.
     expect((await request.post(sessions + '/' + id + '/answer-question', { data: {} })).status()).toBe(400)
     expect((await request.post(sessions + '/' + id + '/typing', { data: {} })).status()).toBe(404)
@@ -73,7 +72,7 @@ test('concurrent siblings, a retried send, scoped history and parent deletion', 
     const sideChatReference = { version: 2, discussionId: one }
     const seen = (throughAgentMessageUuid: string) => request.post(path + '/threads/' + one + '/read', { data: { throughAgentMessageUuid } })
     await expect.poll(async () => (await seen(cutoff)).status()).toBe(200)
-    for (const suffix of ['/messages', '/raw-log', '/stream', '/side-chats']) {
+    for (const suffix of ['/raw-log', '/usage', '/side-chats', '/threads']) {
       expect((await request.get(sessions + '/' + id + suffix, { timeout: 5000 })).status()).toBe(404)
     }
     const followUp = randomUUID()
@@ -107,7 +106,7 @@ test('concurrent siblings, a retried send, scoped history and parent deletion', 
     expect((await request.delete(chat)).status()).toBe(404)
     expect((await request.get(chat + '/messages')).status()).toBe(200)
     expect((await share(sideChatReference)).status()).toBe(201)
-    expect((await request.get(root + '/' + sibling + '/messages')).status()).toBe(200)
+    expect((await request.get(sessions + '/' + sibling + '/messages')).status()).toBe(200)
     expect((await request.delete(path)).ok()).toBeTruthy()
     expect((await request.get(path + '/threads/page')).status()).toBe(404)
     expect((await request.get(chat + '/messages')).status()).toBe(404)
@@ -184,7 +183,7 @@ test('a discussion keeps the model from its first human reply across later menti
     expect([original, undefined]).toContain(calls(one)[1])
     const child = rows.find((row) => row.discussionId === one)!.childId
     await expect
-      .poll(async () => (await (await request.get(path + '/side-chats/' + child)).json()).isActive)
+      .poll(async () => (await (await request.get(sessions + '/' + child)).json()).isActive)
       .toBe(false)
     await post(one, 'after idle')
     expect(calls(one)).toHaveLength(3)

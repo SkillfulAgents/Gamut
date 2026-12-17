@@ -1,4 +1,3 @@
-import { useSessionPath } from '@renderer/context/side-chat-scope'
 import { queryOptions, useQuery, type QueryClient } from '@tanstack/react-query'
 import { subagentRefSchema, type SubagentRef } from '@shared/lib/agent-actor/subagent-metadata'
 import { apiFetch } from '@renderer/lib/api'
@@ -95,13 +94,13 @@ export function reconcileSubagents(files: SubagentRef[], snapshot?: SubagentSnap
 // The session stream is keyed by its UUID. The same session may be opened by agent ID or slug.
 const subagentKey = (sessionId: string | null) => ['session-subagents', sessionId] as const
 
-export function sessionSubagentOptions(agentSlug: string, sessionId: string | null, sessionPath: (id: string) => string = encodeURIComponent) {
+export function sessionSubagentOptions(agentSlug: string, sessionId: string | null) {
   return queryOptions<SubagentCollection>({
     queryKey: subagentKey(sessionId),
     enabled: !!sessionId && !!agentSlug,
     staleTime: query => query.state.data?.filesLoaded ? 60_000 : 0,
     queryFn: async ({ signal }) => {
-      const response = await apiFetch(`/api/agents/${agentSlug}/sessions/${sessionPath(sessionId!)}/subagents`, { signal })
+      const response = await apiFetch(`/api/agents/${agentSlug}/sessions/${sessionId}/subagents`, { signal })
       if (!response.ok) throw new Error('Could not load subagents')
       return reconcileSubagents(subagentRefSchema.array().parse(await response.json()))
     },
@@ -118,8 +117,7 @@ export function sessionSubagentOptions(agentSlug: string, sessionId: string | nu
 }
 
 export function useSessionSubagents(agentSlug: string, sessionId: string | null) {
-  const sessionPath = useSessionPath()
-  return useQuery(sessionSubagentOptions(agentSlug, sessionId, sessionPath))
+  return useQuery(sessionSubagentOptions(agentSlug, sessionId))
 }
 
 export function publishSubagentSnapshot(client: QueryClient, sessionId: string, state: SubagentSnapshot, refreshFiles: boolean) {

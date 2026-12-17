@@ -1,5 +1,4 @@
 import { refreshThreads, threadsQueryKey } from '@renderer/lib/thread-queries'
-import { useSessionPath } from '@renderer/context/side-chat-scope'
 import { publishSubagentSnapshot } from './use-session-subagents'
 import { receiveAgentInvocation } from './use-invocations'
 
@@ -518,7 +517,6 @@ function updateSessionWriter(
 }
 
 function getOrCreateEventSource(
-  pathId: string,
   sessionId: string,
   agentSlug: string,
   queryClient: QueryClient
@@ -539,7 +537,7 @@ function getOrCreateEventSource(
 
   // Create new EventSource
   const baseUrl = getApiBaseUrl()
-  es = new EventSource(`${baseUrl}/api/agents/${agentSlug}/sessions/${pathId}/stream`)
+  es = new EventSource(`${baseUrl}/api/agents/${agentSlug}/sessions/${sessionId}/stream`)
   eventSources.set(key, es)
   refCounts.set(key, 1)
 
@@ -1880,8 +1878,6 @@ export function useMessageStream<K extends MessageStreamField = MessageStreamFie
   agentSlug: string | null,
   fields?: readonly K[],
 ): Pick<MessageStreamValue, K> {
-  const sessionPath = useSessionPath()
-  const pathId = sessionId ? sessionPath(sessionId) : null
   const [value, setValue] = useState<MessageStreamValue>(EMPTY_MESSAGE_STREAM_VALUE)
   const valueRef = useRef(value)
   const fieldsRef = useRef<readonly MessageStreamField[]>(fields ?? ALL_MESSAGE_STREAM_FIELDS)
@@ -1923,7 +1919,7 @@ export function useMessageStream<K extends MessageStreamField = MessageStreamFie
     updateState()
 
     // Get or create singleton EventSource for this session
-    getOrCreateEventSource(pathId!, sessionId, agentSlug, queryClient)
+    getOrCreateEventSource(sessionId, agentSlug, queryClient)
 
     return () => {
       listeners?.delete(updateState)
@@ -1932,7 +1928,7 @@ export function useMessageStream<K extends MessageStreamField = MessageStreamFie
       }
       releaseEventSource(sessionId)
     }
-  }, [sessionId, agentSlug, updateState, commit, queryClient, pathId])
+  }, [sessionId, agentSlug, updateState, commit, queryClient])
 
   return value
 }
