@@ -1,3 +1,10 @@
+import { EventEmitter } from 'node:events'
+import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
+import http from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createWorkspaceService } from '../container/cf-workspace-service.mjs'
 import Database from 'better-sqlite3'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { inactivityTimeoutMs, AgentDurableObject, bridgeWebSocket, restoreBudgetMs, serveWorkspaceRequest } from './cloudflare-agent'
@@ -110,6 +117,41 @@ describe('serveWorkspaceRequest', () => {
     const env = { WORKSPACES: r2.bucket, AGENT: { idFromString: (id: string) => id, get: () => object } }
     return { r2, object, serve: (req: Request) => serveWorkspaceRequest(req, env as unknown as Env, OBJECT) }
   }
+
+  it('stages a rename from the verified version without changing the mounted layer', async () => {
+    const { r2, serve, object } = serving()
+    r2.seed('old file', 'saved', { mode: '644' }, { version: 'original' })
+    const copy = (source: string, version: string) => serve(request('/held/new', {
+      method: 'PUT', headers: {
+        'x-copy-from': encodeURIComponent(source), 'x-copy-version': version,
+        'x-mode': '644', 'x-content-length': '5',
+      },
+    }))
+    expect((await copy('../outside', 'original')).status).toBe(400)
+    expect((await copy('old file', 'stale')).status).toBe(412)
+    expect(jobsOf(object)).toEqual([])
+    const source = await serve(request('/files/old%20file'))
+    expect(await source.text()).toBe('saved')
+    expect((await copy('old file', source.headers.get('x-version')!)).status).toBe(204)
+    expect(r2.saved()).toEqual(['old file'])
+    expect(r2.text(r2.staged()[0], STAGED)).toBe('saved')
+  })
+
+  it('looks up a single entry without walking its siblings or following links', async () => {
+    const { r2, serve } = serving()
+    r2.seed('tools/run', 'start', { mode: '755' })
+    r2.seed('latest', '', { link: 'tools/run' })
+    r2.seed('private/', '', { mode: '700' })
+    const list = vi.spyOn(r2.bucket, 'list')
+    const stat = async (path: string) => serve(request(`/stat?path=${encodeURIComponent(path)}`))
+    expect(await (await stat('tools/run')).json()).toMatchObject({ kind: 'file', mode: 0o755, size: 5 })
+    expect(await (await stat('latest')).json()).toMatchObject({ kind: 'symlink', target: 'tools/run' })
+    expect(await (await stat('private')).json()).toMatchObject({ kind: 'dir', mode: 0o700 })
+    expect(list).not.toHaveBeenCalled()
+    expect(await (await stat('tools')).json()).toMatchObject({ kind: 'dir', mode: 0o755 })
+    expect((await stat('../outside')).status).toBe(400)
+    expect((await stat('missing')).status).toBe(404)
+  })
 
   it("serves a file's bytes from R2 at its path, whole or only the bytes a range asks for", async () => {
     const { r2, serve } = serving()
@@ -730,6 +772,112 @@ describe('AgentDurableObject with pending jobs on its saved files', () => {
     expect(await new Response(part?.stream).text()).toBe('Lee\n')
     expect(stat).toMatchObject({ size: 14, mode: 0o600 })
     expect(jobsOf(agent.object)).toEqual([])
+  })
+
+  it('indexes held changes by key on a new or existing job table', () => {
+    const { object, ctx } = runningAgent(false)
+    const { sql } = ctx.storage
+    for (const existing of [false, true]) {
+      if (existing) {
+        sql.exec('DROP INDEX workspace_jobs_key')
+        Object.assign(object, { jobsTable: false })
+      }
+      expect(jobsOf(object)).toEqual([])
+      const plan = sql.exec('EXPLAIN QUERY PLAN SELECT staged FROM workspace_jobs WHERE key = ?', 'notes').toArray()
+      expect(plan[0].detail).toContain('USING INDEX workspace_jobs_key')
+      expect(sql.exec("PRAGMA index_list('workspace_jobs')").toArray()).toMatchObject([{ unique: 0 }])
+    }
+  })
+
+  it('replays multiple mounted saves with a returning folder, a deleted leaf and an empty inferred folder', async () => {
+    const { object, ctx, r2 } = runningAgent(false)
+    const container = { running: true }
+    Object.assign(ctx, { container })
+    const env = { WORKSPACES: r2.bucket, AGENT: { idFromString: (id: string) => id, get: () => object } } as unknown as Env
+    const root = await mkdtemp(join(tmpdir(), 'mounted-save-'))
+    const lower = join(root, 'lower')
+    const workspace = join(root, 'workspace')
+    const upper = join(root, 'upper')
+    await mkdir(upper)
+    for (const layer of [lower, workspace]) {
+      await mkdir(join(layer, 'data'), { recursive: true })
+      await mkdir(join(layer, 'implicit'))
+      await writeFile(join(layer, 'data/keep'), 'keep me')
+    }
+    await writeFile(join(lower, 'implicit/only'), 'only')
+    await writeFile(join(lower, 'reports'), 'cover')
+    r2.seed('data/keep', 'keep me')
+    r2.seed('implicit/only', 'only')
+    r2.seed('reports', 'cover')
+    r2.seed('reports/obsolete', 'hidden')
+    const delta = new Map([['reports', 'removed'], ['implicit', 'parent'], ['implicit/only', 'removed']])
+    const service = createWorkspaceService({
+      workspace, store: 'http://workspace.internal', launch: () => new EventEmitter(), exit: vi.fn(),
+      mountWorkspace: async () => ({ lower, upper, delta: async () => [...delta] }),
+      fetch: async (input, init) => serveWorkspaceRequest(new Request(input, init), env, OBJECT),
+    })
+    const server = http.createServer(service.handle)
+    try {
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+      const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+      const post = (path: string) => fetch(origin + path, { method: 'POST', body: '{}' })
+      expect((await post('/mount')).status).toBe(204)
+      expect((await post('/launch')).status).toBe(200)
+      await rename(join(workspace, 'data'), join(workspace, 'tmp'))
+      delta.set('data', 'removed').set('tmp', 'tree')
+      expect((await post('/save')).status).toBe(200)
+      expect(jobsOf(object)).toContainEqual({ key: 'data/keep', version: null, staged: null })
+      await rename(join(workspace, 'tmp'), join(workspace, 'data'))
+      delta.set('data', 'parent').delete('tmp')
+      expect((await post('/save')).status).toBe(200)
+      await writeFile(join(workspace, 'other'), 'later')
+      delta.set('other', 'leaf')
+      expect((await post('/save')).status).toBe(200)
+      container.running = false
+      expect(await object.storedEntry('reports')).toBeNull()
+      expect(r2.saved()).toEqual(['data/', 'data/keep', 'implicit/', 'other'])
+      expect(r2.text('data/keep')).toBe('keep me')
+      expect(r2.text('other')).toBe('later')
+      expect(jobsOf(object)).toEqual([])
+    } finally {
+      service.close()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('replays independent writes concurrently and does not remove a source after a failed write', async () => {
+    const { object, ctx, r2 } = runningAgent(false)
+    const container = { running: true }
+    Object.assign(ctx, { container })
+    r2.seed('source', 'original')
+    for (let i = 0; i < 14; i++) {
+      r2.seed(`staged-${i}`, `contents ${i}`, undefined, { prefix: STAGED })
+      await object.holdChange({ key: `file-${i}`, version: null, staged: `staged-${i}` })
+    }
+    await object.holdChange({ key: 'source', version: null, staged: null })
+    container.running = false
+    let active = 0
+    let peak = 0
+    const get = r2.bucket.get.bind(r2.bucket)
+    const reads = vi.spyOn(r2.bucket, 'get').mockImplementation(async (key) => {
+      peak = Math.max(peak, ++active)
+      try {
+        if (key === `${STAGED}staged-2`) throw new Error('source read failed')
+        return await get(key)
+      } finally {
+        active--
+      }
+    })
+    await expect(object.storedEntry('source')).rejects.toThrow('source read failed')
+    expect(active).toBe(0)
+    expect(peak).toBeGreaterThan(1)
+    expect(peak).toBeLessThanOrEqual(6)
+    expect(r2.text('source')).toBe('original')
+    reads.mockRestore()
+    expect(await object.storedEntry('source')).toBeNull()
+    for (let i = 0; i < 14; i++) expect(r2.text(`file-${i}`)).toBe(`contents ${i}`)
+    expect(jobsOf(object)).toEqual([])
   })
 
   it('retries a failed replay on the next read', async () => {
@@ -1730,6 +1878,66 @@ describe('AgentDurableObject and the pack of its workspace', () => {
 
     expect(await plan.json()).toEqual({ cold: ['media/launch.mp4'] })
     expect((await serve(request('/pack/plan', { method: 'POST', body: JSON.stringify({ files: [{ path: '../notes.md', size: 1 }] }) }))).status).toBe(400)
+  })
+
+  it('mounts without sending a listing or reading a legacy pack', async () => {
+    const agent = runningAgent(false)
+    kvOf(agent.ctx).put('workspace-pack', { generation: GENERATION, changed: ['old'] })
+    const requests: string[] = []
+    Object.assign(agent.object, {
+      mountsWorkspace: true,
+      containerFetch: async (req: Request) => {
+        requests.push(new URL(req.url).pathname)
+        return new Response(null, { status: 204 })
+      },
+    })
+    const get = vi.spyOn(agent.r2.bucket, 'get')
+    expect(await internalsOf(agent.object).restoreWorkspace()).toBe(true)
+    expect(requests).toEqual(['/mount'])
+    expect(get).not.toHaveBeenCalled()
+    expect(kvOf(agent.ctx).get('workspace-pack')).toBeUndefined()
+  })
+
+  it('hands a mounting container the pack of the files the last one read, and keeps it in the store while that container runs', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const agent = stopping()
+    await agent.object.sealPack(GENERATION, [], true)
+    agent.container.running = false
+    internalsOf(agent.object).onContainerExit('code 0')
+    await agent.object.storedWrite('notes.md', new TextEncoder().encode('# Notes v2'))
+    const mounts: unknown[] = []
+    Object.assign(agent.object, {
+      mountsWorkspace: true,
+      containerFetch: async (req: Request) => {
+        mounts.push(await req.json())
+        return new Response(null, { status: 204 })
+      },
+    })
+
+    expect(await internalsOf(agent.object).restoreWorkspace()).toBe(true)
+
+    expect(mounts).toEqual([{ pack: { generation: GENERATION, changed: ['notes.md'] } }])
+    // Taken once: a second start of this workspace gets no pack.
+    expect(kvOf(agent.ctx).get('workspace-pack')).toBeUndefined()
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    expect(packKeys(agent.r2)).toContain(`${PACKS}${GENERATION}.tar.zst`)
+  })
+
+  it('gives a pack of read files to no container that restores its files to the disk', async () => {
+    const agent = runningAgent(false)
+    kvOf(agent.ctx).put('workspace-pack', { generation: GENERATION, changed: [], mounted: true })
+    const requests: string[] = []
+    Object.assign(agent.object, {
+      containerFetch: async (req: Request) => {
+        requests.push(new URL(req.url).pathname)
+        return new Response(null, { status: 204 })
+      },
+    })
+
+    expect(await internalsOf(agent.object).restoreWorkspace()).toBe(true)
+
+    expect(requests).toEqual(['/list'])
+    expect(kvOf(agent.ctx).get('workspace-pack')).toBeUndefined()
   })
 
   it('restores from the pack with the changed paths as the store holds them now, and takes a pack only once', async () => {

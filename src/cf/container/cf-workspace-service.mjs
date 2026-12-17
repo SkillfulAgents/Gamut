@@ -27,6 +27,8 @@ const POLL_MS = 30_000
 const AGENT_EXIT_MS = 10_000
 const LAST_SAVE_MS = 5 * 60_000
 const LAST_SAVE_TRIES = 3
+// A mounted workspace's pack holds at most this many bytes of the files its container read.
+const READ_PACK_MAX_BYTES = 1024 ** 3
 // A pack that fails to unpack is read once more in the same container: unpacking it again writes over what the try before left.
 const MAX_PACK_RETRIES = 1
 
@@ -43,10 +45,10 @@ const parent = (rel) => rel.slice(0, Math.max(rel.lastIndexOf('/'), 0))
 /**
  * `workspace` is the folder restored and saved, `store` the origin its files go to.
  * `launch` starts the agent and returns its process, and `exit` ends this one. A test passes its
- * own `fetch` as the store and a short `batchMs`. `mountCold` shows files in the workspace without
- * copying them (cold-files.mjs).
+ * own `fetch` as the store and a short `batchMs`.
+ * @param {{workspace: string, store: string, launch: Function, exit: Function, mountCold?: Function, mountWorkspace?: Function, fetch?: typeof globalThis.fetch, batchMs?: number, packStallMs?: number}} options
  */
-export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, launch, exit, mountCold, fetch = globalThis.fetch, batchMs = BATCH_MS, packStallMs = PACK_STALL_MS }) {
+export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, launch, exit, mountCold = undefined, mountWorkspace = undefined, fetch = globalThis.fetch, batchMs = BATCH_MS, packStallMs = PACK_STALL_MS }) {
   let agent = null
   // Set once the container is told to stop: the agent's exit then waits for the last changes to be saved.
   let stopping = false
@@ -61,6 +63,10 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
   // stays as it is: a change at such a path is held beside it, until the container is gone.
   const cold = new Set()
   let coldMounted = false
+  let layers
+  let mounted = false
+  // On a mounted workspace: the paths this container changed, as its last look found them (scanChanges).
+  let changedHere = new Set()
   // path -> an entry the store cannot hold (a path longer than an R2 key), as the look found it:
   // it is not sent again while it stays so.
   const refused = new Map()
@@ -282,8 +288,68 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     console.log(`[cf-workspace-server] packed ${entries.length} entries as ${generation}`)
   }
 
+  /**
+   * On a mounted workspace: unpacks the last container's pack beside the mount, which then reads a
+   * packed file from the local disk instead of the store (workspace-fuse.py). `changed` names the
+   * paths whose saved entries changed since the pack was made: those are left out.
+   */
+  async function warmFromPack({ generation, changed }) {
+    const partial = `${layers.kept}/warm.partial`
+    await fs.promises.mkdir(partial, { recursive: true })
+    try {
+      await unpack(packDownload(`${STORE}/pack/${generation}.tar.zst`, fetch), partial, changed, packStallMs)
+      await fs.promises.rename(partial, `${layers.kept}/warm`)
+    } catch (error) {
+      await fs.promises.rm(partial, { recursive: true, force: true })
+      throw error
+    }
+    console.log(`[cf-workspace-server] unpacked pack ${generation} for the mount`)
+  }
+
+  /**
+   * After the last save of a stop on a mounted workspace: packs the files the mount read from the
+   * store, then the ones of the last pack while the pack has room, so that the next container reads
+   * them from its disk. A path this container changed is left out: the store holds its new file
+   * only once the container has exited.
+   */
+  async function packRead() {
+    const read = `${layers.kept}/read`
+    const warm = `${layers.kept}/warm`
+    const changed = (rel) => {
+      for (let at = rel; at !== ''; at = parent(at)) if (changedHere.has(at)) return true
+      return false
+    }
+    const packed = new Set()
+    let bytes = 0
+    for (const [rel, entry] of await scan(read, new Set())) {
+      if (entry.kind !== 'file' || changed(rel)) continue
+      packed.add(rel)
+      bytes += entry.size
+    }
+    for (const [rel, entry] of await scan(warm, new Set())) {
+      if (entry.kind !== 'file' || packed.has(rel) || changed(rel) || bytes + entry.size > READ_PACK_MAX_BYTES) continue
+      await fs.promises.mkdir(path.join(read, parent(rel)), { recursive: true })
+      await fs.promises.link(path.join(warm, rel), path.join(read, rel))
+      packed.add(rel)
+      bytes += entry.size
+    }
+    if (packed.size === 0) return
+    const generation = randomUUID()
+    const { stream, done } = packStream(read, [...packed])
+    // tar can fail before the store answers the PUT: its error is read after the answer, below.
+    done.catch(() => {})
+    const stored = await fetch(`${STORE}/pack/${generation}.tar.zst`, { method: 'PUT', body: Readable.toWeb(stream), duplex: 'half' })
+    await stored.body?.cancel()
+    if (!stored.ok) throw new Error(`storing the pack: ${stored.status}`)
+    await done
+    const sealed = await fetch(`${STORE}/pack/seal`, { method: 'POST', body: JSON.stringify({ generation, stale: [], mounted: true }) })
+    await sealed.body?.cancel()
+    if (!sealed.ok) throw new Error(`sealing the pack: ${sealed.status}`)
+    console.log(`[cf-workspace-server] packed ${packed.size} read files as ${generation}`)
+  }
+
   // A cold file's object is the one at its path: a folder there has a key of its own.
-  const held = (rel, entry) => cold.has(rel) && entry.kind !== 'dir'
+  const held = (rel, entry) => mounted || (cold.has(rel) && entry.kind !== 'dir')
   const place = (rel, entry) => `${STORE}/${held(rel, entry) ? 'held' : 'files'}/${urlPath(rel)}${entry.kind === 'dir' ? '/' : ''}`
   const keyOf = (rel, entry) => (entry.kind === 'dir' ? `${rel}/` : rel)
 
@@ -306,7 +372,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
   // 'changed' when the file is no longer as the look found it; 'refused' when the store cannot hold
   // the entry (a path longer than an R2 key). Fails when the store did not keep a file that is still
   // as the look found it.
-  async function put(rel, entry) {
+  async function put(rel, entry, copy) {
     const sent = createHash('sha256')
     let request = { headers: { 'x-mode': entry.mode?.toString(8) } }
     if (entry.kind === 'symlink') request = { headers: { 'x-link': encodeURIComponent(entry.target) } }
@@ -315,7 +381,10 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       request.headers['x-content-length'] = String(entry.size)
       // Only the bytes the look found, streamed: a file that is added to meanwhile (a session's
       // transcript) is saved as it was, and whole with the next batch.
-      if (entry.size > 0) {
+      if (copy) {
+        request.headers['x-copy-from'] = encodeURIComponent(copy.from)
+        request.headers['x-copy-version'] = copy.version
+      } else if (entry.size > 0) {
         const stream = fs.createReadStream(path.join(WORKSPACE, rel), { end: entry.size - 1 })
         Object.assign(request, { body: Readable.toWeb(Readable.from(hashing(stream, sent))), duplex: 'half' })
       }
@@ -348,7 +417,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       // one tick of the file system's clock keeps every stat field, so the bytes are compared too.
       const now = await fs.promises.stat(path.join(WORKSPACE, rel)).catch(() => null)
       if (!now?.isFile() || !unchanged(entry, seen(now))) return 'changed'
-      const digest = sent.digest('hex')
+      const digest = copy?.digest ?? sent.digest('hex')
       if (entry.size > 0 && (await hashOf(rel, entry.size)) !== digest) return 'changed'
       return { version, digest }
     }
@@ -393,7 +462,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
 
   async function findMoves(stores, gone) {
     const left = new Map()
-    for (const [rel, entry] of gone) if (entry.kind === 'file' && entry.version && !left.has(moveId(entry))) left.set(moveId(entry), rel)
+    for (const [rel, entry] of gone) if (entry.kind === 'file' && (mounted ? entry.lower : entry.version) && !left.has(moveId(entry))) left.set(moveId(entry), rel)
     const candidates = []
     for (const [to, entry] of stores) {
       const from = entry.kind === 'file' ? left.get(moveId(entry)) : undefined
@@ -402,7 +471,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       // only after the old leaf above that copy has been removed (saveBatch).
       if (from === undefined || cold.has(to) || hiddenOnRestore(to)) continue
       const before = saved.get(to)
-      if (before && (before.kind !== 'file' || !before.version)) continue
+      if (before && (before.kind !== 'file' || (!mounted && !before.version))) continue
       left.delete(moveId(entry))
       candidates.push({ from, to, entry, toVersion: before?.version ?? null })
     }
@@ -420,9 +489,10 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
         const hash = createHash('sha256')
         for await (const chunk of response.body) hash.update(chunk)
         source.digest = hash.digest('hex')
+        if (mounted) source.version = response.headers.get('x-version')
       }
       try {
-        if (await hashOf(candidate.to, candidate.entry.size) === source.digest) verified.add(candidate)
+        if (source.version && await hashOf(candidate.to, candidate.entry.size) === source.digest) verified.add(candidate)
       } catch (error) {
         if (!GONE_CODES.has(error.code)) throw error
       }
@@ -474,6 +544,46 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     return at
   }
 
+  // A whiteout or replacement affects the old subtree. A copied-up parent affects only its mode.
+  const compared = new Map()
+  async function scanChanges() {
+    const changes = new Map()
+    for (const [rel, kind] of await layers.delta()) {
+      if (!insideWorkspace(rel)) throw new Error('Invalid local path')
+      if (EXCLUDED.has(rel.split('/')[0])) continue
+      // A returning parent must account for every child whose removal an earlier save staged.
+      if (hasLeafAbove(rel, (above) => changes.get(above) === 'tree')) continue
+      changes.set(rel, kind === 'parent' && compared.get(rel) === 'tree' ? 'tree' : kind)
+    }
+    const now = new Map()
+    const before = new Map()
+    await inPool([...changes], async ([rel, kind]) => {
+      const parentOnly = kind === 'parent'
+      if (parentOnly) {
+        const stat = await fs.promises.lstat(path.join(WORKSPACE, rel))
+        if (!stat.isDirectory()) throw new Error('Folder changed during save')
+        now.set(rel, seenFolder(stat.mode & 0o777))
+      } else if (kind !== 'removed') {
+        for (const [key, value] of await scan(WORKSPACE, EXCLUDED, rel)) now.set(key, value)
+      }
+      if (compared.get(rel) === 'tree' || (parentOnly && compared.has(rel))) return
+      if (parentOnly) {
+        const response = await fetch(`${STORE}/stat?${new URLSearchParams({ path: rel })}`)
+        if (!response.ok) throw new Error(`looking up saved folder ${rel}: ${response.status}`)
+        const folder = await response.json()
+        if (folder.kind !== 'dir') throw new Error(`Expected saved folder at ${rel}`)
+        // An inferred folder has no object. Store its marker before its last child can go.
+        if (folder.version) before.set(rel, seenFolder(folder.mode & 0o777))
+      } else {
+        for (const [key, value] of await scan(layers.lower, EXCLUDED, rel)) before.set(key, value)
+      }
+    })
+    for (const [rel, entry] of before) if (!saved.has(rel)) saved.set(rel, { ...entry, lower: true })
+    for (const [rel, kind] of changes) compared.set(rel, kind === 'parent' ? 'parent' : 'tree')
+    changedHere = new Set([...changes].filter(([, kind]) => kind !== 'parent').map(([rel]) => rel))
+    return now
+  }
+
   // Saves what differs between the workspace and the store, at these paths and under them ('' is
   // the whole workspace). A changed path is looked through whole: a folder moved in brings files no
   // event names, and a folder nobody watches is looked through every time. Returns how many
@@ -487,8 +597,8 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     // Paths of entries that were to replace saved ones and have left the workspace themselves.
     const vacated = new Set()
     let fullLook
-    for (const rel of paths.includes('') ? [''] : paths) {
-      const now = await scan(WORKSPACE, EXCLUDED, rel)
+    for (const rel of mounted || paths.includes('') ? [''] : paths) {
+      const now = mounted ? await scanChanges() : await scan(WORKSPACE, EXCLUDED, rel)
       const previous = savedAt(rel)
       // A watch can name just the old path of a move, or one child of a replacing folder.
       // Find both ends and all siblings before deciding which saved entries may be removed.
@@ -533,11 +643,20 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     }
     // Found gone by the look at its own path, and in the way by a look above it: it waits.
     for (const { rel, entry } of replaced.values()) if (gone.get(rel) === entry) gone.delete(rel)
-    let stored = await move(await findMoves(stores, gone), stores, gone)
+    const moves = await findMoves(stores, gone)
+    const copies = new Map()
+    // The mounted source must stay readable until exit. Stage the destination before removing it.
+    if (mounted) {
+      for (const { from, to } of moves) {
+        const { version, digest } = saved.get(from)
+        copies.set(to, { from, version, digest })
+      }
+    }
+    let stored = mounted ? 0 : await move(moves, stores, gone)
     let changed = 0
     await inPool([...stores], async ([rel, entry]) => {
       // A file removed since the look, or with a folder or a file in its way now, is saved as it is with the next batch.
-      const outcome = await put(rel, entry).catch((error) => (GONE_CODES.has(error.code ?? error.cause?.code) ? 'changed' : Promise.reject(error)))
+      const outcome = await put(rel, entry, copies.get(rel)).catch((error) => (GONE_CODES.has(error.code ?? error.cause?.code) ? 'changed' : Promise.reject(error)))
       if (outcome === 'changed') {
         changed++
         return again(rel)
@@ -650,7 +769,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
     }
     // Past the system's watch limit a folder gets no watch, and nothing would report its changes.
     const unwatched = new Set()
-    const unwatch = watchTree(WORKSPACE, EXCLUDED, mark, (rel, error) => {
+    const unwatch = watchTree(layers?.upper ?? WORKSPACE, EXCLUDED, mark, (rel, error) => {
       if (unwatched.size === 0) console.error(`[cf-workspace-server] cannot watch /${rel} (${error?.code ?? error}); folders like it are scanned every ${POLL_MS / 1000} s instead`)
       unwatched.add(rel)
     })
@@ -685,7 +804,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       const batch = [...changed]
       changed.clear()
       // The agent has exited, so a file that changed while it was uploaded is as it stays: it is saved once more.
-      const last = saving.then(() => (batch.length > 0 ? saveFully(batch) : undefined))
+      const last = saving.then(() => (mounted ? saveFully(['']) : batch.length > 0 ? saveFully(batch) : undefined))
       saving = last.catch(() => {})
       await last
     }
@@ -716,6 +835,16 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
   async function handle(req, res) {
     const route = `${req.method} ${new URL(req.url, 'http://local').pathname}`
     try {
+      if (route === 'GET /' && mountWorkspace) return res.writeHead(204, { 'x-workspace': 'fuse' }).end()
+      if (route === 'POST /mount') {
+        if (agent || mounted) return end(res, 409, 'workspace in use')
+        const { pack } = await readJson(req)
+        layers = await mountWorkspace()
+        mounted = true
+        // Not waited for: until the pack is unpacked, the mount reads from the store.
+        if (pack) void warmFromPack(pack).catch((error) => console.error(`[cf-workspace-server] unpacking pack ${pack.generation} failed; the mount reads its files from the store:`, error))
+        return end(res, 204, '')
+      }
       if (route === 'GET /state') return json(res, { launched: agent !== null })
 
       // The start lists the saved files here: the requests of one call from the agent's object can
@@ -752,6 +881,7 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       }
 
       if (route === 'POST /launch') {
+        if (mountWorkspace && !mounted) return end(res, 409, 'workspace not mounted')
         if (!agent) {
           agent = launch()
           agent.on('exit', (code) => {
@@ -810,7 +940,8 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       setTimeout(() => exit(1), LAST_SAVE_MS).unref()
       flushChanges().then(async () => {
         // Everything is saved: a pack made now is what the store holds. A failed pack is only a slower next start.
-        await packAndSeal().catch((error) => console.error('[cf-workspace-server] packing the workspace failed; the next start copies its files one by one:', error))
+        if (mounted) await packRead().catch((error) => console.error('[cf-workspace-server] packing the read files failed; the next start reads them from the store:', error))
+        else await packAndSeal().catch((error) => console.error('[cf-workspace-server] packing the workspace failed; the next start copies its files one by one:', error))
         exit(0)
       }, (error) => {
         console.error('[cf-workspace-server] saving the last changes failed:', error)
