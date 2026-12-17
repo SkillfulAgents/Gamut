@@ -14,7 +14,7 @@ vi.mock('@shared/lib/services/agent-acl-role', () => ({ userHasMinRoleOnAgent: v
 vi.mock('@shared/lib/agent-actor/side-chat-activity', () => ({ refreshSideChatActivity: vi.fn(async () => {}) }))
 
 const live = attachLiveSessionsHarness()
-const sideChat = { parentSessionId: 'parent', anchorMessageUuid: 'answer', pending: false }
+const sideChat = { discussionId: crypto.randomUUID(), parentSessionId: 'parent', anchorMessageUuid: 'answer', pending: false }
 
 afterEach(() => {
   live.reset()

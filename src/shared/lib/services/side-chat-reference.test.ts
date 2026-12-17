@@ -5,7 +5,7 @@ import { createInMemorySessionStore } from '@shared/lib/agent-actor/testing/in-m
 import { transcriptPath, type SessionStore } from '@shared/lib/agent-actor/session-store'
 import { matchesTranscriptQuery } from '@shared/lib/agent-actor/transcript-query'
 import { findLastSessionEntry, getSessionMessagesPage } from './session-service'
-import { tagSideChatSend } from './side-chat-context'
+import { tagSessionSend } from './session-send-identity'
 import { parseUserMessageParts } from '@shared/lib/utils/user-message-parts'
 import { prepareReference, readSharedSideChat } from './side-chat-reference'
 
@@ -98,9 +98,9 @@ it('correlates queued shares through a reload and cursor seek without accepting 
   const store = createInMemorySessionStore('agent')
   const { actor } = fixture(store)
   const card = 'Please review' + (await prepareReference(actor, 'parent', messageUuid, reference))
-  const send = tagSideChatSend(messageUuid, card)
+  const send = tagSessionSend(messageUuid, card)
   const copyUuid = randomUUID()
-  const rows = [send, tagSideChatSend(copyUuid, send, false)].map((text) => ({
+  const rows = [send, tagSessionSend(copyUuid, send, false)].map((text) => ({
     type: 'attachment',
     uuid: randomUUID(),
     sessionId: 'parent',

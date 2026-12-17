@@ -219,7 +219,7 @@ it('reads the posted live link under its own parent and ignores alternate discus
   expect((await call('GET', path + '?before=invalid')).status).toBe(400)
   expect(readTurns).not.toHaveBeenCalled()
   expect((await call('GET', path + '?discussionId=' + randomUUID())).status).toBe(200)
-  expect(readTurns).toHaveBeenCalledExactlyOnceWith('child', 's1', undefined, undefined, true)
+  expect(readTurns).toHaveBeenCalledExactlyOnceWith('child', 's1', undefined, true)
   expect(discussion).toHaveBeenCalledWith({ agentSlug: 'agent', sessionId: 's1', discussionId })
 
   const answer = randomUUID()
@@ -229,7 +229,7 @@ it('reads the posted live link under its own parent and ignores alternate discus
   readTurns.mockResolvedValueOnce([{ type: 'assistant', uuid: answer, text: 'earlier', textStart: 0 }])
   const continuation = path + '?before=' + encodeURIComponent(page.before)
   expect(await (await call('GET', continuation)).json()).toMatchObject({ turns: [{ uuid: answer, text: 'earlier' }] })
-  expect(readTurns).toHaveBeenLastCalledWith('child', 's1', undefined, { uuid: answer, textEnd: 7 }, true)
+  expect(readTurns).toHaveBeenLastCalledWith('child', 's1', { uuid: answer, textEnd: 7 }, true)
   findReference.mockResolvedValue(null)
   expect((await call('GET', continuation)).status).toBe(404)
   expect((await call('GET', path)).status).toBe(404)

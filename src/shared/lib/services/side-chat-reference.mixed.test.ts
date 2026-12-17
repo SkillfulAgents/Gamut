@@ -9,7 +9,8 @@ import { createFakeAgentActor, createFakeRegistry } from '../agent-actor/testing
 import type { AgentOperations } from '../agent-actor'
 import { parseUserMessageParts } from '../utils/user-message-parts'
 import { appendMentions } from '../utils/mentions'
-import { readSideChatTurns, sideChatPrompt, tagSideChatSend } from './side-chat-context'
+import { readSideChatTurns, sideChatPrompt } from './side-chat-context'
+import { tagSessionSend } from './session-send-identity'
 import { mentionContext, prepareReference, readSharedSideChat } from './side-chat-reference'
 
 const parent = 'main'
@@ -120,8 +121,8 @@ async function fixture() {
             : null,
       },
       messages: {
-        sideChatTurns: async (_id, _parent, before, through, assistantOnly) =>
-          readSideChatTurns(transcript, messageUuid, before, through, assistantOnly),
+        sideChatTurns: async (_id, _parent, through, assistantOnly) =>
+          readSideChatTurns(transcript, messageUuid, through, assistantOnly),
         findLastEntry: vi.fn<AgentOperations['messages']['findLastEntry']>(async (id, query) => {
           if (query.kind === 'message' && query.uuid === source && id === parent) {
             return { ...initial, sessionId: parent, type: 'assistant', uuid: source, message: { content: 'Question' } }
@@ -233,7 +234,7 @@ it('keeps distinct lookback boundaries when the SDK merges the opening and next 
     message: {
       content: [
         { type: 'text', text: rows.get(messageUuid)! + '\n' },
-        { type: 'text', text: tagSideChatSend(uuid, 'More' + suffix) },
+        { type: 'text', text: tagSessionSend(uuid, 'More' + suffix) },
       ],
     },
   })

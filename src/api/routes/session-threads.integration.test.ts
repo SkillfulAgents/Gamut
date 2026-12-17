@@ -19,7 +19,7 @@ import { backgroundSettled } from '@shared/lib/background'
 const invokeAgent = vi.fn(async (): Promise<'failed' | 'delivered' | 'pending' | 'uncertain'> => 'delivered')
 let agentName = 'Scout'
 const threadMetadata: import('@shared/lib/types/agent').SessionMetadataMap = {}
-const metadata = vi.fn(async (id: string): Promise<{ model: string } | null> => id === sessionId ? { model: 'first' } : null)
+const metadata = vi.fn(async (id: string): Promise<import('@shared/lib/types/agent').SessionMetadata | null> => id === sessionId ? { model: 'first' } : threadMetadata[id] ?? null)
 const locks = new AgentLocks()
 const broadcastEvent = vi.fn(async () => {})
 const knownSessions = new Set<string>()
@@ -235,6 +235,8 @@ describe('replying in a thread', () => {
       body: JSON.stringify({ text: 'No anchor or retry identity' }),
     })
     expect(incomplete.status).toBe(400)
+    const outside = appendMentions('@outside check this', [{ kind: 'user', id: people.outsider.id, name: 'outside' }])
+    expect((await reply('graham', { text: outside })).status).toBe(400)
     expect((await reply('viewer', { text: 'hi' })).status).toBe(403)
     expect((await reply('outsider', { text: 'hi' })).status).toBe(403)
     expect((await get('outsider')).status).toBe(403)
@@ -516,6 +518,12 @@ it('pages complete threads once, including status when only the source matches',
     sideChatActivity: { lastActivity: '2099-01-01T00:00:00.000Z', lastMessageUuid: randomUUID(), replyCount: 2, preview: 'Ready' },
   }
   const list = async (query: string) => (await get('viewer', '/page' + query, isolated)).json()
+  const badges = await (await get('viewer', '', isolated)).json()
+  expect(badges.threads).toHaveLength(51)
+  expect(badges.threads.find((t: { discussionId: string }) => t.discussionId === first)).toMatchObject({
+    childId, name: 'Renamed thread', replyCount: 3, unreadCount: 3, agentUnreadCount: 2,
+    lastAgentMessageUuid: threadMetadata[childId].sideChatActivity!.lastMessageUuid,
+  })
   const page = await list('')
   expect(page.chats).toHaveLength(50)
   expect(page.chats[0]).toMatchObject({ id: first, name: 'Renamed thread', isAwaitingInput: true, replyCount: 3, preview: 'Ready' })
@@ -525,4 +533,45 @@ it('pages complete threads once, including status when only the source matches',
   expect(new Set([...page.chats, ...tail.chats].map((row: { id: string }) => row.id)).size).toBe(51)
   expect((await list('?search=question')).chats[0]).toEqual(page.chats[0])
   expect((await list('?search=thanks')).chats[0]).toEqual(page.chats[0])
+})
+
+it('accepts only the visible agent cursor for this viewer, source and bound child', async () => {
+  const { addThreadReply, bindThreadChild } = await import('@shared/lib/session-threads/thread-service')
+  const parent = randomUUID()
+  const discussionId = randomUUID()
+  const childId = randomUUID()
+  const anchorMessageUuid = randomUUID()
+  const key = { agentSlug, sessionId: parent, discussionId }
+  knownSessions.add(parent)
+  await addThreadReply({ ...key, requestId: randomUUID(), anchorMessageUuid, userId: people.west.id, text: 'Hello', taggedUserIds: [] })
+  await bindThreadChild(key, childId)
+  const sideChat = { parentSessionId: parent, discussionId, anchorMessageUuid, pending: false }
+  const activity = { lastActivity: new Date().toISOString(), lastMessageUuid: randomUUID(), replyCount: 2, preview: 'Ready' }
+  threadMetadata[childId] = { sideChat, sideChatActivity: activity }
+  const receipt = { throughAgentMessageUuid: activity.lastMessageUuid }
+  const mark = (body: object, name = 'viewer') => app.request(
+    `/api/agents/${agentSlug}/sessions/${parent}/threads/${discussionId}/read`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${people[name].token}` },
+      body: JSON.stringify(body),
+    })
+  const badges = async (name: string) => (await (await get(name, '', parent)).json()).threads[0]
+  expect((await mark(receipt, 'outsider')).status).toBe(403)
+  expect((await mark({ ...receipt, count: 100 })).status).toBe(400)
+  expect((await mark({ ...receipt, throughReplyId: randomUUID() })).status).toBe(400)
+  sideChat.pending = true
+  expect((await mark(receipt)).status).toBe(404)
+  sideChat.pending = false
+  sideChat.discussionId = randomUUID()
+  expect((await mark(receipt)).status).toBe(404)
+  sideChat.discussionId = discussionId
+  expect((await mark(receipt)).status).toBe(200)
+  expect(await badges('viewer')).toMatchObject({ unreadCount: 1, agentUnreadCount: 0 })
+  expect(await badges('west')).toMatchObject({ unreadCount: 2, agentUnreadCount: 2 })
+  activity.lastMessageUuid = randomUUID()
+  activity.replyCount++
+  expect((await mark(receipt)).status).toBe(409)
+  expect(await badges('viewer')).toMatchObject({ unreadCount: 2, agentUnreadCount: 1 })
+  const page = await (await get('viewer', '/page', parent)).json()
+  expect(page.chats[0]).toMatchObject({ unreadCount: 2 })
 })

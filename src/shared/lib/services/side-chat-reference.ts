@@ -211,7 +211,7 @@ async function mixedPage(actor: AgentOperations, key: ThreadKey, childId: string
     dbThrough === 'end' ? null : threadReplyPage(key, undefined, SIDE_CHAT_PAGE_SIZE, { through: dbThrough }),
     !childId || childThrough === 'end'
       ? []
-      : actor.messages.sideChatTurns(childId, key.sessionId, undefined, through, true),
+      : actor.messages.sideChatTurns(childId, key.sessionId, through, true),
   ])
   const people = page?.replies.map(humanTurn) ?? []
   if (dbThrough && dbThrough !== 'end' && people.at(-1)?.uuid !== dbThrough) return null

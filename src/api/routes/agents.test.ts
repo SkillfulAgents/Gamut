@@ -6484,7 +6484,7 @@ describe('GET /:id/sessions/:sessionId/subagent/:agentId/messages', () => {
     const spies = [
       vi.spyOn(actor.sessions, 'isSideChat').mockImplementation(async id => id === 'child'),
       vi.spyOn(actor.sessions, 'metadata').mockImplementation(async id => id === 'child' ? {
-        sideChat: { parentSessionId: 'main', anchorMessageUuid: crypto.randomUUID(), pending: false },
+        sideChat: { discussionId: crypto.randomUUID(), parentSessionId: 'main', anchorMessageUuid: crypto.randomUUID(), pending: false },
       } : null),
       vi.spyOn(actor.sessions, 'fileRealPathWithinAgent').mockResolvedValue(true),
     ]
@@ -8153,11 +8153,11 @@ describe('cancel queued message — DELETE /:id/sessions/:sessionId/queued-messa
       cancel,
       vi.spyOn(actor.sessions, 'isSideChat').mockImplementation(async id => id === 'child'),
       vi.spyOn(actor.sessions, 'metadata').mockImplementation(async id => id === 'child' ? {
-        sideChat: { parentSessionId: 'main', anchorMessageUuid: crypto.randomUUID(), pending: false },
+        sideChat: { discussionId: crypto.randomUUID(), parentSessionId: 'main', anchorMessageUuid: crypto.randomUUID(), pending: false },
       } : null),
     ]
     try {
-      const url = URL.replace('sess-1', 'main/side-chats/child')
+      const url = URL.replace('sess-1', 'child')
       expect((await deleteReq(app, url)).status).toBe(404)
       expect(cancel).toHaveBeenCalledWith(expect.anything(), 'main', 'child', UUID)
       cancel.mockResolvedValue(true)
@@ -12583,7 +12583,7 @@ describe('run-script and computer-use decisions run through the actor', () => {
     const children = new Set(['sess-1', 'sibling', 'pending'])
     vi.spyOn(actor.sessions, 'isSideChat').mockImplementation(async id => children.has(id))
     vi.spyOn(actor.sessions, 'metadata').mockImplementation(async id => children.has(id) ? {
-      sideChat: { parentSessionId: 'parent', anchorMessageUuid: crypto.randomUUID(), pending: id === 'pending' },
+      sideChat: { discussionId: crypto.randomUUID(), parentSessionId: 'parent', anchorMessageUuid: crypto.randomUUID(), pending: id === 'pending' },
     } : null)
     const release = vi.spyOn(actor.inputs.computerUse, 'releaseApp')
     const path = (scope: string) => '/api/agents/test-agent/sessions/' + scope + '/computer-use'
@@ -12593,14 +12593,14 @@ describe('run-script and computer-use decisions run through the actor', () => {
     }
     const permission = () => computerUsePermissionManager.checkPermission('test-agent', 'use_application', 'Calculator')
     park('thread-use', 'computer_use')
-    for (const scope of ['sess-1', 'other/side-chats/sess-1', 'parent/side-chats/pending']) {
+    for (const scope of ['pending', 'other/side-chats/sess-1', 'parent/side-chats/pending']) {
       expect((await postJson(app, path(scope), approval)).status).toBe(404)
       expect((await postJson(app, path(scope) + '/revoke', {})).status).toBe(404)
     }
-    expect((await postJson(app, path('parent/side-chats/sibling'), approval)).status).toBe(404)
+    expect((await postJson(app, path('sibling'), approval)).status).toBe(404)
     expect(host).not.toHaveBeenCalledWith('computerUse', expect.anything())
     expect(release).not.toHaveBeenCalled()
-    const child = path('parent/side-chats/sess-1')
+    const child = path('sess-1')
     expect((await postJson(app, child, approval)).status).toBe(200)
     expect(host).toHaveBeenCalledWith('computerUse', expect.objectContaining({
       caller: { agentSlug: 'test-agent', sessionId: 'sess-1' },
@@ -12772,16 +12772,16 @@ describe('cross-agent session scoping', () => {
         vi.spyOn(actor.sessions, 'isKnown').mockResolvedValue(true),
         vi.spyOn(actor.sessions, 'isSideChat').mockImplementation(async id => id === 'child' || id === 'pending'),
         vi.spyOn(actor.sessions, 'metadata').mockImplementation(async id => id === 'child' || id === 'pending' ? {
-          sideChat: { parentSessionId: OWN_SESSION, anchorMessageUuid: crypto.randomUUID(), pending: id === 'pending' },
+          sideChat: { discussionId: crypto.randomUUID(), parentSessionId: OWN_SESSION, anchorMessageUuid: crypto.randomUUID(), pending: id === 'pending' },
         } : null),
       ]
       try {
         const interrupt = (path: string) => postJson(app, url(path, '/interrupt'), { scope: 'all' })
-        for (const path of ['child', 'other/side-chats/child', OWN_SESSION + '/side-chats/pending']) {
+        for (const path of ['pending', 'other/side-chats/child', OWN_SESSION + '/side-chats/pending']) {
           expect((await interrupt(path)).status).toBe(404)
         }
         expect(stop).not.toHaveBeenCalled()
-        expect((await interrupt(OWN_SESSION + '/side-chats/child')).status).toBe(200)
+        expect((await interrupt('child')).status).toBe(200)
         expect(stop).toHaveBeenCalledExactlyOnceWith('child', {
           scope: 'all', escalateUntracked: true, denyReviews: true,
         })

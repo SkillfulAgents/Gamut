@@ -290,8 +290,8 @@ describe('auth-mode agent access gate', () => {
   })
 
   it.each([
-    [{ kind: 'agent', parentSessionId: 'main' }, 'sideChatId=child'],
-    [{ kind: 'teammate', discussionId: 'discussion' }, 'threadMessageId=discussion'],
+    [{ kind: 'agent', parentSessionId: 'main' }, 'childSessionId=child'],
+    [{ kind: 'teammate', discussionId: 'discussion' }, 'discussionId=discussion'],
   ] as const)('keeps the exact %o discussion and reply on a web push click', async (threadTarget, expected) => {
     mocks.listPushSubscriptionsForAgentMembers.mockReturnValue([makeSubscription({ userId: 'user-b' })])
     const row = {

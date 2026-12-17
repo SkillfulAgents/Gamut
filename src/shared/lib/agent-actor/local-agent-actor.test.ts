@@ -4,7 +4,8 @@ import * as os from 'os'
 import * as path from 'path'
 import { eq } from 'drizzle-orm'
 import { transcriptPath } from './session-store'
-import { sideChatPrompt, tagSideChatSend } from '@shared/lib/services/side-chat-context'
+import { sideChatPrompt } from '@shared/lib/services/side-chat-context'
+import { tagSessionSend } from '@shared/lib/services/session-send-identity'
 import { decodeMediaRef } from '@shared/lib/services/session-media'
 import { addThreadReply } from '@shared/lib/session-threads/thread-service'
 import { prepareReference, readSharedSideChat } from '@shared/lib/services/side-chat-reference'
@@ -74,6 +75,40 @@ describe('LocalAgentActor', () => {
     await actor.dispose()
   })
 
+  it('rechecks only the source row on repeat thread replies and rejects a removed source', async () => {
+    await writeAgentDirectory('research')
+    const actor = new LocalAgentActor('research', parts())
+    await actor.ready()
+    try {
+      const path = transcriptPath(actor.store, 'parent')
+      const uuid = crypto.randomUUID()
+      const source = JSON.stringify({ type: 'assistant', uuid, message: { content: 'Source' } }) + '\n'
+      const later = JSON.stringify({ type: 'assistant', uuid: crypto.randomUUID(), message: { content: 'x'.repeat(200_000) } }) + '\n'
+      await actor.store.files.putDoc(path, source + later)
+      const lookup = () => actor.messages.findLastEntry('parent', { kind: 'message', uuid })
+      expect(await lookup()).toMatchObject({ uuid })
+      const open = actor.store.files.open.bind(actor.store.files)
+      const lengths: number[] = []
+      vi.spyOn(actor.store.files, 'open').mockImplementation(async (...args) => {
+        const file = await open(...args)
+        const read = file.readAt.bind(file)
+        file.readAt = (pos, len, signal) => {
+          lengths.push(len)
+          return read(pos, len, signal)
+        }
+        return file
+      })
+      expect(await lookup()).toMatchObject({ uuid })
+      expect(lengths).toEqual([Buffer.byteLength(source)])
+      await actor.store.files.putDoc(path, later + source)
+      expect(await lookup()).toMatchObject({ uuid })
+      await actor.store.files.putDoc(path, later)
+      expect(await lookup()).toBeNull()
+    } finally {
+      await actor.dispose()
+    }
+  })
+
   it('limits thread pages, deltas and media refs to the committed child and its verified question', async () => {
     await writeAgentDirectory('research')
     const actor = new LocalAgentActor('research', parts())
@@ -84,10 +119,11 @@ describe('LocalAgentActor', () => {
       const first = crypto.randomUUID()
       const stamp = new Date().toISOString()
       const scope = { parentSessionId }
+      const discussionId = crypto.randomUUID()
       await actor.sessions.register(parentSessionId)
       await actor.sessions.register('child', 'Thread', {
         creationSetup: { userId: 'alice', requestId: crypto.randomUUID(), initialMessageUuid: first },
-        sideChat: { parentSessionId, anchorMessageUuid, pending: false },
+        sideChat: { parentSessionId, anchorMessageUuid, discussionId, pending: false },
       })
       const prompt = sideChatPrompt({ anchorMessageUuid, anchor: 'Parent only', recent: '', afterBoundary: '' }, parentSessionId, 'Question', true)
       const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), Buffer.alloc(30000)])
@@ -120,7 +156,7 @@ describe('LocalAgentActor', () => {
       const image = await actor.messages.media('child', own, undefined, scope)
       expect(Buffer.from(await new Response(image!.stream).arrayBuffer())).toEqual(png)
       expect(await actor.messages.media('child', own, undefined, { parentSessionId: 'other' })).toBeUndefined()
-      await actor.sessions.updateMetadata('child', { sideChat: { ...scope, anchorMessageUuid, pending: true } })
+      await actor.sessions.updateMetadata('child', { sideChat: { ...scope, anchorMessageUuid, discussionId, pending: true } })
       expect((await actor.messages.page('child', { ...scope, ...opts })).messages).toEqual([])
       expect((await actor.messages.delta('child', { ...scope, after: first })).resync).toBe(true)
       expect(await actor.messages.media('child', own, undefined, scope)).toBeUndefined()
@@ -153,7 +189,7 @@ describe('LocalAgentActor', () => {
       })
       expect(suffix).toContain('Shared thread v2')
       await add('Added later')
-      const prompt = tagSideChatSend(messageUuid, 'Review' + suffix)
+      const prompt = tagSessionSend(messageUuid, 'Review' + suffix)
       const source_uuid = crypto.randomUUID()
       await actor.store.files.append(path, JSON.stringify({ type: 'attachment', uuid: crypto.randomUUID(), sessionId, timestamp,
         attachment: { type: 'queued_command', source_uuid, commandMode: 'prompt', prompt } }) + '\n')
