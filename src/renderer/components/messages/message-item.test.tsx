@@ -5,6 +5,8 @@ import { MessageItem } from './message-item'
 import { parsePlatformErrorResponse } from '@shared/lib/llm-provider/platform-error-presentation'
 import { createUserMessage, createAssistantMessage, createToolCall } from '@renderer/test/factories'
 import type { ApiMessage } from '@shared/lib/types/api'
+import { appendCitations } from '@shared/lib/utils/citations'
+import { captureExcerpt } from './citation'
 import { appendMentions } from '@shared/lib/utils/mentions'
 import * as orbVisibility from '@renderer/components/agents/agent-avatar/orb-visibility'
 
@@ -142,6 +144,25 @@ describe('MessageItem', () => {
   describe('mentions', () => {
     const mike = { kind: 'user' as const, id: 'mike-id', name: 'Mike Smith', email: 'mike@acme.com' }
     const billing = { kind: 'agent' as const, slug: 'billing-agent-k3j4h5g6f7', name: 'Billing Agent' }
+
+    it('renders each queued send with its own quote and only the names tagged in that send', () => {
+      const send = (day: string) => appendCitations('@Mike Smith 〔quote-1〕', new Map([
+        ['〔quote-1〕', captureExcerpt({ agentSlug: 'piper', sessionId: 's', messageId: day }, day, 0, day.length)],
+      ]))
+      const first = appendMentions(send('Monday'), [mike]) + '\n'
+      const second = 'Literal 〔quote-1〕\n'
+      const content = {
+        text: first + second + send('Tuesday'),
+        sendOffsets: [first.length, first.length + second.length],
+      }
+      render(<MessageItem message={createUserMessage({ content })} agentSlug="support01x" />)
+
+      const bubble = screen.getByTestId('message-user')
+      expect(Array.from(bubble.querySelectorAll('[data-citation]'), chip => chip.textContent)).toEqual(['Monday', 'Tuesday'])
+      expect(bubble).toHaveTextContent('Literal 〔quote-1〕')
+      expect(bubble).not.toHaveTextContent('Assistant citations')
+      expect(screen.getAllByTestId('user-mention')).toHaveLength(1)
+    })
 
     it('draws each mention as a chip where its name stands, without the list the agent reads', () => {
       const text = appendMentions('Ask @Billing Agent, then ping @Mike Smith', [billing, mike])

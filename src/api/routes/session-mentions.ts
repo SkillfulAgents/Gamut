@@ -5,6 +5,7 @@ import { captureException } from '@shared/lib/error-reporting'
 import { notificationManager } from '@shared/lib/notifications/notification-manager'
 import { listAgentMembers } from '@shared/lib/services/agent-members-service'
 import type { Mention } from '@shared/lib/utils/mentions'
+import { readableCitations } from '@shared/lib/utils/citations'
 import { parseUserMessageParts } from '@shared/lib/utils/user-message-parts'
 
 type TaggedTeammate = Extract<Mention, { kind: 'user' }>
@@ -31,7 +32,8 @@ export async function readSessionMentions(
   content: string,
 ): Promise<SessionMentions | { error: string }> {
   const parts = parseUserMessageParts(content)
-  if (!isAuthMode()) return { teammates: [], silent: false, text: parts.text }
+  const text = readableCitations(parts.text, parts.citations)
+  if (!isAuthMode()) return { teammates: [], silent: false, text }
 
   const sender = c.get('user' as never) as Sender
   const tagged = new Map<string, TaggedTeammate>()
@@ -46,7 +48,7 @@ export async function readSessionMentions(
       return { error: `${outside.map((teammate) => teammate.name).join(', ')} can't open this agent. Share it with them first.` }
     }
   }
-  return { teammates, silent: parts.silent && teammates.length > 0, text: parts.text }
+  return { teammates, silent: parts.silent && teammates.length > 0, text }
 }
 
 /**
