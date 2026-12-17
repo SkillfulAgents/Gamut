@@ -111,6 +111,14 @@ describe('dashboard runtime injection', () => {
     expect(runtimeAt).toBeLessThan(assetAt)
   })
 
+  it('starts a dashboard under its pass with the pass in its base, so the browser fetches assets through it', () => {
+    const managed = '<head><base data-gamut-dashboard-base href="/api/agents/a/artifacts/slides/"><script src="./assets/app.js"></script></head>'
+    for (const html of [managed, '<head><script src="./assets/app.js"></script></head>']) {
+      const result = injectDashboardRuntime(html, { basePath: '/api/agents/a/artifacts/slides/', basePrefix: '/api/d/PASS', slug: 'slides' })
+      expect(result.match(/<base\b[^>]*>/g)).toEqual(['<base data-gamut-dashboard-base href="/api/d/PASS/api/agents/a/artifacts/slides/">'])
+    }
+  })
+
   it('uses the exact browser-visible prefix behind the desktop cloud proxy', () => {
     const runtime = runtimeFor(
       'http://127.0.0.1/cloud/KEY/api/agents/a/artifacts/slides/s/my-deck',

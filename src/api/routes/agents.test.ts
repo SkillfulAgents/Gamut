@@ -9733,6 +9733,14 @@ describe('artifact proxy — with sign-in, the dashboard opens only through its 
     expect(mockContainerFetch).not.toHaveBeenCalled()
   })
 
+  it('gives a client outside a frame the pass path for the viewer, their session and the resolved agent', async () => {
+    const res = await app.request('http://localhost/api/agents/my-dash-abc1234567/artifacts/dash/pass', { method: 'POST' })
+
+    expect(await res.json()).toEqual({ path: '/api/d/PASS/api/agents/my-dash-abc1234567/artifacts/dash/' })
+    expect(mockMintDashboardPass).toHaveBeenCalledWith({ userId: 'test-user-id', sessionId: 'session-1' }, 'abc1234567', 'dash')
+    expect(mockContainerFetch).not.toHaveBeenCalled()
+  })
+
   it('answers the readiness HEAD, sends a page to the wrapper, and refuses anything else', async () => {
     mockContainerFetch.mockResolvedValue(new Response(null))
     expect((await app.request('http://localhost/api/agents/abc1234567/artifacts/dash/', { method: 'HEAD' })).status).toBe(200)
@@ -9768,6 +9776,7 @@ describe('artifact proxy — with sign-in, the dashboard opens only through its 
     const html = await res.text()
     expect(html).toContain(DASHBOARD_PASS_EXPIRING_TYPE)
     expect(html).not.toContain('/api/voice/token')
+    expect(html).toContain('<base data-gamut-dashboard-base href="/api/d/PASS/api/agents/abc1234567/artifacts/dash/">')
   })
 })
 

@@ -8228,6 +8228,7 @@ export async function proxyArtifactRequest(c: any, pass?: { prefix: string; expi
   if (contentType.includes('text/html')) {
     const html = injectDashboardRuntime(await response.text(), {
       basePath: mountPath,
+      basePrefix: pass?.prefix,
       slug: artifactSlug,
       // The pass shims first, so storage exists before any dashboard script reads it.
       // The inspector next, so it hears the polyfills' own console lines too.
@@ -8273,6 +8274,15 @@ async function dashboardEntry(c: Context<any, '/:id/artifacts/:artifactSlug'>): 
   }
   return c.json({ error: 'Dashboards open through their pass' }, 403)
 }
+
+// POST /api/agents/:id/artifacts/:slug/pass - The dashboard's pass for a client that loads it outside a frame (iOS)
+agents.post('/:id/artifacts/:artifactSlug/pass', AgentRead(), async (c) => {
+  if (!isAuthMode()) return c.json({ error: 'Dashboards need no pass without sign-in' }, 404)
+  const sessionId = getRequestSessionId(c)
+  if (!sessionId) return c.json({ error: 'Dashboards open through their pass' }, 403)
+  const pass = await mintDashboardPass({ userId: getCurrentUserId(c), sessionId }, getAgentId(c), c.req.param('artifactSlug'))
+  return c.json({ path: `${DASHBOARD_PASS_PREFIX}${pass}${dashboardMountPath(c.req.param('id'), c.req.param('artifactSlug'))}` })
+})
 
 // ALL /api/agents/:id/artifacts/:slug/* - Proxy all methods to dashboard server
 agents.all('/:id/artifacts/:artifactSlug/*', AgentRead(), async (c) => {
