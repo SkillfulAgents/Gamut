@@ -15,6 +15,7 @@ import { belongsToThread, type ThreadInvocationStatus } from '@shared/lib/sessio
 import { getRequestDeviceId, getResolvedAgent } from '../middleware/auth'
 
 interface ThreadHandlers {
+  origin(c: Context): StartSessionRequest['context']
   prepare(c: Context, message: string, options: RuntimeOptions): Promise<StartSessionRequest>
   attribute(c: Context, slug: string, message: string): Promise<string>
 }
@@ -84,6 +85,7 @@ export function threadInvocation(handlers: ThreadHandlers) {
           const content = tagSessionSend(messageId, text + (await suffix(messageId)))
           const delivery = await deliverHumanMessage(actor, {
             kind: 'follow-up',
+            context: handlers.origin(c),
             sessionId: childId,
             content,
             uuid: messageId,
