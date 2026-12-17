@@ -9,13 +9,30 @@ import { ContentBlock, JsonlMessageEntry, JsonlSystemEntry } from '@shared/lib/t
 import type { ProviderErrorPresentation } from '@shared/lib/llm-provider/error-presentation'
 import type { IntegrationMessageDisplay } from '@shared/lib/agent-integrations/message-display-schema'
 import { subagentReport } from './subagent-report'
-import type { ApiAgent, ApiOutboundChatMessage, ApiToolCall } from '@shared/lib/types/api'
+import type { ApiAgent, ApiMessageContent, ApiOutboundChatMessage, ApiToolCall } from '@shared/lib/types/api'
 import { outboundChatBody } from './outbound-chat-message'
 import { makeThinkingBlockId } from '@shared/lib/utils/thinking-block-id'
 import { isSyntheticPlaceholderMessage } from '@shared/lib/utils/synthetic-message'
 import { parseMonitorNotification, type MonitorNotification } from '@shared/lib/utils/monitor-notifications'
 import { unansweredQuestionsFrom, type UnansweredReason } from '@shared/lib/tools/types'
 import type { PersonColor } from '@shared/lib/person-color'
+
+// The SDK keeps queued sends as separate text blocks in one turn. Preserve
+// those boundaries without duplicating the transcript on the wire.
+export function messageTextContent(entry: JsonlMessageEntry): ApiMessageContent {
+  const { content } = entry.message
+  if (typeof content === 'string') return { text: content }
+  const result: ApiMessageContent = { text: '' }
+  const merged = entry.type === 'user' && entry.mergedSendUuids?.length
+  if (Array.isArray(content)) {
+    for (const block of content) {
+      if (block.type !== 'text' || typeof block.text !== 'string' || !block.text) continue
+      if (merged && result.text) (result.sendOffsets ??= []).push(result.text.length)
+      result.text += block.text
+    }
+  }
+  return result
+}
 
 export interface TransformedThinkingBlock {
   /** Stable live↔persisted identity when the SDK message id is available. */
@@ -27,7 +44,7 @@ export interface TransformedThinkingBlock {
 export interface TransformedMessage {
   id: string
   type: 'user' | 'assistant'
-  content: { text: string }
+  content: ApiMessageContent
   toolCalls: Array<{
     id: string
     name: string
@@ -616,19 +633,15 @@ export function transformMessages(entries: (JsonlMessageEntry | JsonlSystemEntry
     }
 
     const content = entry.message.content
-    let text = ''
+    const body = messageTextContent(entry)
     let messageType: 'user' | 'assistant' = entry.type
     const toolCalls: TransformedMessage['toolCalls'] = []
     // Extracted during the merge pass (needs per-entry timestamps for durations)
     const thinking = thinkingByEntry.get(entry)
 
-    if (typeof content === 'string') {
-      text = content
-    } else if (Array.isArray(content)) {
+    if (Array.isArray(content)) {
       for (const block of content as ContentBlock[]) {
-        if (block.type === 'text') {
-          text += block.text
-        } else if (block.type === 'tool_use') {
+        if (block.type === 'tool_use') {
           const toolResult = toolResults.get(block.id)
           // Use toolUseResult.stdout if available, otherwise use content
           // Use ?? instead of || to preserve empty string as valid result (e.g., mkdir has no output)
@@ -674,15 +687,15 @@ export function transformMessages(entries: (JsonlMessageEntry | JsonlSystemEntry
     }
 
     // Transform SDK-injected slash command messages
-    if (entry.type === 'user' && text) {
-      const parsed = parseCommandMessage(text)
+    if (entry.type === 'user' && body.text && !body.sendOffsets) {
+      const parsed = parseCommandMessage(body.text)
       if (parsed) {
         if (parsed.type === 'slash-command') {
-          text = parsed.args ? `/${parsed.name} ${parsed.args}` : `/${parsed.name}`
+          body.text = parsed.args ? `/${parsed.name} ${parsed.args}` : `/${parsed.name}`
         } else if (parsed.type === 'command-output') {
           // Flip to assistant so output renders as an agent response
           messageType = 'assistant'
-          text = parsed.content
+          body.text = parsed.content
         }
       }
     }
@@ -690,7 +703,7 @@ export function transformMessages(entries: (JsonlMessageEntry | JsonlSystemEntry
     result.push({
       id: entry.uuid,
       type: messageType,
-      content: { text },
+      content: body,
       toolCalls,
       createdAt: new Date(entry.timestamp),
       ...(entry.error && { apiError: entry.error }),

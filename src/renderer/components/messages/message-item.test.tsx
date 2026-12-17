@@ -143,6 +143,15 @@ describe('MessageItem', () => {
     const mike = { kind: 'user' as const, id: 'mike-id', name: 'Mike Smith', email: 'mike@acme.com' }
     const billing = { kind: 'agent' as const, slug: 'billing-agent-k3j4h5g6f7', name: 'Billing Agent' }
 
+    it('keeps the same inline parts and Markdown in a command and a later queued send', () => {
+      const first = appendMentions('/deploy **with @Mike Smith today**', [mike]) + '\n'
+      const second = 'Plain @Mike Smith'
+      const content = { text: first + second, sendOffsets: [first.length] }
+      render(<MessageItem message={createUserMessage({ content })} />)
+      expect(screen.getByTestId('user-mention').closest('strong')).toHaveTextContent('with @Mike Smith today')
+      expect(screen.getByTestId('message-user')).toHaveTextContent('Plain @Mike Smith')
+    })
+
     it('draws each mention as a chip where its name stands, without the list the agent reads', () => {
       const text = appendMentions('Ask @Billing Agent, then ping @Mike Smith', [billing, mike])
       render(<MessageItem message={createUserMessage({ content: { text } })} agentSlug="support01x" />)
