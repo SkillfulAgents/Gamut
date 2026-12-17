@@ -400,7 +400,7 @@ describe('a session read with its metadata', () => {
     const requestId = crypto.randomUUID()
     await store.index.update('uncertain', () => ({
       createdAt: new Date(Date.now() - 2 * 3_600_000).toISOString(),
-      sideChat: { parentSessionId: 'parent', anchorMessageUuid: crypto.randomUUID(), pending: true },
+      sideChat: { discussionId: crypto.randomUUID(), parentSessionId: 'parent', anchorMessageUuid: crypto.randomUUID(), pending: true },
       creationSetup: { userId: 'alice', requestId, initialMessageUuid: crypto.randomUUID() },
     }))
     expect(await getSessionWithMetadata(store, 'uncertain')).toMatchObject({ metadata: { creationSetup: { requestId } } })

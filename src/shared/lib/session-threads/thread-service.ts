@@ -31,6 +31,12 @@ export interface ThreadKey {
   discussionId: string
 }
 
+export class ThreadReplyConflict extends Error {
+  constructor() {
+    super('Reply conflict')
+  }
+}
+
 /** A stored tagged list; one that no longer reads is treated as empty, not an error. */
 function readTagged(json: string): string[] {
   try {
@@ -94,6 +100,7 @@ function threadWriters(agentSlug: string, sessionId: string, viewerId: string) {
   return db.select({
     discussionId: r.discussionId,
     userId: r.userId,
+    agentReadCount: sql<number>`coalesce(max(${seen.agentReadCount}), 0)`.as('agent_read_count'),
     latest: sql<number>`max(${r.position})`.as('latest'),
     replies: sql<number>`count(*)`.as('replies'),
     unread: sql<number>`count(*) filter (where ${r.userId} <> ${viewerId}
@@ -118,6 +125,7 @@ export async function listThreadAnchors(agentSlug: string, sessionId: string, vi
     model: t.model,
     replyCount: sql<number>`sum(${writers.replies})`,
     unreadCount: sql<number>`sum(${writers.unread})`,
+    agentReadCount: sql<number>`max(${writers.agentReadCount})`,
   }).from(writers).innerJoin(t, and(
     eq(t.agentSlug, agentSlug), eq(t.sessionId, sessionId), eq(t.discussionId, writers.discussionId),
   )).groupBy(t.discussionId)
@@ -130,6 +138,7 @@ export function threadSummariesQuery(agentSlug: string, sessionId: string, viewe
   const partition = sql`partition by ${writers.discussionId}`
   const ranked = db.select({
     userId: writers.userId,
+    agentReadCount: writers.agentReadCount,
     position: sql<number>`max(${writers.latest}) over (${partition})`.as('last_position'),
     replyCount: sql<number>`sum(${writers.replies}) over (${partition})`.as('reply_count'),
     unreadCount: sql<number>`sum(${writers.unread}) over (${partition})`.as('unread_count'),
@@ -145,6 +154,7 @@ export function threadSummariesQuery(agentSlug: string, sessionId: string, viewe
     lastReplyText: sql<string>`substr(${r.text}, 1, 240)`,
     replyCount: ranked.replyCount,
     unreadCount: ranked.unreadCount,
+    agentReadCount: ranked.agentReadCount,
     userId: ranked.userId,
   }).from(ranked).innerJoin(r, eq(r.position, ranked.position))
     .innerJoin(sessionThreads, and(
@@ -155,12 +165,14 @@ export function threadSummariesQuery(agentSlug: string, sessionId: string, viewe
     .orderBy(desc(r.position), asc(ranked.rank))
 }
 
-export async function listThreadSummaries(agentSlug: string, sessionId: string, viewerId: string): Promise<ThreadSummary[]> {
+type StoredSummary = ThreadSummary & { agentReadCount: number }
+
+export async function listThreadSummaries(agentSlug: string, sessionId: string, viewerId: string): Promise<StoredSummary[]> {
   const rows = await threadSummariesQuery(agentSlug, sessionId, viewerId).all()
   const profiles = await getUserSummaries(rows.flatMap(row => row.userId ? [row.userId] : []))
-  const threads = new Map<string, ThreadSummary>()
+  const threads = new Map<string, StoredSummary>()
   for (const { userId, lastReplyAt, ...summary } of rows) {
-    const thread: ThreadSummary = threads.get(summary.discussionId) ?? {
+    const thread: StoredSummary = threads.get(summary.discussionId) ?? {
       ...summary,
       lastReplyText: mentionPreview(summary.lastReplyText),
       lastReplyAt: lastReplyAt.toISOString(),
@@ -195,19 +207,31 @@ export function replyIdsThrough(key: ThreadKey, through: string) {
 }
 
 /** A stale browser tab can never move another tab's receipt backward. */
-export async function markThreadRead(key: ThreadKey, userId: string, through: string): Promise<boolean> {
+export async function markThreadRead(
+  key: ThreadKey, userId: string, through: string | { childId: string; count: number },
+): Promise<boolean> {
   const reads = sessionThreadReads
-  const result = await db.insert(reads).select(
-    db.select({
-      agentSlug: sessionThreadReplies.agentSlug,
-      sessionId: sessionThreadReplies.sessionId,
-      discussionId: sessionThreadReplies.discussionId,
-      userId: sql<string>`${userId}`.as('viewer_id'),
-      throughPosition: sessionThreadReplies.position,
-    }).from(sessionThreadReplies).where(and(inThread(key), eq(sessionThreadReplies.id, through))),
-  ).onConflictDoUpdate({
+  const viewer = sql<string>`${userId}`.as('viewer_id')
+  const r = sessionThreadReplies
+  const t = sessionThreads
+  // Check the binding in the write. A delayed acknowledgment must not
+  // mark a replacement agent's replies read, even after validation.
+  const source = typeof through === 'string'
+    ? db.select({
+        agentSlug: r.agentSlug, sessionId: r.sessionId, discussionId: r.discussionId, userId: viewer,
+        throughPosition: r.position, agentReadCount: sql<number>`0`.as('agent_read_count'),
+      }).from(r).where(and(inThread(key), eq(r.id, through)))
+    : db.select({
+        agentSlug: t.agentSlug, sessionId: t.sessionId, discussionId: t.discussionId, userId: viewer,
+        throughPosition: sql<number>`0`.as('through_position'),
+        agentReadCount: sql<number>`${through.count}`.as('agent_read_count'),
+      }).from(t).where(and(discussion(key), eq(t.childId, through.childId)))
+  const result = await db.insert(reads).select(source).onConflictDoUpdate({
     target: [reads.agentSlug, reads.sessionId, reads.discussionId, reads.userId],
-    set: { throughPosition: sql`max(${reads.throughPosition}, excluded.through_position)` },
+    set: {
+      throughPosition: sql`max(${reads.throughPosition}, excluded.through_position)`,
+      agentReadCount: sql`max(${reads.agentReadCount}, excluded.agent_read_count)`,
+    },
   }).run()
   return changesOf(result) > 0
 }
@@ -348,14 +372,16 @@ export async function findQueuedReply(agentSlug: string, sessionId: string, chil
   return row ?? null
 }
 
-/** Stop can discard a queued send before the delivery call returns. Only a
- * matching child may cancel it. A later acknowledgement cannot overwrite it. */
-export async function discardThreadRequest(agentSlug: string, childId: string, uuid: string) {
+/** Pickup or Stop can beat the delivery acknowledgment. Persist either outcome
+ * for this child only so paging the transcript cannot revive a Cancel button. */
+export async function recordThreadCommand(agentSlug: string, childId: string, uuid: string, state: 'started' | 'discarded') {
   const r = sessionThreadReplies
   const t = sessionThreads
-  return db.update(r).set({ invocationStatus: 'cancelled' }).where(and(
+  const started = state === 'started'
+  return db.update(r).set({ invocationStatus: started ? 'delivered' : 'cancelled' }).where(and(
     eq(r.agentSlug, agentSlug), eq(r.deliveryUuid, uuid),
-    inArray(r.invocationStatus, ['pending', 'uncertain', 'queued', 'delivered']),
+    started ? inArray(r.invocationStatus, ['pending', 'uncertain', 'queued'])
+      : inArray(r.invocationStatus, ['pending', 'uncertain', 'queued', 'delivered']),
     exists(db.select({ id: t.discussionId }).from(t).where(and(
       eq(t.agentSlug, agentSlug), eq(t.childId, childId),
       eq(t.sessionId, r.sessionId), eq(t.discussionId, r.discussionId),
@@ -409,7 +435,7 @@ export async function addThreadReply(params: ThreadKey & {
 
   const previous = await getThreadReply(key, id)
   if (!previous || previous.userId !== params.userId || (!params.recoverRequest && previous.text !== params.text)) {
-    throw new Error('Reply conflict')
+    throw new ThreadReplyConflict()
   }
   // A teammate may have brought the agent in since this reply was saved.
   // Replays always retain the original decision, including human-only sends.
@@ -453,12 +479,17 @@ export async function listThreadParticipants(
 /** Remove the threads of deleted sessions: nothing could open them again. */
 export async function deleteSessionThreads(agentSlug: string, sessionIds: string[]): Promise<void> {
   if (sessionIds.length === 0) return
+  const detached = and(eq(sessionThreads.agentSlug, agentSlug), inList(sessionThreads.childId, sessionIds))
+  const reads = sessionThreadReads
   await batch([
-    // The child runtime can be deleted independently. A later mention may
-    // start a fresh runtime while the parent and its human discussion survive.
-    db.update(sessionThreads).set({ childId: null }).where(and(
-      eq(sessionThreads.agentSlug, agentSlug), inList(sessionThreads.childId, sessionIds),
+    // Reset just the child cursor before detaching. The human discussion survives.
+    db.update(reads).set({ agentReadCount: 0 }).where(and(
+      eq(reads.agentSlug, agentSlug),
+      exists(db.select({ id: sessionThreads.childId }).from(sessionThreads).where(and(
+        detached, eq(sessionThreads.sessionId, reads.sessionId), eq(sessionThreads.discussionId, reads.discussionId),
+      ))),
     )),
+    db.update(sessionThreads).set({ childId: null }).where(detached),
     db.delete(sessionThreadReads).where(and(eq(sessionThreadReads.agentSlug, agentSlug), inList(sessionThreadReads.sessionId, sessionIds))),
     db.delete(sessionThreadReplies).where(and(eq(sessionThreadReplies.agentSlug, agentSlug), inList(sessionThreadReplies.sessionId, sessionIds))),
     db.delete(sessionThreads).where(and(eq(sessionThreads.agentSlug, agentSlug), inList(sessionThreads.sessionId, sessionIds))),

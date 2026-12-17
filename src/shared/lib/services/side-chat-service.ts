@@ -1,10 +1,7 @@
 import { threadTitle } from '@shared/lib/session-threads/thread-title'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { isAuthMode } from '@shared/lib/auth/mode'
-import { withSessionStatus } from '@shared/lib/session-status'
-import { getSessionRosters } from './session-participants-service'
-import { readCount, sideChatActivity } from './side-chat-activity'
+import { sideChatActivity } from './side-chat-activity'
 import { background } from '@shared/lib/background'
 import { generateSessionName } from './session-name'
 import { parseUserMessageParts, readableUserSends } from '@shared/lib/utils/user-message-parts'
@@ -14,10 +11,11 @@ import { captureException } from '@shared/lib/error-reporting'
 import { failInterruptedJoin } from '@shared/lib/session-threads/thread-service'
 import { startWithCreationSetup } from './session-creation-setup'
 import { withSessionLifecycle } from './side-chat-lifecycle'
-import { readSideChatTurns, sideChatPrompt } from './side-chat-context'
+import { deliverHumanMessage } from './human-message-delivery'
+import { readSideChatTurns, sideChatPrompt, type SideChatTurn } from './side-chat-context'
 
 const requestSchema = z.object({
-  discussionId: z.string().uuid().optional(),
+  discussionId: z.string().uuid(),
   requestId: z.string().uuid(),
   anchorMessageUuid: z.string().uuid(),
   parentSessionId: z.string().min(1),
@@ -25,7 +23,7 @@ const requestSchema = z.object({
 })
 
 type SideChatStart = z.infer<typeof requestSchema> & { agentName: string } & (
-  | { launch: StartSessionRequest; question: string; suffix?: (uuid: string) => Promise<string> }
+  | { launch: StartSessionRequest; question: string; suffix: (uuid: string) => Promise<string> }
   | { reconcileOnly: true }
 )
 
@@ -41,6 +39,13 @@ async function discardFork(actor: AgentOperations, id: string) {
 
 export class InterruptedThreadPreparation extends Error {}
 
+// The transcript reader is bounded by this delivery UUID. An inherited
+// prompt or another send in a merged row cannot prove this reply ran.
+export function threadDeliveryReceipt(turns: SideChatTurn[], uuid: string, replyId: string) {
+  const turn = turns.at(-1)
+  return turn?.uuid === uuid && turn.threadReplyId === replyId ? turn : undefined
+}
+
 /** Internal first-turn operation. The main session is read only, even when it is busy. */
 export async function startSideChat(actor: AgentOperations, input: SideChatStart) {
   const { parentSessionId, anchorMessageUuid, userId, requestId, discussionId } = requestSchema.parse(input)
@@ -48,7 +53,7 @@ export async function startSideChat(actor: AgentOperations, input: SideChatStart
   if (launch && !launch.create.initialMessage.trim()) throw new Error('Missing side chat request')
   if (!(await actor.sessions.isKnown(parentSessionId))) throw new Error('Parent session unavailable')
   if ((await actor.sessions.metadata(parentSessionId))?.sideChat) throw new Error('No nested side chats')
-  const sideChat = { parentSessionId, anchorMessageUuid, ...(discussionId && { discussionId }) }
+  const sideChat = { parentSessionId, anchorMessageUuid, discussionId }
   let question = 'question' in input ? input.question : ''
   let initialName = launch?.name
   // A lost delivery acknowledgement must never cause a second tool run. Only
@@ -60,7 +65,7 @@ export async function startSideChat(actor: AgentOperations, input: SideChatStart
       // An interrupted copy never reached delivery. Only this phase can be
       // discarded without checking the transcript for an accepted question.
       if (current.sideChat.preparing) {
-        if (!launch && discussionId) {
+        if (!launch) {
           // A check cannot launch. Leave the proof intact if the receipt
           // write fails, so a later check can still establish non-delivery.
           await failInterruptedJoin({ agentSlug: actor.slug, sessionId: parentSessionId, discussionId }, requestId)
@@ -72,7 +77,7 @@ export async function startSideChat(actor: AgentOperations, input: SideChatStart
       }
       const first = await actor.messages.findLastEntry(id, { kind: 'user', uuid, includeMerged: true })
       if (!first) return false
-      const [turn] = await readSideChatTurns([first], uuid, undefined, uuid)
+      const turn = threadDeliveryReceipt(await readSideChatTurns([first], uuid, uuid), uuid, requestId)
       if (!turn) return false
       question = turn.text
       initialName = current.name
@@ -86,14 +91,14 @@ export async function startSideChat(actor: AgentOperations, input: SideChatStart
     const context = await actor.messages.sideChatContext(parentSessionId, anchorMessageUuid)
     if (!context) throw new Error('Original answer unavailable')
     const { initialMessage, model, effort, speed, llmProviderId } = launch.create
-    const suffix = ('suffix' in input && input.suffix) ? await input.suffix(uuid) : ''
+    const suffix = 'suffix' in input ? await input.suffix(uuid) : ''
     const metadata = {
       model,
       effort,
       speed,
       llmProviderId,
       creationSetup,
-      sideChatActivity: sideChatActivity(discussionId ? 0 : 1, uuid, new Date().toISOString(), question),
+      sideChatActivity: sideChatActivity(0, uuid, new Date().toISOString(), question),
       createdByUserId: launch.metadata?.createdByUserId,
       createdByDeviceId: launch.metadata?.createdByDeviceId,
     }
@@ -101,7 +106,7 @@ export async function startSideChat(actor: AgentOperations, input: SideChatStart
     // Reserve the ID before any file exists. Discovery, including a host that
     // restarts during the SDK copy, can never mistake this for a main session.
     const id = randomUUID()
-    const pending = { ...sideChat, sourceBoundaryUuid: context.boundary, pending: true }
+    const pending = { ...sideChat, pending: true }
     await withSessionLifecycle(actor, parentSessionId, async () => {
       if (!(await actor.sessions.isKnown(parentSessionId))) throw new Error('Parent session unavailable')
       await actor.sessions.register(id, launch.name, {
@@ -125,13 +130,15 @@ export async function startSideChat(actor: AgentOperations, input: SideChatStart
         })
         if (!snapshot) throw new Error('Restart the agent to enable threads')
         if (snapshot.id !== id) throw new Error('Unexpected side chat fork ID')
-        await actor.sessions.updateMetadata(id, { sideChat: pending })
       } catch (error) {
         await discardFork(actor, id)
         throw error
       }
       try {
-        await actor.messages.deliver({
+        await deliverHumanMessage(actor, {
+          kind: 'opening',
+          userId: launch.metadata?.createdByUserId,
+          markDispatching: async () => { await actor.sessions.updateMetadata(id, { sideChat: pending }) },
           sessionId: id,
           uuid,
           content: sideChatPrompt(context, parentSessionId, initialMessage + suffix, !!context.boundary),
@@ -167,102 +174,4 @@ async function nameSideChat(actor: AgentOperations, id: string, agentName: strin
       await actor.sessions.notifySideChat(metadata.sideChat.parentSessionId, id)
     }
   })
-}
-
-// Keep previews, names, presence and rosters off the main session's read path.
-export async function sideChatAnchors(actor: AgentOperations, parentSessionId: string, userId: string) {
-  const rows = await actor.sessions.readMetadata(parentSessionId)
-  return Object.entries(rows).flatMap(([id, meta]) => {
-    const { sideChat, sideChatActivity } = meta
-    if (sideChat?.parentSessionId !== parentSessionId || sideChat.pending) return []
-    const unreadCount = (sideChatActivity?.replyCount ?? 0) - readCount(meta, userId)
-    return [{
-      id,
-      discussionId: sideChat.discussionId,
-      anchorMessageUuid: sideChat.anchorMessageUuid,
-      lastMessageUuid: sideChatActivity?.lastMessageUuid,
-      replyCount: sideChatActivity?.replyCount,
-      ...(unreadCount > 0 && { unreadCount }),
-    }]
-  })
-}
-
-interface SideChatListOptions {
-  childId?: string
-  anchorMessageUuid?: string
-  search?: string
-  cursor?: string
-  limit?: number
-}
-
-/** A page uses one index snapshot, one live snapshot and one batched roster read.
- * Live people already come from the agent's shared presence feed. */
-export async function listSideChats(
-  actor: AgentOperations,
-  parentSessionId: string,
-  userId: string,
-  { childId, anchorMessageUuid, search, cursor, limit = 50 }: SideChatListOptions = {},
-) {
-  const child = childId ? await actor.sessions.metadata(childId) : null
-  const rows = childId ? (child ? { [childId]: child } : {}) : await actor.sessions.readMetadata(parentSessionId)
-  const needle = search?.trim().toLowerCase()
-  const matches = Object.entries(rows)
-    .flatMap(([id, meta]) => {
-      const { sideChat, name, createdAt, sideChatActivity: activity } = meta
-      if (!sideChat || sideChat.parentSessionId !== parentSessionId || sideChat.pending) return []
-      if (anchorMessageUuid && sideChat.anchorMessageUuid !== anchorMessageUuid) return []
-      if (needle && !name?.toLowerCase().includes(needle) && !activity?.preview.toLowerCase().includes(needle))
-        return []
-      const replyCount = activity?.replyCount ?? 0
-      return [
-        {
-          id,
-          name,
-          model: meta.model,
-          discussionId: sideChat.discussionId,
-          createdAt,
-          anchorMessageUuid: sideChat.anchorMessageUuid,
-          replyCount,
-          lastActivity: activity?.lastActivity ?? createdAt,
-          lastMessageUuid: activity?.lastMessageUuid,
-          preview: activity?.preview ?? '',
-          unreadCount: Math.max(0, replyCount - readCount(meta, userId)),
-        },
-      ]
-    })
-    .sort((a, b) => (b.lastActivity ?? '').localeCompare(a.lastActivity ?? '') || a.id.localeCompare(b.id))
-  const start = cursor ? matches.findIndex((chat) => chat.id === cursor) + 1 : 0
-  if (cursor && !start) return { chats: [], nextCursor: null }
-  const page = matches.slice(start, start + limit)
-  if (!page.length) return { chats: [], nextCursor: null }
-  const [live, rosters] = await Promise.all([
-    actor.live(),
-    !childId && isAuthMode()
-      ? getSessionRosters(
-          actor.slug,
-          page.map((chat) => chat.id),
-        ).catch((error) => {
-          captureException(error, { tags: { service: 'side-chat', operation: 'session-rosters' }, level: 'warning' })
-          return undefined
-        })
-      : undefined,
-  ])
-  const chats = withSessionStatus(page, live).map((chat) => {
-    const roster = rosters?.get(chat.id)
-    return { ...chat, participants: roster?.people ?? [] }
-  })
-  return {
-    chats,
-    nextCursor: start + chats.length < matches.length ? chats[chats.length - 1].id : null,
-  }
-}
-
-export function markSideChatRead(
-  actor: AgentOperations,
-  parentSessionId: string,
-  childId: string,
-  userId: string,
-  throughMessageUuid: string,
-) {
-  return actor.sessions.markSideChatRead(childId, parentSessionId, userId, throughMessageUuid)
 }

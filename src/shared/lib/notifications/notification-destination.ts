@@ -27,9 +27,9 @@ export function notificationDestination(row: {
     params: { slug: row.agentSlug, sessionId: target?.kind === 'agent' ? target.parentSessionId : row.sessionId },
     search:
       target?.kind === 'agent'
-        ? { sideChatId: row.sessionId, threadReplyId: reply }
+        ? { childSessionId: row.sessionId, threadReplyId: reply }
         : target
-          ? { threadMessageId: target.discussionId, threadReplyId: reply }
+          ? { discussionId: target.discussionId, threadReplyId: reply }
           : { message: reply },
   }
 }

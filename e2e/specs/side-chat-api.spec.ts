@@ -26,6 +26,11 @@ test('concurrent siblings, a retried send, scoped history and parent deletion', 
     const anchorMessageUuid = original.find((m) => m.type === 'assistant')?.id
     expect(anchorMessageUuid).toBeTruthy()
     const root = path + '/side-chats'
+    const summaries = async () => {
+      const response = await request.get(path + '/threads')
+      expect(response.ok()).toBeTruthy()
+      return (await response.json()).threads as { discussionId: string; childId?: string; name?: string; agentUnreadCount?: number }[]
+    }
     const send = async (discussionId: string, text: string, invokeAgent = false, requestId: string = randomUUID()) => {
       const response = await request.post(path + '/threads/' + discussionId + '/replies', {
         data: { anchorMessageUuid, requestId, text, invokeAgent },
@@ -37,7 +42,9 @@ test('concurrent siblings, a retried send, scoped history and parent deletion', 
       two = randomUUID()
     await send(one, 'The baseline is 52.')
     await send(one, '> @' + agent.name + ' please')
-    expect((await (await request.get(root)).json()).chats).toEqual([])
+    const initial = await summaries()
+    expect(initial).toMatchObject([{ discussionId: one }])
+    expect(initial[0].childId).toBeUndefined()
     const requestId = randomUUID()
     const first = () => send(one, '@' + agent.name + ' What should we measure?', true, requestId)
     const [a, b, retry] = await Promise.all([
@@ -48,21 +55,23 @@ test('concurrent siblings, a retried send, scoped history and parent deletion', 
     expect(a.id).toBe(retry.id)
     expect(b.invocationStatus).toBe('delivered')
     expect([a.invocationStatus, retry.invocationStatus]).toContain('delivered')
-    const { chats } = (await (await request.get(root)).json()) as { chats: { id: string; discussionId: string }[] }
+    const chats = await summaries()
     expect(chats).toHaveLength(2)
-    const id = chats.find((row) => row.discussionId === one)!.id
-    const sibling = chats.find((row) => row.discussionId === two)!.id
+    const id = chats.find(row => row.discussionId === one)!.childId!
+    const sibling = chats.find(row => row.discussionId === two)!.childId!
+    expect(id).toBeTruthy()
+    expect(sibling).toBeTruthy()
     const chat = root + '/' + id
     const readChild = async () => (await (await request.get(chat + '/messages')).json()).messages
     await expect.poll(async () => (await readChild()).length).toBe(2)
     expect((await readChild())[0].content.text).toContain('The baseline is 52.')
     expect(await (await request.get(root + '/' + sibling + '/messages')).text()).not.toContain('The baseline is 52.')
     // A gated input route must reach the same validator as a main-session decision.
-    expect((await request.post(chat + '/answer-question', { data: {} })).status()).toBe(400)
-    expect((await request.post(chat + '/typing', { data: {} })).status()).toBe(200)
+    expect((await request.post(sessions + '/' + id + '/answer-question', { data: {} })).status()).toBe(400)
+    expect((await request.post(sessions + '/' + id + '/typing', { data: {} })).status()).toBe(404)
     const cutoff = (await readChild())[1].id
     const sideChatReference = { version: 2, discussionId: one }
-    const seen = (throughMessageUuid: string) => request.post(chat + '/read', { data: { throughMessageUuid } })
+    const seen = (throughAgentMessageUuid: string) => request.post(path + '/threads/' + one + '/read', { data: { throughAgentMessageUuid } })
     await expect.poll(async () => (await seen(cutoff)).status()).toBe(200)
     for (const suffix of ['/messages', '/raw-log', '/stream', '/side-chats']) {
       expect((await request.get(sessions + '/' + id + suffix, { timeout: 5000 })).status()).toBe(404)
@@ -75,11 +84,12 @@ test('concurrent siblings, a retried send, scoped history and parent deletion', 
     const last = (await readChild())[3].id
     await expect.poll(async () => (await seen(last)).status()).toBe(200)
     expect((await seen(cutoff)).status()).toBe(409)
+    expect((await summaries()).find(thread => thread.discussionId === one)?.agentUnreadCount).toBe(0)
     expect((await request.patch(chat, { data: { name: 'Metrics' } })).ok()).toBeTruthy()
-    const list = await (await request.get(root)).json()
-    expect(list.chats).toHaveLength(2)
-    expect(list.chats).toContainEqual(expect.objectContaining({ id, name: 'Metrics' }))
-    expect((await request.post(chat + '/interrupt', { data: {} })).ok()).toBeTruthy()
+    const list = await summaries()
+    expect(list).toHaveLength(2)
+    expect(list).toContainEqual(expect.objectContaining({ discussionId: one, childId: id, name: 'Metrics' }))
+    expect((await request.post(sessions + '/' + id + '/interrupt', { data: {} })).ok()).toBeTruthy()
     expect(await readParent()).toEqual(original)
     expect((await listSessions(request, agent)).map((s) => s.id)).toEqual([parent.id])
     const share = (reference: typeof sideChatReference) =>
@@ -99,7 +109,7 @@ test('concurrent siblings, a retried send, scoped history and parent deletion', 
     expect((await share(sideChatReference)).status()).toBe(201)
     expect((await request.get(root + '/' + sibling + '/messages')).status()).toBe(200)
     expect((await request.delete(path)).ok()).toBeTruthy()
-    expect((await request.get(root)).status()).toBe(404)
+    expect((await request.get(path + '/threads/page')).status()).toBe(404)
     expect((await request.get(chat + '/messages')).status()).toBe(404)
   } finally {
     await deleteAgentViaApi(request, agent)
@@ -180,7 +190,7 @@ test('a discussion keeps the model from its first human reply across later menti
     expect(calls(one)).toHaveLength(3)
     expect(calls(one)[2]).toBe(original)
     expect(calls(two)).toEqual([changed])
-    expect((await (await request.get(path + '/side-chats')).json()).chats).toHaveLength(2)
+    expect((await list()).filter(row => row.childId)).toHaveLength(2)
   } finally {
     await deleteAgentViaApi(request, agent)
   }

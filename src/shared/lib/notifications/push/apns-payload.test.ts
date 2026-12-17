@@ -35,6 +35,18 @@ function makeDevice(overrides: Partial<ApnsDeviceRow> = {}): ApnsDeviceRow {
 }
 
 describe('buildApnsAlertPush', () => {
+  it.each([
+    { kind: 'agent', parentSessionId: 'main' },
+    { kind: 'teammate', discussionId: 'thread' },
+  ] as const)('routes $kind thread alerts to the parent for session-only clients', threadTarget => {
+    const navigatePath = '/agents/agent-x/sessions/main?threadReplyId=reply'
+    const event = makeEvent({ type: 'session_mention', sessionId: threadTarget.kind === 'agent' ? 'child' : 'main',
+      messageUuid: 'reply', navigatePath, threadTarget })
+    const { data } = buildApnsAlertPush(event, makeDevice(), NOW_MS)
+    expect(data).toMatchObject({ sessionId: 'main', navigatePath })
+    expect(data.messageUuid).toBeUndefined()
+  })
+
   it('builds the full alert push shape', () => {
     const push = buildApnsAlertPush(makeEvent(), makeDevice(), NOW_MS)
 

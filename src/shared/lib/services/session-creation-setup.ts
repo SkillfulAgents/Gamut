@@ -3,6 +3,8 @@ import type { AgentOperations } from '@shared/lib/agent-actor'
 import type { SessionMetadata } from '@shared/lib/types/agent'
 
 type Receipt = NonNullable<SessionMetadata['creationSetup']>
+export class ThreadAcceptancePending extends Error {}
+
 type Start = (initialMessageUuid: string, receipt?: Receipt) => Promise<{ id: string }>
 
 /** The session index records acceptance in the same operation that starts the turn. */
@@ -14,7 +16,7 @@ export async function startWithCreationSetup(
     sideChat?: {
       parentSessionId: string
       anchorMessageUuid: string
-      discussionId?: string
+      discussionId: string
       reconcile(id: string, uuid: string): Promise<boolean | 'retry'>
     }
   },
@@ -51,7 +53,7 @@ export async function startWithCreationSetup(
           const accepted = await scope?.reconcile(id, creationSetup.initialMessageUuid)
           if (accepted === 'retry') continue
           if (!accepted) {
-            throw new Error('Side chat acceptance pending')
+            throw new ThreadAcceptancePending('Thread acceptance pending')
           }
           return { id, initialMessageUuid: creationSetup.initialMessageUuid, replayed: true, recovered: true }
         }

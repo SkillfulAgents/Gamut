@@ -49,9 +49,11 @@ async function computerUseCaller(caller: ComputerUseCaller): Promise<import('@sh
   }
 }
 
-async function recordDiscard({ agentSlug, sessionId, messageUuid }: Extract<SessionNotification, { kind: 'message_discarded' }>) {
-  const { discardThreadRequest } = await import('@shared/lib/session-threads/thread-service')
-  const row = await discardThreadRequest(agentSlug, sessionId, messageUuid)
+async function recordThreadLifecycle(event: Extract<SessionNotification, { kind: 'message_discarded' | 'thread_message_started' }>) {
+  const { recordThreadCommand } = await import('@shared/lib/session-threads/thread-service')
+  const { agentSlug, sessionId, messageUuid } = event
+  const row = await recordThreadCommand(agentSlug, sessionId, messageUuid,
+    event.kind === 'thread_message_started' ? 'started' : 'discarded')
   if (!row) return
   const { agents } = await import('@shared/lib/agent-actor')
   const actor = await agents.get(agentSlug)
@@ -81,10 +83,12 @@ function notify(notification: SessionNotification): Promise<void> {
         undefined,
         notification.reviewKind,
       )
+    case 'thread_message_started':
+      return recordThreadLifecycle(notification)
     case 'message_discarded':
       return Promise.all([
         notificationManager.withdrawSessionMentions(notification.messageUuid),
-        recordDiscard(notification),
+        recordThreadLifecycle(notification),
       ]).then(() => {})
   }
 }

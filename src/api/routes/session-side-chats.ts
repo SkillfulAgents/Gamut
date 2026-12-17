@@ -1,14 +1,13 @@
-import { type Context, Hono } from 'hono'
+import { type Context, type Env, Hono } from 'hono'
+import { routePath } from 'hono/route'
 import { z } from 'zod'
 import type { AgentOperations } from '@shared/lib/agent-actor'
-import { getCurrentUserId } from '@shared/lib/auth/config'
 import { captureException } from '@shared/lib/error-reporting'
 import { isSessionIdWellFormed } from '@shared/lib/agent-actor/session-store'
 import type { TransformedItem } from '@shared/lib/utils/message-transform'
 import { mediaResponse, messagesListRequest, pagedMessagesResponse } from '../messages-response'
 import { withSessionLifecycle } from '@shared/lib/services/side-chat-lifecycle'
 import { installSideChatStreams } from './side-chat-stream'
-import { sideChatAnchors, listSideChats, markSideChatRead } from '@shared/lib/services/side-chat-service'
 import {
   AgentRead,
   AgentUser,
@@ -18,15 +17,6 @@ import {
 
 const renameSchema = z.object({ name: z.string().trim().min(1).max(120) }).strict()
 const sessionId = z.string().refine(isSessionIdWellFormed)
-const filters = z.object({
-  projection: z.literal('anchors').optional(),
-  childId: sessionId.optional(),
-  anchorMessageUuid: z.string().uuid().optional(),
-  search: z.string().max(200).optional(),
-  cursor: sessionId.optional(),
-  limit: z.coerce.number().int().min(1).max(100).optional(),
-})
-const receipt = z.object({ throughMessageUuid: z.string().uuid() }).strict()
 const root = '/:id/sessions/:sessionId/side-chats'
 const child = root + '/:childId'
 
@@ -45,15 +35,62 @@ function unavailable(c: Context) {
   return c.json({ error: 'Session not found' }, 404)
 }
 
+// Match Hono's registered method and template, never a caller-supplied URL
+// suffix. New session routes stay closed to children until explicitly shared.
+// Reads of the transcript, media and stream still require their bounded routes.
+const threadActions = new Set([
+  'DELETE queued-messages/:uuid',
+  'GET browser-credentials',
+  'GET login-request',
+  'GET login-request/vault',
+  'POST answer-question',
+  'POST autofill-browser-credential',
+  'POST browser-credentials/check',
+  'POST browser-credentials/verify',
+  'POST capability-review',
+  'POST complete-browser-input',
+  'POST complete-login',
+  'POST computer-use',
+  'POST computer-use/revoke',
+  'POST decline-integration-setup',
+  'POST fill-login',
+  'POST fill-login-credential',
+  'POST interrupt',
+  'POST login-request/method',
+  'POST login-via',
+  'POST login-way',
+  'POST provide-connected-account',
+  'POST provide-file',
+  'POST provide-remote-mcp',
+  'POST provide-secret',
+  'POST run-script',
+  'POST tasks/:taskId/stop',
+  'POST upload-file',
+])
+
+export type SessionActionEnv = { Variables: { threadParentId?: string } }
+
 /** Mounted after authentication and agent resolution. */
-export function installSideChatRoutes(host: Hono, annotate: AnnotateMessages) {
-  const app = new Hono()
+export function installSideChatRoutes<E extends Env>(host: Hono<E>, annotate: AnnotateMessages) {
+  const app = new Hono<SessionActionEnv>()
   // A child never acts as a normal session, even through the legacy raw-log,
   // media or event handlers. Apply this before the ordinary session routes.
   app.use('/:id/sessions/:sessionId/*', AgentRead(), async (c, next) => {
     const id = c.req.param('sessionId')
     if (!id || !sessionId.safeParse(id).success) return unavailable(c)
-    if (await getResolvedAgent(c).sessions.isSideChat(id)) return unavailable(c)
+    const { sessions } = getResolvedAgent(c)
+    if (!await sessions.isSideChat(id)) return next()
+    const prefix = routePath(c).slice(0, -1) // strip the guard's trailing *
+    const target = routePath(c, -1)
+    if (getMeetingParticipant(c) || !target.startsWith(prefix) ||
+        !threadActions.has(c.req.method + ' ' + target.slice(prefix.length))) return unavailable(c)
+
+    const binding = (await sessions.metadata(id))?.sideChat
+    if (!binding || binding.pending) return unavailable(c)
+    const parent = binding.parentSessionId
+    if (!await sessions.isKnown(parent, { excludeSideChats: true })) return unavailable(c)
+    // Queue withdrawal must check the original author's SQL row in this parent.
+    c.set('threadParentId', parent)
     return next()
   })
 
@@ -64,14 +101,6 @@ export function installSideChatRoutes(host: Hono, annotate: AnnotateMessages) {
   })
 
   installSideChatStreams(app)
-  app.get(root, async (c) => {
-    const query = filters.safeParse(c.req.query())
-    if (!query.success) return c.json({ error: 'Invalid thread filter' }, 400)
-    if (query.data.projection === 'anchors') {
-      return c.json({ chats: await sideChatAnchors(getResolvedAgent(c), c.req.param('sessionId'), getCurrentUserId(c)) })
-    }
-    return c.json(await listSideChats(getResolvedAgent(c), c.req.param('sessionId'), getCurrentUserId(c), query.data))
-  })
 
   async function isCommittedChild(c: Context, id: string) {
     const chat = (await getResolvedAgent(c).sessions.metadata(id))?.sideChat
@@ -137,23 +166,7 @@ export function installSideChatRoutes(host: Hono, annotate: AnnotateMessages) {
       true,
     )
   })
-  app.post(child + '/read', async (c) => {
-    const body = receipt.safeParse(await c.req.json().catch(() => null))
-    if (!body.success) return c.json({ error: 'Invalid read position' }, 400)
-    return scoped(c, async (id) => {
-      const accepted = await markSideChatRead(
-        getResolvedAgent(c),
-        c.req.param('sessionId')!,
-        id,
-        getCurrentUserId(c),
-        body.data.throughMessageUuid,
-      )
-      return accepted ? c.json({ success: true }) : c.json({ error: 'Refresh to read newer replies' }, 409)
-    })
-  })
-  // Only explicitly shared session operations are registered after this guard.
-  // They use :sessionId for the child, so all existing tool checks still bind
-  // the decision, review or upload to the session that requested it.
+  // Subagent history also uses the parent-scoped transcript path.
   app.use(child + '/*', async (c, next) => {
     const id = sessionId.safeParse(c.req.param('childId'))
     if (!id.success || !(await isCommittedChild(c, id.data))) return unavailable(c)
@@ -162,7 +175,7 @@ export function installSideChatRoutes(host: Hono, annotate: AnnotateMessages) {
   host.route('/', app)
 }
 
-export function sessionActionPaths<T extends string>(suffix: T) {
+export function subagentPaths<T extends 'subagents' | 'subagent/:agentId/messages' | 'subagent/:agentId/media/:ref'>(suffix: T) {
   return [
     `/:id/sessions/:sessionId/${suffix}` as const,
     `/:id/sessions/:parentId/side-chats/:sessionId/${suffix}` as const,

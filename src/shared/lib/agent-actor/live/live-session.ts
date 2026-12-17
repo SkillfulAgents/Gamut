@@ -1147,6 +1147,17 @@ export class LiveSession {
         const lifecycle = parseCommandLifecycle(content)
         if (!lifecycle) return
         this.ctx.emit({ type: 'command_lifecycle', commandUuid: lifecycle.commandUuid, state: lifecycle.state })
+        // A reconnect can replay pickup before the metadata read resolves.
+        // Skip known main sessions. For an unknown session, the host verifies
+        // both the child binding and the queued request in the same update.
+        if (this.sideChatParentSessionId !== null && lifecycle.state === 'started') {
+          this.ctx.host.send('notification', {
+            kind: 'thread_message_started',
+            agentSlug: this.ctx.agentSlug,
+            sessionId: this.ctx.sessionId,
+            messageUuid: lifecycle.commandUuid,
+          })
+        }
         // A discarded message never ran, so whoever it tagged is not told.
         if (lifecycle.state === 'discarded') {
           this.ctx.host.send('notification', {

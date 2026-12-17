@@ -47,7 +47,7 @@ import { createTestDatabase, type TestDatabase } from '../db/testing/create-test
 import { user } from '../db/schema'
 import { appendMentions } from '../utils/mentions'
 import { agentFixture } from '../agent-actor/testing/agent-fixture'
-import { addThreadReply, bindThreadChild, finishThreadInvocation, getThread, getThreadReply, getThreadSource, hasPendingJoin, threadReplyPage } from '../session-threads/thread-service'
+import { addThreadReply, bindThreadChild, finishThreadInvocation, getThread, getThreadReply, getThreadSource, hasPendingJoin, listThreadAnchors, markThreadRead, threadReplyPage } from '../session-threads/thread-service'
 
 let historyDb: TestDatabase
 vi.mock('@shared/lib/db', () => ({ get db() { return historyDb.db } }))
@@ -2391,7 +2391,7 @@ describe('exportAgentFull', () => {
     const spy = vi.spyOn(sessions, 'exportMetadata').mockImplementationOnce(async () => {
       const index = await snapshot()
       await sessions.register('child', 'Late fork', {
-        sideChat: { parentSessionId: 'unregistered', anchorMessageUuid: crypto.randomUUID(), pending: false },
+        sideChat: { discussionId: crypto.randomUUID(), parentSessionId: 'unregistered', anchorMessageUuid: crypto.randomUUID(), pending: false },
       })
       writeTranscript(workspace, 'child', '2026-03-02T00:00:00.000Z')
       return index
@@ -2876,12 +2876,12 @@ describe('importAgentFromTemplate (full mode)', () => {
     await registerSession(source, 'newer', 'Newer session')
     await updateSessionMetadata(source, 'newer', { starred: true })
     const sideChat = {
+      discussionId: crypto.randomUUID(),
       parentSessionId: 'newer',
       anchorMessageUuid: crypto.randomUUID(),
-      sourceBoundaryUuid: crypto.randomUUID(),
       pending: false,
     }
-    const creationSetup = { userId: 'user', initialMessageUuid: crypto.randomUUID() }
+    const creationSetup = { userId: 'local', initialMessageUuid: crypto.randomUUID() }
     fs.writeFileSync(path.join(sessionsDir, 'child.jsonl'), JSON.stringify({ type: 'user', uuid: creationSetup.initialMessageUuid }))
     await registerSession(source, 'child', 'Child', { sideChat, creationSetup })
     const before = await listSessions(source)
@@ -2918,6 +2918,7 @@ describe('importAgentFromTemplate (full mode)', () => {
     if (phase === 'bound') {
       await finishThreadInvocation(mixed, first.id, 'delivered')
       await bindThreadChild(mixed, 'child')
+      expect(await markThreadRead(mixed, userId, { childId: 'child', count: 2 })).toBe(true)
     }
     await send(human, appendMentions('@Alice hello', [{ kind: 'user', id: userId, name: 'Alice' }]))
     // Cross a ZIP page inside one thread.
@@ -2955,6 +2956,8 @@ describe('importAgentFromTemplate (full mode)', () => {
       await importAgentFromTemplate(archive, undefined, 'full')
       const key = { ...mixed, agentSlug }
       expect(await getThread(key)).toMatchObject({ childId: 'child', anchorMessageUuid, runtime: { model: 'original' } })
+      const anchors = await listThreadAnchors(agentSlug, sessionId, userId)
+      expect(anchors.find(row => row.discussionId === key.discussionId)?.agentReadCount).toBe(0)
       const { replies } = await threadReplyPage(key)
       expect(replies).toMatchObject([
         { text: '@Scout question', id: first.id, sender: { name: 'Alice' }, invocationStatus: 'delivered' },

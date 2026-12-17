@@ -3277,18 +3277,6 @@ West</textarea></label>
   // Lifecycle management
 
   async start(options?: StartOptions): Promise<ContainerInfo> {
-    // A stopped mock loses its live handles, but the host can still open
-    // saved transcripts. Resume those sessions cold, as the real runtime does.
-    const files = new LocalFileOps(() => getAgentWorkspaceDir(this.config.agentId))
-    if ((await files.stat(CLI_TRANSCRIPTS_DIR))?.kind === 'directory') {
-      for (const file of await files.list(CLI_TRANSCRIPTS_DIR)) {
-        if (file.kind !== 'file' || !file.name.endsWith('.jsonl')) continue
-        const id = file.name.slice(0, -6)
-        if (!isSessionIdWellFormed(id) || this.sessions.has(id)) continue
-        const now = new Date().toISOString()
-        this.sessions.set(id, { id, createdAt: now, lastActivity: now, workingDirectory: '/workspace', slashCommands: [] })
-      }
-    }
     this.running = true
     this.mountedVolumeIds = (options?.volumes ?? []).map((v) => v.volumeId)
     // Surface the container env that carries the proxy credentials so E2E
@@ -3934,6 +3922,22 @@ West</textarea></label>
     return session
   }
 
+  // A restart loses live handles. Resume only the requested transcript,
+  // without enumerating the workspace or registering unrelated sessions.
+  private async resumeSession(sessionId: string): Promise<ContainerSession | null> {
+    const live = this.sessions.get(sessionId)
+    if (live) return live
+    if (!this.running || !isSessionIdWellFormed(sessionId)) return null
+    const files = new LocalFileOps(() => getAgentWorkspaceDir(this.config.agentId))
+    const file = await files.stat(`${CLI_TRANSCRIPTS_DIR}/${sessionId}.jsonl`)
+    if (file?.kind !== 'file' || !this.running) return null
+    if (!this.sessions.has(sessionId)) {
+      const now = new Date().toISOString()
+      this.sessions.set(sessionId, { id: sessionId, createdAt: now, lastActivity: now, workingDirectory: '/workspace', slashCommands: [] })
+    }
+    return this.getSession(sessionId)
+  }
+
   async getSession(sessionId: string): Promise<ContainerSession | null> {
     return this.sessions.get(sessionId) || null
   }
@@ -3965,7 +3969,7 @@ West</textarea></label>
    * every line) and register a cold session so the fork is sendable.
    */
   async forkSession(sessionId: string, bounded?: BoundedFork): Promise<{ id: string } | null> {
-    const source = this.sessions.get(sessionId)
+    const source = await this.resumeSession(sessionId)
     if (!source) throw new ContainerNotFoundError('Session not found')
 
     const agentSlug = this.config.agentId
@@ -4021,7 +4025,7 @@ West</textarea></label>
       sessionId,
       timestamp: new Date().toISOString(),
     })
-    return this.sessions.has(sessionId)
+    return !!(await this.resumeSession(sessionId))
   }
 
   // Message operations
@@ -4364,9 +4368,20 @@ West</textarea></label>
   ): { unsubscribe: () => void; ready: Promise<void> } {
     // The real container refuses a stream for a session it does not have, so the
     // attach fails before any send. Resolving here hid the stuck-chat regression.
-    if (!this.sessions.has(sessionId)) {
-      return { unsubscribe: () => {}, ready: Promise.reject(new Error('Session not found')) }
+    let canceled = false
+    const attach = async () => {
+      if (!this.sessions.has(sessionId) && !await this.resumeSession(sessionId)) throw new Error('Session not found')
+      if (!canceled) this.attachStream(sessionId, callback)
     }
+    const unsubscribe = () => {
+      canceled = true
+      this.streamCallbacks.get(sessionId)?.delete(callback)
+      console.log(`[MockContainerClient] Unsubscribed from stream for session ${sessionId}`)
+    }
+    return { unsubscribe, ready: attach() }
+  }
+
+  private attachStream(sessionId: string, callback: (message: StreamMessage) => void): void {
     let callbacks = this.streamCallbacks.get(sessionId)
     if (!callbacks) {
       callbacks = new Set()
@@ -4395,13 +4410,6 @@ West</textarea></label>
       timestamp: new Date(),
       sessionId,
     })
-
-    const unsubscribe = () => {
-      callbacks?.delete(callback)
-      console.log(`[MockContainerClient] Unsubscribed from stream for session ${sessionId}`)
-    }
-
-    return { unsubscribe, ready: Promise.resolve() }
   }
 
   // Events (inherited from EventEmitter)

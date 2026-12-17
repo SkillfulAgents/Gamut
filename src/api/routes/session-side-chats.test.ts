@@ -4,15 +4,11 @@ import { expect, it, vi } from 'vitest'
 import { createFakeAgentActor, createFakeRegistry } from '@shared/lib/agent-actor/testing/fake-agent-actor'
 import type { SessionMetadataMap } from '@shared/lib/types/agent'
 import { AgentUser } from '../middleware/auth'
-import { installSideChatRoutes, sessionActionPaths } from './session-side-chats'
+import { installSideChatRoutes } from './session-side-chats'
 
 vi.mock('@shared/lib/auth/mode', () => ({ isAuthMode: () => true }))
 vi.mock('@shared/lib/services/message-author', () => ({ insertMessageAuthorBestEffort: vi.fn() }))
 vi.mock('@shared/lib/services/session-name', () => ({ generateSessionName: async () => '' }))
-
-vi.mock('@shared/lib/services/session-participants-service', () => ({
-  getSessionRosters: vi.fn(async () => new Map()),
-}))
 
 vi.mock('@shared/lib/services/agent-members-service', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@shared/lib/services/agent-members-service')>()),
@@ -32,7 +28,7 @@ function fixture() {
   const anchorMessageUuid = randomUUID()
   const initialMessageUuid = randomUUID()
   const creationSetup = { requestId, userId: 'user-a', initialMessageUuid }
-  const sideChat = { parentSessionId: 'parent', anchorMessageUuid, pending: false }
+  const sideChat = { discussionId: crypto.randomUUID(), parentSessionId: 'parent', anchorMessageUuid, pending: false }
   const rows: SessionMetadataMap = {
     parent: { name: 'Parent' },
     other: { name: 'Other' },
@@ -46,9 +42,8 @@ function fixture() {
   const fake = createFakeAgentActor('scout', {
     sessions: {
       notifySideChat: vi.fn(async () => {}),
-      markSideChatRead: async (_id, _parentId, _userId, uuid) => uuid === initialMessageUuid,
       isSideChat: async (id) => !!rows[id]?.sideChat,
-      isKnown: async (id) => Boolean(rows[id]),
+      isKnown: async (id, options) => Boolean(rows[id]) && !(options?.excludeSideChats && rows[id].sideChat),
       metadata: async (id) => rows[id] ?? null,
       readMetadata: async () => rows,
       rename: async (id, name) => {
@@ -70,9 +65,11 @@ function fixture() {
   })
   const routes = new Hono()
   installSideChatRoutes(routes, annotate)
-  routes.on('POST', sessionActionPaths('answer-question'), AgentUser(), (c) =>
+  routes.post('/:id/sessions/:sessionId/answer-question', AgentUser(), (c) =>
     c.json({ target: c.req.param('sessionId') }),
   )
+  routes.get('/:id/sessions/:sessionId/answer-question', c => c.text('wrong method'))
+  routes.post('/:id/sessions/:sessionId/unrelated/answer-question', c => c.text('wrong path'))
   app.route('/', routes)
   app.get('/:id/sessions/:sessionId/raw-log', (c) => c.text('unfiltered'))
   const request = (path: string, method = 'GET', data?: unknown) =>
@@ -99,11 +96,7 @@ function fixture() {
 it('uses the current role on every request and exposes only committed children', async () => {
   const { request, setRole, page, delta, annotate } = fixture()
   setRole('viewer')
-  const list = await request('parent/side-chats')
-  expect(list.status).toBe(200)
-  expect(await list.json()).toMatchObject({
-    chats: [{ id: 'child', name: 'Child', anchorMessageUuid: expect.any(String) }],
-  })
+  expect((await request('parent/side-chats')).status).toBe(404)
   expect(page).not.toHaveBeenCalled()
   const childPage = await request('parent/side-chats/child/messages?limit=10&media=ref')
   expect(childPage.status).toBe(200)
@@ -113,12 +106,8 @@ it('uses the current role on every request and exposes only committed children',
   expect((await request('parent/side-chats/child/messages?after=last')).status).toBe(200)
   expect(delta).toHaveBeenCalledWith('child', expect.objectContaining({ parentSessionId: 'parent', after: 'last' }))
   expect((await request('parent/side-chats/child/messages?cursor=old&after=last')).status).toBe(400)
-  for (const [path, method] of [
-    ['/child', 'PATCH'],
-    ['/child/answer-question', 'POST'],
-  ]) {
-    expect((await request('parent/side-chats' + path, method)).status).toBe(403)
-  }
+  expect((await request('parent/side-chats/child', 'PATCH')).status).toBe(403)
+  expect((await request('child/answer-question', 'POST')).status).toBe(403)
   setRole(null)
   expect((await request('parent/side-chats/child/messages')).status).toBe(403)
   expect(page).toHaveBeenCalledTimes(1)
@@ -157,26 +146,23 @@ it('removes direct agent creation and send routes, including attempts to force a
   expect((await request('parent/side-chats/child/messages', 'POST', { content: 'Hi', shouldQuery: true })).status).toBe(404)
 })
 
-it('validates drawer filters and scopes the read receipt to the current user and child', async () => {
-  const { request, setRole, initialMessageUuid } = fixture()
-  setRole('viewer')
-  for (const query of ['limit=0', 'limit=101', 'anchorMessageUuid=bogus', 'cursor=..%2fother']) {
-    expect((await request('parent/side-chats?' + query)).status).toBe(400)
-  }
-  const body = { throughMessageUuid: initialMessageUuid }
-  const mark = (payload: object) => request('parent/side-chats/child/read', 'POST', payload)
-  expect((await mark(body)).status).toBe(200)
-  expect((await mark({ ...body, userId: 'other' })).status).toBe(400)
-  expect((await mark({ throughMessageUuid: randomUUID() })).status).toBe(409)
-  expect((await request('other/side-chats/child/read', 'POST', body)).status).toBe(404)
+it('keeps receipt writes and deletion off child routes', async () => {
+  const { request } = fixture()
+  expect((await request('parent/side-chats/child/read', 'POST', {})).status).toBe(404)
   expect((await request('parent/side-chats/child', 'DELETE')).status).toBe(404)
 })
 
-it('binds shared input handlers to the selected committed child within its actual parent', async () => {
-  const { request } = fixture()
+it('only shares exact action routes with committed children of an existing main session', async () => {
+  const { request, rows } = fixture()
   const answer = (path: string) => request(path + '/answer-question', 'POST', {})
-  expect(await (await answer('parent/side-chats/child')).json()).toEqual({ target: 'child' })
-  expect((await answer('parent/side-chats/pending')).status).toBe(404)
+  expect(await (await answer('parent')).json()).toEqual({ target: 'parent' })
+  expect(await (await answer('child')).json()).toEqual({ target: 'child' })
+  expect((await answer('pending')).status).toBe(404)
   expect((await answer('other/side-chats/child')).status).toBe(404)
-  expect((await answer('parent/side-chats/other')).status).toBe(404)
+  expect((await answer('child/unrelated')).status).toBe(404)
+  expect((await request('child/answer-question')).status).toBe(404)
+  rows.parent = rows.pending
+  expect((await answer('child')).status).toBe(404)
+  delete rows.parent
+  expect((await answer('child')).status).toBe(404)
 })

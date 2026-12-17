@@ -19,6 +19,7 @@
  * a silent push for phones.
  */
 
+import pLimit from 'p-limit'
 import { notificationPath, type ThreadTarget } from './notification-destination'
 import { getRequestDefinition } from '@shared/lib/tools/registry'
 import type { PendingUserInputRequest } from '@shared/lib/tools/requests/request-schema'
@@ -189,16 +190,26 @@ class NotificationManager {
           ? await body.resolve()
           : body.fallback
 
-    // One row each for the people it is addressed to, so each reads it alone;
-    // one shared row when it is for everyone. One failed write costs only its
-    // own person; the first failure is still the caller's.
+    const notify = (recipientUserId?: string) => this.notifyOne({
+      type, sessionId, agentSlug, title, body: resolvedBody, actions, actionContext, threadTarget,
+      recipientUserId, messageUuid: recipient?.messageUuid,
+    })
+    // Thread writes hold the parent lifecycle lock against deletion and reads.
+    // Drain the audience even on failure before releasing that lock.
+    if (recipient?.discussionId && recipient.userIds.length > 1) {
+      const limit = pLimit(4)
+      const results = await Promise.allSettled(recipient.userIds.map(id => limit(() => notify(id))))
+      const failure = results.find(result => result.status === 'rejected')
+      if (failure) throw failure.reason
+      return
+    }
+
+    // One shared row for everyone, or a private row per recipient. A failed
+    // write costs only its own person. Report the first failure to the caller.
     const failures: unknown[] = []
     for (const recipientUserId of audience ?? [undefined]) {
       try {
-        await this.notifyOne({
-          type, sessionId, agentSlug, title, body: resolvedBody, actions, actionContext, threadTarget,
-          recipientUserId, messageUuid: recipient?.messageUuid,
-        })
+        await notify(recipientUserId)
       } catch (error) {
         failures.push(error)
       }

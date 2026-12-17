@@ -3,11 +3,11 @@ import { expect, it, vi } from 'vitest'
 import { createInMemorySessionStore } from '@shared/lib/agent-actor/testing/in-memory-session-store'
 import { transcriptPath } from '@shared/lib/agent-actor/session-store'
 import { threadMentionSuffix } from '../utils/side-chat-reference'
-import { readCount, sideChatActivity } from './side-chat-activity'
-import { sideChatPrompt, tagSideChatSend } from './side-chat-context'
+import { sideChatActivity } from './side-chat-activity'
+import { sideChatPrompt } from './side-chat-context'
+import { tagSessionSend } from './session-send-identity'
 import { parseUserSends } from '../utils/user-message-parts'
-import { readChildPage, refreshSideChatActivity, recordSideChatRead } from '@shared/lib/agent-actor/side-chat-activity'
-import { exportSessionMetadata } from './session-metadata-file'
+import { readChildPage, refreshSideChatActivity } from '@shared/lib/agent-actor/side-chat-activity'
 import { sessionMetadataSchema } from './session-metadata-schema'
 
 function turn(type: 'assistant' | 'user', content: string) {
@@ -29,7 +29,7 @@ async function fixture() {
   const receipt = { userId: 'alice', requestId: randomUUID(), initialMessageUuid: first.uuid }
   const meta = {
     name: 'Topic',
-    sideChat: { anchorMessageUuid: parent.uuid, parentSessionId: 'parent', pending: false },
+    sideChat: { discussionId: randomUUID(), anchorMessageUuid: parent.uuid, parentSessionId: 'parent', pending: false },
     creationSetup: receipt,
   }
   await store.index.update('child', () => meta)
@@ -53,7 +53,7 @@ it('projects only visible child messages beyond one page, with bounded preview a
   await refreshSideChatActivity(store, 'child')
   const first = await metadata()
   expect(first?.sideChatActivity).toMatchObject({
-    replyCount: 53,
+    replyCount: 52,
     lastMessageUuid: last.uuid,
     lastActivity: last.timestamp,
   })
@@ -64,22 +64,6 @@ it('projects only visible child messages beyond one page, with bounded preview a
   await write(transcript.slice(0, 10))
   await refreshSideChatActivity(store, 'child')
   expect(await metadata()).toEqual(first)
-})
-
-it('records only an exact latest cursor for the right parent without clobbering another reader or exporting receipts', async () => {
-  const { store, first, last, metadata } = await fixture()
-  await refreshSideChatActivity(store, 'child')
-  const mark = (user: string, uuid = last.uuid, parent = 'parent') =>
-    recordSideChatRead(store, 'child', parent, user, uuid)
-  expect(await mark('alice', first.uuid)).toBe(false)
-  expect(await mark('alice', last.uuid, 'wrong')).toBe(false)
-  expect((await metadata())?.sideChatReadCounts).toBeUndefined()
-  expect(await Promise.all([mark('alice'), mark('bob'), mark('alice')])).toEqual([true, true, true])
-  expect((await metadata())?.sideChatReadCounts).toEqual({ alice: 53, bob: 53 })
-  expect((await exportSessionMetadata(store)).metadata.child).not.toHaveProperty('sideChatReadCounts')
-  await store.index.delete(['child'])
-  expect(await mark('alice')).toBe(false)
-  expect(await metadata()).toBeUndefined()
 })
 
 it('never reads a missing or unrelated transcript for a stale terminal event', async () => {
@@ -116,25 +100,24 @@ it('only reads a small tail for a short new turn after a large inherited prefix'
   expect(offsets).toHaveLength(1)
   expect(offsets[0]).toBeGreaterThan(1024 * 1024)
   expect((await metadata())?.sideChatActivity).toMatchObject({
-    replyCount: 54,
+    replyCount: 53,
     lastMessageUuid: appended.uuid,
     preview: 'Fresh',
   })
 })
 
-it('counts and reads an attachment-only opening, even after reload and a later answer', async () => {
+it('reads an attachment-only opening without counting the human message twice, even after reload and a later answer', async () => {
   const { appendAttachedFiles } = await import('@shared/lib/utils/attached-files')
   const { store, first, last, metadata, write, transcript } = await fixture()
   const files = appendAttachedFiles('', ['uploads/report.pdf'])
   first.message.content = first.message.content.replace('Question', files)
   await write([transcript[0], first])
   await refreshSideChatActivity(store, 'child')
-  expect((await metadata())?.sideChatActivity).toMatchObject({ replyCount: 1, lastMessageUuid: first.uuid, preview: expect.stringContaining('report.pdf') })
+  expect((await metadata())?.sideChatActivity).toBeUndefined()
   await write([transcript[0], first, last])
   await refreshSideChatActivity(store, 'child')
-  expect((await metadata())?.sideChatActivity).toMatchObject({ replyCount: 2, lastMessageUuid: last.uuid })
-  expect(await recordSideChatRead(store, 'child', 'parent', 'bob', last.uuid)).toBe(true)
-  const turns = await readChildPage(store, 'child', first.uuid, undefined, last.uuid)
+  expect((await metadata())?.sideChatActivity).toMatchObject({ replyCount: 1, lastMessageUuid: last.uuid })
+  const turns = await readChildPage(store, 'child', first.uuid, last.uuid)
   expect(turns.map(t => t.text)).toEqual([files, last.message.content])
 })
 
@@ -160,7 +143,7 @@ it('pages and polls only a verified child suffix, revalidating the hint after a 
     return file
   })
   const verified = (await resolve('child', first.uuid))!.child!
-  const turns = await readChildPage(store, 'child', first.uuid, undefined, undefined, true, verified.offset)
+  const turns = await readChildPage(store, 'child', first.uuid, undefined, true, verified.offset)
   expect(turns.map(row => row.uuid)).toEqual(rows.slice(-50).map(row => row.uuid))
   expect(bytes).toBeLessThan(512 * 1024)
   bytes = 0
@@ -203,10 +186,6 @@ it('counts only agent replies when the discussion already contains the tagged re
   await refreshSideChatActivity(store, 'child')
   const current = (await metadata())!
   expect(current.sideChatActivity?.replyCount).toBe(2)
-  expect(readCount(current, 'alice')).toBe(0)
-  await recordSideChatRead(store, 'child', 'parent', 'alice', last.uuid)
-  expect(readCount((await metadata())!, 'alice')).toBe(2)
-  expect(readCount((await metadata())!, 'bob')).toBe(0)
 })
 
 it('recognizes the first send when the SDK merges it under the next request ID', async () => {
@@ -231,7 +210,7 @@ it('recognizes the first send when the SDK merges it under the next request ID',
     message: { role: 'user', content: [block(first), block(second)] },
   }
   merged.message.content[0].text += '\n'
-  merged.message.content[1].text = tagSideChatSend(second.uuid, merged.message.content[1].text)
+  merged.message.content[1].text = tagSessionSend(second.uuid, merged.message.content[1].text)
   const write = () => store.files.putDoc(transcriptPath(store, 'child'),
     [transcript[0], merged, last].map(row => JSON.stringify(row)).join('\n') + '\n')
   await write()
@@ -246,7 +225,7 @@ it('recognizes the first send when the SDK merges it under the next request ID',
   expect(parseUserSends(opening.content).map(s => s.text)).toEqual(['Question', 'Next question'])
   expect(opening.content.text).not.toContain('gamut-send')
   for (const id of [first.uuid, second.uuid]) {
-    expect((await readChildPage(store, 'child', first.uuid, undefined, id)).at(-1)?.uuid).toBe(id)
+    expect((await readChildPage(store, 'child', first.uuid, id)).at(-1)?.uuid).toBe(id)
   }
   await refreshSideChatActivity(store, 'child')
   expect((await metadata())?.sideChatActivity).toMatchObject({ replyCount: 1, lastMessageUuid: last.uuid })
@@ -290,17 +269,15 @@ it.each(['thinking', 'text'])('uses the drawer ID and one read position for an a
   expect((await metadata())?.sideChatActivity).toMatchObject({
     lastMessageUuid: head.uuid, lastActivity: head.timestamp, replyCount: 1, preview: text,
   })
-  expect(await recordSideChatRead(store, 'child', 'parent', 'alice', head.uuid)).toBe(true)
-  expect(await recordSideChatRead(store, 'child', 'parent', 'bob', tail.uuid)).toBe(false)
-  expect(await readChildPage(store, 'child', first.uuid, undefined, head.uuid, true)).toMatchObject([{ uuid: head.uuid, text }])
+  expect(await readChildPage(store, 'child', first.uuid, head.uuid, true)).toMatchObject([{ uuid: head.uuid, text }])
 
   // The oldest item on this page begins one block before the physical 50-row cutoff.
   const newer = Array.from({ length: 49 }, () => turn('assistant', 'Newer'))
   await store.files.append(transcriptPath(store, 'child'), newer.map(row => JSON.stringify(row)).join('\n') + '\n')
-  const page = await readChildPage(store, 'child', first.uuid, undefined, undefined, true, file.child!.offset)
+  const page = await readChildPage(store, 'child', first.uuid, undefined, true, file.child!.offset)
   expect(page).toHaveLength(50)
   expect(page[0]).toMatchObject({ uuid: head.uuid, text })
-  expect(await readChildPage(store, 'child', first.uuid, head.uuid, undefined, true)).toEqual([])
+  expect(await readChildPage(store, 'child', first.uuid, tail.uuid, true)).toEqual([])
   await refreshSideChatActivity(store, 'child')
   expect((await metadata())?.sideChatActivity?.replyCount).toBe(50)
 })

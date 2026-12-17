@@ -62,8 +62,9 @@ def _session_path(session_id):
 
 def session_history(timeout=5):
     """Resolve eligible files before opening any transcript, including for grep."""
+    # Only standalone fixtures have neither setting. A partial configuration
+    # or an unreachable app cannot establish which files belong to threads.
     if "SUPERAGENT_HOST_API_URL" not in os.environ and "PROXY_TOKEN" not in os.environ:
-        # Standalone use on local transcript fixtures, outside a running agent.
         return {}, None
     try:
         history = _request("GET", "/x-agent/sessions", timeout=timeout)

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { Hono } from 'hono'
+import { DeliveryError } from '@shared/lib/agent-actor/delivery-errors'
 import { expect, it, vi } from 'vitest'
 import { createFakeAgentActor } from '@shared/lib/agent-actor/testing/fake-agent-actor'
 import { readSideChatTurns, sideChatPrompt } from '@shared/lib/services/side-chat-context'
@@ -23,13 +24,23 @@ const { getThread, getThreadReply, bindThreadChild, failInterruptedJoin } = vi.h
   failInterruptedJoin: vi.fn(async () => {}),
 }))
 
-vi.mock('../middleware/auth', () => ({ getResolvedAgent: () => actor }))
-vi.mock('@shared/lib/auth/mode', () => ({ isAuthMode: () => false }))
+const { writeAuthor, removeAuthor, auth } = vi.hoisted(() => ({
+  writeAuthor: vi.fn(), removeAuthor: vi.fn(), auth: vi.fn(() => false),
+}))
+vi.mock('@shared/lib/db', () => ({ db: { insert: () => ({ values: writeAuthor }) } }))
+vi.mock('@shared/lib/services/message-author', () => ({
+  deleteMessageAuthorBestEffort: removeAuthor,
+}))
+vi.mock('@shared/lib/llm-provider/connection-runtime', () => ({ connectionNeedsAttachment: async () => true }))
+vi.mock('@shared/lib/auth/config', () => ({ getCurrentUserId: () => auth() ? 'alice' : 'local' }))
+vi.mock('../middleware/auth', () => ({ getResolvedAgent: () => actor, getRequestDeviceId: () => 'phone' }))
+vi.mock('@shared/lib/auth/mode', () => ({ isAuthMode: auth }))
 vi.mock('@shared/lib/session-threads/thread-service', () => ({
   getThread,
   getThreadReply,
   bindThreadChild,
   failInterruptedJoin,
+  threadReplyPage: async () => ({ replies: [{ id: replyId, invokeAgent: true }] }),
 }))
 
 const handlers = { prepare: vi.fn(), attribute: vi.fn() }
@@ -68,7 +79,7 @@ it('uses only the matching stamped follow-up as proof and never retries an ambig
   expect(await check()).toBe('uncertain')
   getThreadReply.mockResolvedValue({ ...pending, deliveryUuid, invocationStatus: 'uncertain' })
   expect(await check()).toBe('delivered')
-  expect(actor.messages.sideChatTurns).toHaveBeenCalledWith(childId, key.sessionId, undefined, deliveryUuid)
+  expect(actor.messages.sideChatTurns).toHaveBeenCalledWith(childId, key.sessionId, deliveryUuid)
   expect(handlers.attribute).not.toHaveBeenCalled()
   expect(actor.messages.deliver).not.toHaveBeenCalled()
 })
@@ -86,8 +97,8 @@ it('proves a follow-up after 51 later turns using its host UUID, without re-deli
   }), deliveryUuid)
   const rows = [...Array.from({ length: 51 }, () => entry('assistant', 'later')), stamped, first]
   expect((await readSideChatTurns(rows, first.uuid)).some(turn => turn.threadReplyId === replyId)).toBe(false)
-  actor.messages.sideChatTurns.mockImplementationOnce(async (_id, _parent, before, through) =>
-    readSideChatTurns(rows, first.uuid, before, through))
+  actor.messages.sideChatTurns.mockImplementationOnce(async (_id, _parent, through) =>
+    readSideChatTurns(rows, first.uuid, through))
   expect(await check()).toBe('delivered')
   expect(actor.messages.deliver).not.toHaveBeenCalled()
 })
@@ -127,4 +138,34 @@ it('records an interrupted copy as retryable before deleting the only proof that
   expect(await check()).toBe('failed')
   expect(actor.sessions.fork).not.toHaveBeenCalled()
   expect(actor.messages.deliver).not.toHaveBeenCalled()
+})
+
+it.each(['rejected', 'unknown'] as const)('attributes a follow-up before dispatch and rolls back only for definite rejection (%s)', async code => {
+  auth.mockReturnValue(true)
+  try {
+    getThread.mockResolvedValue({ anchorMessageUuid, childId, runtime: {} })
+    getThreadReply.mockResolvedValue({ ...pending, userId: 'alice', text: 'More', deliveryUuid })
+    actor.sessions.metadata.mockResolvedValue({
+      sideChat: { parentSessionId: key.sessionId, discussionId: key.discussionId, anchorMessageUuid, pending: false },
+    })
+    handlers.attribute.mockResolvedValue('More')
+    let authorVisible = false
+    writeAuthor.mockClear()
+    removeAuthor.mockClear()
+    actor.messages.deliver.mockImplementationOnce(async () => {
+      authorVisible = writeAuthor.mock.calls.length === 1
+      throw new DeliveryError(code, 'delivery failed')
+    })
+    const send = new Hono().post('/', async c => c.text(String(await invoke(c, key, replyId, 'dispatch'))))
+    const result = await (await send.request('/', { method: 'POST' })).text()
+    expect(authorVisible).toBe(true)
+    expect(writeAuthor).toHaveBeenCalledWith(expect.objectContaining({ userId: 'alice', id: deliveryUuid, sessionId: childId }))
+    expect(actor.messages.deliver).toHaveBeenCalledWith(expect.objectContaining({
+      requireStoredProvider: true, cancelAwaiting: true, coalesce: true, metadataUpdates: { alertDeviceId: 'phone' },
+    }))
+    expect(result).toBe(code === 'rejected' ? 'failed' : 'uncertain')
+    expect(removeAuthor).toHaveBeenCalledTimes(code === 'rejected' ? 1 : 0)
+  } finally {
+    auth.mockReturnValue(false)
+  }
 })

@@ -136,13 +136,13 @@ describe('bounded forks', () => {
     expect(legacy).not.toHaveBeenCalled()
   })
 
-  it('treats an older fork-through schema as unsupported without trying a full fork', async () => {
+  it('surfaces invalid fork requests without trying a full fork', async () => {
     const app = olderContainerApp()
     const legacy = vi.fn()
     app.post('/sessions/:id/fork', c => { legacy(); return c.json({ id: 'wrong' }) })
     app.post('/sessions/:id/fork-through', c => c.json({ error: 'Invalid fork boundary' }, 400))
     const client = new PortClient({ status: 'running', port: await listen(app) })
-    await expect(client.forkSession('session-1', { upToMessageId: null, targetId: crypto.randomUUID(), defaults: {} })).resolves.toBeNull()
+    await expect(client.forkSession('session-1', { upToMessageId: null, targetId: crypto.randomUUID(), defaults: {} })).rejects.toThrow('Invalid fork boundary')
     expect(legacy).not.toHaveBeenCalled()
   })
 

@@ -2,7 +2,7 @@ import { getThread } from '@shared/lib/session-threads/thread-service'
 import { cancelThreadQueueEntry, createSessionThreadRoutes } from './session-threads'
 import { threadInvocation } from './thread-invocation'
 import { agentNotificationPreview } from '@shared/lib/notifications/agent-notification-preview'
-import { assertConnectionSelectionAccess, connectionNeedsAttachment, credentialSource } from '@shared/lib/llm-provider/connection-runtime'
+import { assertConnectionSelectionAccess, credentialSource } from '@shared/lib/llm-provider/connection-runtime'
 import { findAgentRuntimeError } from '@shared/lib/agent-runtime-errors/agent-runtime-error'
 import { LlmProviderNotFoundError } from '@shared/lib/agent-runtime-errors/llm-provider-not-found/llm-provider-not-found-error'
 import { listConnections, getConnection, connectionCatalogFrom, providerForConnection, resolveGlobalSelection, storedSelection } from '@shared/lib/llm-provider/connections'
@@ -31,10 +31,11 @@ import { createHash, randomUUID } from 'crypto'
 import { z } from 'zod'
 import { zValidator } from '@hono/zod-validator'
 import { agentAvatarSchema } from '@shared/lib/types/agent-avatar'
-import { tagSideChatSend } from '@shared/lib/services/side-chat-context'
+import { deliverHumanMessage } from '@shared/lib/services/human-message-delivery'
+import { tagSessionSend } from '@shared/lib/services/session-send-identity'
 import { prepareReference } from '@shared/lib/services/side-chat-reference'
 import { isSessionIdWellFormed } from '@shared/lib/agent-actor/session-store'
-import { installSideChatRoutes, sessionActionPaths } from './session-side-chats'
+import { installSideChatRoutes, subagentPaths, type SessionActionEnv } from './session-side-chats'
 import { startWithCreationSetup } from '@shared/lib/services/session-creation-setup'
 import { completeAgentCreation, reserveAgentCreation } from './agent-creation-request'
 import { getPolyfillJs } from '../speech-recognition-polyfill'
@@ -83,7 +84,6 @@ import {
   SESSIONS_LIST_MAX_LIMIT,
   deliveryFailure,
   type AgentOperations,
-  type DeliverResult,
   type FileStat,
   type SessionSortBy,
 } from '@shared/lib/agent-actor'
@@ -225,7 +225,7 @@ import {
 import { insertInBatches } from '@shared/lib/db/batch'
 import { db } from '@shared/lib/db'
 import { inList } from '@shared/lib/db/bound-parameters'
-import { scheduledTasks, webhookTriggers, chatIntegrations, connectedAccounts, agentConnectedAccounts, proxyAuditLog, remoteMcpServers, agentRemoteMcps, mcpAuditLog, agentAcl, user, messageAuthor, apiScopePolicies, mcpToolPolicies } from '@shared/lib/db/schema'
+import { scheduledTasks, webhookTriggers, chatIntegrations, connectedAccounts, agentConnectedAccounts, proxyAuditLog, remoteMcpServers, agentRemoteMcps, mcpAuditLog, agentAcl, user, apiScopePolicies, mcpToolPolicies } from '@shared/lib/db/schema'
 import { eq, and, desc, count } from 'drizzle-orm'
 import { isAuthMode } from '@shared/lib/auth/mode'
 import { resolveTimezoneForAgent } from '@shared/lib/services/timezone-resolver'
@@ -1023,7 +1023,7 @@ export async function resolveInterruptedSubagents(
   }
 }
 
-const agents = new Hono()
+const agents = new Hono<SessionActionEnv>()
 
 agents.use('*', Authenticated())
 
@@ -2199,9 +2199,8 @@ const invokeThreadAgent = threadInvocation({
   async prepare(c, message, options) {
     const slug = getAgentId(c)
     const launch = await resolveSessionDefaults(await getSettings(), slug)
-    const pick = options
-    await assertConnectionSelectionAccess(pick.llmProviderId, launch.agentPrefs.defaultLlmProviderId)
-    const resolved = await launch.resolve(pick)
+    await assertConnectionSelectionAccess(options.llmProviderId, launch.agentPrefs.defaultLlmProviderId)
+    const resolved = await launch.resolve(options)
     const env = await getSecretEnvVars(slug)
     return {
       name: 'New thread',
@@ -2359,7 +2358,7 @@ agents.get('/:id/llm-connections', AgentRead(), async c => {
   return c.json({ connections: await listConnections({ userId: getCurrentUserId(c), admin: false }, currentId, settings) })
 })
 
-agents.on('GET', sessionActionPaths('llm-connections'), AgentUser(), async (c) => {
+agents.get('/:id/sessions/:sessionId/llm-connections', AgentUser(), async (c) => {
   const slug = getAgentId(c)
   const actor = getResolvedAgent(c)
   const sessionId = c.req.param('sessionId')
@@ -2811,7 +2810,7 @@ agents.get('/:id/sessions/:sessionId/invocations', AgentRead(), async (c) => {
   return c.json([...legacy, ...recorded])
 })
 
-agents.on('GET', sessionActionPaths('subagents'), AgentRead(), async (c) => {
+agents.on('GET', subagentPaths('subagents'), AgentRead(), async (c) => {
   const actor = getResolvedAgent(c)
   const sessionId = c.req.param('sessionId')
   if (!(await actor.sessions.fileRealPathWithinAgent(sessionId))) return c.json({ error: 'Session not found' }, 404)
@@ -2819,7 +2818,7 @@ agents.on('GET', sessionActionPaths('subagents'), AgentRead(), async (c) => {
 })
 
 // GET /api/agents/:id/sessions/:sessionId/subagent/:agentId/messages - Get subagent messages
-agents.on('GET', sessionActionPaths('subagent/:agentId/messages'), AgentRead(), async (c) => {
+agents.on('GET', subagentPaths('subagent/:agentId/messages'), AgentRead(), async (c) => {
   try {
     const actor = getResolvedAgent(c)
     const sessionId = c.req.param('sessionId')
@@ -2877,7 +2876,7 @@ agents.on('GET', sessionActionPaths('subagent/:agentId/messages'), AgentRead(), 
 // GET /api/agents/:id/sessions/:sessionId/subagent/:agentId/media/:ref - Bytes
 // of one image a subagent's `media=ref` page addressed. The read checks the
 // transcript's real location, as the subagent messages route does.
-agents.on('GET', sessionActionPaths('subagent/:agentId/media/:ref'), AgentRead(), async (c) => {
+agents.on('GET', subagentPaths('subagent/:agentId/media/:ref'), AgentRead(), async (c) => {
   try {
     const actor = getResolvedAgent(c)
     return await mediaResponse(c, actor, c.req.param('sessionId'), { subagentId: c.req.param('agentId') })
@@ -2958,10 +2957,9 @@ async function attributedForAgent(c: Context, agentSlug: string, text: string): 
 }
 
 // POST /api/agents/:id/sessions/:sessionId/messages - Send a message
-agents.post('/:id/sessions/:sessionId/messages', AgentUser(), c => sendSessionMessage(c, c.req.param('sessionId')))
-
-async function sendSessionMessage(c: Context, sessionId: string) {
+agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
   try {
+    const sessionId = c.req.param('sessionId')
     const agentSlug = getAgentId(c)
     const actor = getResolvedAgent(c)
     const body = await c.req.json()
@@ -2999,71 +2997,26 @@ async function sendSessionMessage(c: Context, sessionId: string) {
     const messageUuid = randomUUID()
     let text = content.trim()
     if (body.sideChatReference !== undefined) {
-      if (getMeetingParticipant(c) || sessionId !== c.req.param('sessionId')) return c.json({ error: 'Invalid reference' }, 400)
+      if (getMeetingParticipant(c)) return c.json({ error: 'Invalid reference' }, 400)
       const suffix = await prepareReference(actor, sessionId, messageUuid, body.sideChatReference)
       if (!suffix) return c.json({ error: 'Thread reference unavailable' }, 409)
       text += suffix
     }
 
-    // Checked before the session's binding is known: a connection the caller
-    // cannot bind outright is one it may only continue, and the delivery
-    // refuses it unless the session still holds it. An append starts no turn
-    // and keeps the session's runtime, so its connection is not looked at.
-    const requireStoredProvider = shouldQuery !== false && await connectionNeedsAttachment(runtimeOptions.llmProviderId)
-
-    const metadataUpdates: Partial<SessionMetadata> = {}
-    // Delivery can finish out of order. Give every viewer the same sort key as the roster.
-    const wroteAt = isAuthMode() ? new Date() : undefined
-    if (wroteAt) {
-      // Alert claim: the device that spoke last in a session is the one
-      // awaiting its outcome, so visible pushes follow it. A send with no
-      // device identity (web/desktop) CLEARS the claim — the user moved to a
-      // surface where a phone alert for this session would be noise (web push
-      // covers them there). Explicit null ≠ absent: absent falls back to the
-      // creation stamp in ApnsRelayChannel. Stored with the send so a fast
-      // turn can't complete ahead of its own claim.
-      metadataUpdates.alertDeviceId = getRequestDeviceId(c)
-      // The author row goes in before the message reaches anyone; the echo
-      // carries the sender to the other members' windows.
-      await db.insert(messageAuthor).values({ id: messageUuid, sessionId, agentSlug, userId: getCurrentUserId(c), createdAt: wroteAt })
-    }
-
-    // A message through this AgentUser route is human-originated: the
-    // delivery promotes a hidden automation first, so the host and container
-    // agree that a person has joined the session. While the session recovers
-    // from a runtime death the message is held for the recovery to send. A
-    // transcript-only append (the voice-mode notices) enters the agent's
-    // context to be read with its next turn, and no turn starts now.
-    let delivery: DeliverResult
-    try {
-      const attributed = await attributedForAgent(c, agentSlug, text)
+    const attributed = await attributedForAgent(c, agentSlug, text)
+    const delivery = await deliverHumanMessage(actor, {
+      kind: 'main',
+      sessionId,
       // The SDK can rekey a queued prompt. Correlate posted cards in both
       // auth modes, even when the send looks idle at admission.
-      delivery = await actor.messages.deliver({
-        sessionId,
-        content: tagSideChatSend(messageUuid, attributed, body.sideChatReference !== undefined),
-        uuid: messageUuid,
-        options: { ...runtimeOptions, ...(shouldQuery !== undefined ? { shouldQuery } : {}) },
-        metadataUpdates,
-        promote: true,
-        requireStoredProvider,
-        // An open AskUserQuestion / secret / file request would deadlock the
-        // message behind the blocked tool: it is cancelled, so the message
-        // starts a fresh turn.
-        cancelAwaiting: true,
-        coalesce: true,
-        echo: wroteAt ? {
-          content: text,
-          wroteAt: wroteAt.toISOString(),
-          sender: toUserSender(c.get('user' as never) as UserSenderSource),
-        } : undefined,
-      })
-    } catch (error) {
-      // A message that certainly never went (refused, or the session is
-      // gone) leaves no attribution behind.
-      if (isAuthMode() && deliveryFailure(error)?.accepted === false) await deleteMessageAuthorBestEffort(agentSlug, sessionId, messageUuid)
-      throw error
-    }
+      content: tagSessionSend(messageUuid, attributed, body.sideChatReference !== undefined),
+      uuid: messageUuid,
+      options: { ...runtimeOptions, ...(shouldQuery !== undefined ? { shouldQuery } : {}) },
+      ...(isAuthMode() && {
+        author: { userId: getCurrentUserId(c), deviceId: getRequestDeviceId(c) },
+        echo: { content: text, sender: toUserSender(c.get('user' as never) as UserSenderSource) },
+      }),
+    })
     const queued = delivery.status !== 'sent' || delivery.queued
     if (delivery.status === 'sent' && shouldQuery !== false) {
       await nameSessionFromFirstHumanMessage(actor, sessionId, text, agent.name)
@@ -3080,12 +3033,12 @@ async function sendSessionMessage(c: Context, sessionId: string) {
     console.error('Failed to send message:', error)
     return c.json({ error: 'Failed to send message' }, 500)
   }
-}
+})
 
 // DELETE /api/agents/:id/sessions/:sessionId/queued-messages/:uuid - Cancel a
 // queued (not yet picked up) message. `cancelled: false` means it was already
 // picked up (or the session isn't live) — the message will materialize normally.
-agents.on('DELETE', sessionActionPaths('queued-messages/:uuid'), AgentUser(), async (c) => {
+agents.delete('/:id/sessions/:sessionId/queued-messages/:uuid', AgentUser(), async (c) => {
   try {
     const sessionId = c.req.param('sessionId')
     const uuidParam = z.string().uuid().safeParse(c.req.param('uuid'))
@@ -3100,7 +3053,7 @@ agents.on('DELETE', sessionActionPaths('queued-messages/:uuid'), AgentUser(), as
 
     // A thread keeps its human reply and mentions. Only the queued
     // invocation belongs to the sender and can be withdrawn.
-    const parentId = c.req.param('parentId')
+    const parentId = c.get('threadParentId')
     if (parentId) {
       const cancelled = await cancelThreadQueueEntry(c, parentId, sessionId, uuidParam.data)
       return cancelled === null ? c.json({ error: 'Queued reply not found' }, 404) : c.json({ cancelled })
@@ -3132,7 +3085,7 @@ agents.on('DELETE', sessionActionPaths('queued-messages/:uuid'), AgentUser(), as
 })
 
 // POST /api/agents/:id/sessions/:sessionId/typing - Broadcast typing indicator (auth mode only)
-agents.on('POST', sessionActionPaths('typing'), AgentUser(), async (c) => {
+agents.post('/:id/sessions/:sessionId/typing', AgentUser(), async (c) => {
   if (!isAuthMode()) return c.json({ ok: true })
 
   const sessionId = c.req.param('sessionId')
@@ -3143,15 +3096,15 @@ agents.on('POST', sessionActionPaths('typing'), AgentUser(), async (c) => {
     return c.json({ error: 'Session not found' }, 404)
   }
 
-  const threadId = c.req.query('thread')
-  if (threadId !== undefined && (
-    getMeetingParticipant(c) || c.req.param('parentId') ||
-    !await getThread({ agentSlug: getAgentId(c), sessionId, discussionId: threadId })
+  const discussionId = c.req.query('discussionId')
+  if (discussionId !== undefined && (
+    getMeetingParticipant(c) ||
+    !await getThread({ agentSlug: getAgentId(c), sessionId, discussionId })
   )) return c.json({ error: 'Message not found' }, 404)
 
   await getResolvedAgent(c).messages.broadcastEvent(sessionId, {
     type: 'user_typing',
-    ...(threadId && { threadId }),
+    ...(discussionId && { discussionId }),
     sender: toUserSender(c.get('user' as never) as UserSenderSource),
   })
 
@@ -3339,7 +3292,7 @@ const interruptSessionBodySchema = z.object({
   scope: z.enum(['turn', 'all']).default('turn'),
 })
 
-agents.on('POST', sessionActionPaths('interrupt'), AgentUser(), async (c) => {
+agents.post('/:id/sessions/:sessionId/interrupt', AgentUser(), async (c) => {
   const sessionId = c.req.param('sessionId')
   // Outside the try on purpose. The stop below marks the session stopped on
   // every path and is keyed by session id alone, so an unowned id reaching it
@@ -3411,7 +3364,7 @@ agents.get('/:id/sessions/:sessionId/context', AgentUser(), async (c) => {
 // container runs, and the session it waited on runs on.
 const taskIdParamSchema = z.string().min(1).max(200).regex(/^[A-Za-z0-9_.:-]+$/)
 
-agents.on('POST', sessionActionPaths('tasks/:taskId/stop'), AgentUser(), async (c) => {
+agents.post('/:id/sessions/:sessionId/tasks/:taskId/stop', AgentUser(), async (c) => {
   const sessionId = c.req.param('sessionId')
   const taskIdParam = taskIdParamSchema.safeParse(c.req.param('taskId'))
   if (!taskIdParam.success) {
@@ -3528,7 +3481,7 @@ async function gateOpenRequestAccess(
 }
 
 // POST /api/agents/:id/sessions/:sessionId/provide-secret - Provide or decline a secret request
-agents.on('POST', sessionActionPaths('provide-secret'), AgentUser(), async (c) => {
+agents.post('/:id/sessions/:sessionId/provide-secret', AgentUser(), async (c) => {
   try {
     const agentSlug = getAgentId(c)
     const body = await c.req.json()
@@ -3642,7 +3595,7 @@ agents.on('POST', sessionActionPaths('provide-secret'), AgentUser(), async (c) =
 })
 
 // POST /api/agents/:id/sessions/:sessionId/provide-connected-account - Provide or decline a connected account request
-agents.on('POST', sessionActionPaths('provide-connected-account'), AgentUser(), async (c) => {
+agents.post('/:id/sessions/:sessionId/provide-connected-account', AgentUser(), async (c) => {
   try {
     const agentSlug = getAgentId(c)
     const body = await c.req.json()
@@ -3798,7 +3751,7 @@ agents.on('POST', sessionActionPaths('provide-connected-account'), AgentUser(), 
 // The setup routes check who may set one up; declining, like any other
 // request, is open to anyone who can put work into the agent. The ask is
 // answered by the integration connecting, so there is no provide route.
-agents.on('POST', sessionActionPaths('decline-integration-setup'), AgentUser(), async (c) => {
+agents.post('/:id/sessions/:sessionId/decline-integration-setup', AgentUser(), async (c) => {
   try {
     const { toolUseId, declineReason } = await c.req.json()
     if (!toolUseId) {
@@ -3829,7 +3782,7 @@ agents.on('POST', sessionActionPaths('decline-integration-setup'), AgentUser(), 
 })
 
 // POST /api/agents/:id/sessions/:sessionId/answer-question - Answer or decline a question request
-agents.on('POST', sessionActionPaths('answer-question'), AgentUser(), async (c) => {
+agents.post('/:id/sessions/:sessionId/answer-question', AgentUser(), async (c) => {
   try {
     const body = await c.req.json()
     const { toolUseId, answers, decline, declineReason } = body
@@ -3910,7 +3863,7 @@ agents.on('POST', sessionActionPaths('answer-question'), AgentUser(), async (c) 
 // subagent/workflow launch paused by a 'review' policy. Approve resolves the
 // container's pending input ({ scope: 'once' | 'session' }); block rejects it
 // (the reason becomes the deny message the model adapts to).
-agents.on('POST', sessionActionPaths('capability-review'), AgentUser(), async (c) => {
+agents.post('/:id/sessions/:sessionId/capability-review', AgentUser(), async (c) => {
   try {
     const sessionId = c.req.param('sessionId')
     const body = await c.req.json()
@@ -4094,7 +4047,7 @@ async function loginRequestContext(agentSlug: string, toolUseId: string): Promis
 }
 
 // GET /api/agents/:id/sessions/:sessionId/browser-credentials - Metadata-only suggestions
-agents.on('GET', sessionActionPaths('browser-credentials'), IsAdmin(), async (c) => {
+agents.get('/:id/sessions/:sessionId/browser-credentials', IsAdmin(), async (c) => {
   const toolUseId = c.req.query('toolUseId')
   if (!toolUseId) return c.json({ error: 'toolUseId is required' }, 400)
   const kind = await gateCredentialRequest(c, toolUseId)
@@ -4127,8 +4080,8 @@ agents.on('GET', sessionActionPaths('browser-credentials'), IsAdmin(), async (c)
 })
 
 // POST .../browser-credentials/check - Start the configured provider's ephemeral session.
-for (const path of sessionActionPaths('browser-credentials/check')) agents.post(
-  path,
+agents.post(
+  '/:id/sessions/:sessionId/browser-credentials/check',
   IsAdmin(),
   zValidator('json', browserCredentialCheckBodySchema),
   async (c) => {
@@ -4160,8 +4113,8 @@ for (const path of sessionActionPaths('browser-credentials/check')) agents.post(
 )
 
 // POST .../browser-credentials/verify - Complete the active password-manager check.
-for (const path of sessionActionPaths('browser-credentials/verify')) agents.post(
-  path,
+agents.post(
+  '/:id/sessions/:sessionId/browser-credentials/verify',
   IsAdmin(),
   zValidator('json', browserCredentialVerifyBodySchema),
   async (c) => {
@@ -4181,8 +4134,8 @@ for (const path of sessionActionPaths('browser-credentials/verify')) agents.post
 )
 
 // POST /api/agents/:id/sessions/:sessionId/autofill-browser-credential - Privileged JIT fill
-for (const path of sessionActionPaths('autofill-browser-credential')) agents.post(
-  path,
+agents.post(
+  '/:id/sessions/:sessionId/autofill-browser-credential',
   IsAdmin(),
   zValidator('json', browserCredentialAutofillBodySchema),
   async (c) => {
@@ -4308,7 +4261,7 @@ function thisAppProblem(origin: string) {
 }
 
 // GET /api/agents/:id/sessions/:sessionId/login-request - Where the fields are
-agents.on('GET', sessionActionPaths('login-request'), AgentUser(), async (c) => {
+agents.get('/:id/sessions/:sessionId/login-request', AgentUser(), async (c) => {
   const toolUseId = c.req.query('toolUseId')
   if (!toolUseId) return c.json({ error: 'toolUseId is required' }, 400)
   const gated = await gateOpenRequestAccess(c, toolUseId, 'login')
@@ -4321,7 +4274,7 @@ agents.on('GET', sessionActionPaths('login-request'), AgentUser(), async (c) => 
 })
 
 // GET /api/agents/:id/sessions/:sessionId/login-request/vault - The viewer's saved accounts for the request's site
-agents.on('GET', sessionActionPaths('login-request/vault'), AgentUser(), async (c) => {
+agents.get('/:id/sessions/:sessionId/login-request/vault', AgentUser(), async (c) => {
   c.header('Cache-Control', 'no-store')
   const toolUseId = c.req.query('toolUseId')
   if (!toolUseId) return c.json({ error: 'toolUseId is required' }, 400)
@@ -4380,7 +4333,7 @@ agents.on('GET', sessionActionPaths('login-request/vault'), AgentUser(), async (
 // request stays on the account until an agent answers it, and this session's
 // agent is asked, as the user's own message, once this card is answered
 // (method-request).
-for (const path of sessionActionPaths('login-request/method')) agents.post(path, AgentUser(), zValidator('json', requestLoginMethodBodySchema), async (c) => {
+agents.post('/:id/sessions/:sessionId/login-request/method', AgentUser(), zValidator('json', requestLoginMethodBodySchema), async (c) => {
   const body = c.req.valid('json')
   const gated = await gateOpenRequestAccess(c, body.toolUseId, 'login')
   if (gated) return gated
@@ -4401,7 +4354,7 @@ for (const path of sessionActionPaths('login-request/method')) agents.post(path,
 // POST /api/agents/:id/sessions/:sessionId/login-way - The way the user picked
 // on a page that asks how to verify it's you: the host clicks it (for the
 // page's only way with nothing to click, the user says they answered it).
-for (const path of sessionActionPaths('login-way')) agents.post(path, AgentUser(), zValidator('json', chooseLoginWayBodySchema), async (c) => {
+agents.post('/:id/sessions/:sessionId/login-way', AgentUser(), zValidator('json', chooseLoginWayBodySchema), async (c) => {
   const body = c.req.valid('json')
   const gated = await gateRequestDecision(c, body.toolUseId, 'login')
   if (gated) return gated
@@ -4497,7 +4450,7 @@ async function twoStepAccount(viewer: VaultOwner, agentSlug: string, toolUseId: 
 }
 
 // POST /api/agents/:id/sessions/:sessionId/fill-login - Write the user's values into the page
-agents.on('POST', sessionActionPaths('fill-login'), AgentUser(), async (c) => {
+agents.post('/:id/sessions/:sessionId/fill-login', AgentUser(), async (c) => {
   let claimed: { id: string; token: string } | null = null
   c.header('Cache-Control', 'no-store')
   try {
@@ -4762,7 +4715,7 @@ agents.on('POST', sessionActionPaths('fill-login'), AgentUser(), async (c) => {
 })
 
 // POST /api/agents/:id/sessions/:sessionId/login-via - "Or sign in with Google, …"
-for (const path of sessionActionPaths('login-via')) agents.post(path, AgentUser(), zValidator('json', loginViaBodySchema), async (c) => {
+agents.post('/:id/sessions/:sessionId/login-via', AgentUser(), zValidator('json', loginViaBodySchema), async (c) => {
   let claimed: { id: string; token: string } | null = null
   try {
     const body = c.req.valid('json')
@@ -4866,8 +4819,8 @@ for (const path of sessionActionPaths('login-via')) agents.post(path, AgentUser(
 
 // POST /api/agents/:id/sessions/:sessionId/fill-login-credential - A saved login from the
 // host's password manager, straight into the page: the secret never reaches the renderer.
-for (const path of sessionActionPaths('fill-login-credential')) agents.post(
-  path,
+agents.post(
+  '/:id/sessions/:sessionId/fill-login-credential',
   IsAdmin(),
   zValidator('json', fillLoginCredentialBodySchema),
   async (c) => {
@@ -4968,7 +4921,7 @@ for (const path of sessionActionPaths('fill-login-credential')) agents.post(
 )
 
 // POST /api/agents/:id/sessions/:sessionId/complete-login - Signed in on the page instead, or declined
-for (const path of sessionActionPaths('complete-login')) agents.post(path, AgentUser(), zValidator('json', completeLoginBodySchema), async (c) => {
+agents.post('/:id/sessions/:sessionId/complete-login', AgentUser(), zValidator('json', completeLoginBodySchema), async (c) => {
   let claimed: { id: string; token: string } | null = null
   try {
     const body = c.req.valid('json')
@@ -5025,7 +4978,7 @@ for (const path of sessionActionPaths('complete-login')) agents.post(path, Agent
 })
 
 // POST /api/agents/:id/sessions/:sessionId/complete-browser-input - Complete or cancel a browser input request
-agents.on('POST', sessionActionPaths('complete-browser-input'), AgentUser(), async (c) => {
+agents.post('/:id/sessions/:sessionId/complete-browser-input', AgentUser(), async (c) => {
   let claimed: { id: string; token: string } | null = null
   try {
     const agentSlug = getAgentId(c)
@@ -5173,7 +5126,7 @@ async function declineHostRun(
 }
 
 // POST /api/agents/:id/sessions/:sessionId/run-script - Run or deny a script execution request
-agents.on('POST', sessionActionPaths('run-script'), AgentUser(), async (c) => {
+agents.post('/:id/sessions/:sessionId/run-script', AgentUser(), async (c) => {
   try {
     const sessionId = c.req.param('sessionId')
     const body = await c.req.json()
@@ -5219,7 +5172,7 @@ agents.on('POST', sessionActionPaths('run-script'), AgentUser(), async (c) => {
 })
 
 // POST /api/agents/:id/sessions/:sessionId/computer-use - Execute or deny a computer use request
-agents.on('POST', sessionActionPaths('computer-use'), AgentUser(), async (c) => {
+agents.post('/:id/sessions/:sessionId/computer-use', AgentUser(), async (c) => {
   try {
     const sessionId = c.req.param('sessionId')
     const body = computerUseDecisionSchema.safeParse(await c.req.json())
@@ -5278,7 +5231,7 @@ agents.on('POST', sessionActionPaths('computer-use'), AgentUser(), async (c) => 
 })
 
 // POST /api/agents/:id/sessions/:sessionId/computer-use/revoke - Take back the app the agent is acting in and revoke its permission
-agents.on('POST', sessionActionPaths('computer-use/revoke'), AgentUser(), async (c) => {
+agents.post('/:id/sessions/:sessionId/computer-use/revoke', AgentUser(), async (c) => {
   try {
     const sessionId = c.req.param('sessionId')
 
@@ -5952,7 +5905,7 @@ agents.delete('/:id/remote-mcps/mapping/:mappingId', AgentAdmin(), async (c) => 
 })
 
 // POST /api/agents/:id/sessions/:sessionId/provide-remote-mcp - Handle user approval of runtime MCP request
-agents.on('POST', sessionActionPaths('provide-remote-mcp'), AgentUser(), async (c) => {
+agents.post('/:id/sessions/:sessionId/provide-remote-mcp', AgentUser(), async (c) => {
   try {
     const slug = getAgentId(c)
     const body = await c.req.json<{
@@ -6888,7 +6841,7 @@ async function respondUploadFile(c: Context) {
 agents.post('/:id/upload-file', AgentUser(), uploadRequestBodyLimit, respondUploadFile)
 
 // POST /api/agents/:id/sessions/:sessionId/upload-file - Upload a file to the agent workspace
-agents.on('POST', sessionActionPaths('upload-file'), AgentUser(), uploadRequestBodyLimit, respondUploadFile)
+agents.post('/:id/sessions/:sessionId/upload-file', AgentUser(), uploadRequestBodyLimit, respondUploadFile)
 
 // A web deployment's machine is not the person's computer, and the Mac App Store
 // build reaches only folders picked in its open panel. A dropped folder arrives
@@ -6960,7 +6913,7 @@ agents.post('/:id/upload-folder', AgentUser(), async (c) => {
 })
 
 // POST /api/agents/:id/sessions/:sessionId/upload-folder - Copy a local folder to the agent workspace (Electron only)
-agents.on('POST', sessionActionPaths('upload-folder'), AgentUser(), async (c) => {
+agents.post('/:id/sessions/:sessionId/upload-folder', AgentUser(), async (c) => {
   try {
     const agentSlug = getAgentId(c)
     const { sourcePath } = await c.req.json<{ sourcePath: string }>()
@@ -7553,7 +7506,7 @@ agents.get('/:id/mount-files/*', AgentRead(), async (c) => {
 })
 
 // POST /api/agents/:id/sessions/:sessionId/provide-file - Provide or decline a file request
-agents.on('POST', sessionActionPaths('provide-file'), AgentUser(), async (c) => {
+agents.post('/:id/sessions/:sessionId/provide-file', AgentUser(), async (c) => {
   try {
     const body = await c.req.json()
     const { toolUseId, filePath, decline, declineReason } = body

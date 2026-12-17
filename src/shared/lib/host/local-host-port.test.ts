@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   publish: vi.fn(),
-  discard: vi.fn(),
+  command: vi.fn(),
   withdraw: vi.fn(async () => {}),
   broadcast: vi.fn(async () => {}),
   afterSessionSettled: vi.fn(),
@@ -26,7 +26,7 @@ vi.mock('@shared/lib/agent-integrations/agent-integration-manager', () => ({
 }))
 vi.mock('@shared/lib/services/x-agent/wait-notices', () => ({ afterCalleeEvent: mocks.afterCalleeEvent, afterCalleeSettled: mocks.afterCalleeSettled }))
 vi.mock('@shared/lib/notifications/notification-manager', () => ({ notificationManager: { withdrawSessionMentions: mocks.withdraw } }))
-vi.mock('@shared/lib/session-threads/thread-service', () => ({ discardThreadRequest: mocks.discard }))
+vi.mock('@shared/lib/session-threads/thread-service', () => ({ recordThreadCommand: mocks.command }))
 vi.mock('@shared/lib/agent-actor', () => ({ agents: { get: async () => ({ messages: { broadcastEvent: mocks.broadcast } }) } }))
 vi.mock('@shared/lib/analytics/server-analytics', () => ({ trackServerEvent: vi.fn() }))
 
@@ -39,16 +39,26 @@ beforeEach(() => {
 })
 
 describe('the local host port: an actor\'s feed events', () => {
+  it('persists child pickup without withdrawing mentions', async () => {
+    mocks.command.mockResolvedValueOnce({ sessionId: 'main', discussionId: 'thread', userId: 'sender' })
+    localHostPort.send('notification', { kind: 'thread_message_started', agentSlug: 'a', sessionId: 'child', messageUuid: 'picked' })
+    await vi.waitFor(() => expect(mocks.broadcast).toHaveBeenCalledWith('main', {
+      type: 'thread_replies_updated', discussionId: 'thread', userId: 'sender',
+    }))
+    expect(mocks.command).toHaveBeenCalledWith('a', 'child', 'picked', 'started')
+    expect(mocks.withdraw).not.toHaveBeenCalled()
+  })
+
   it('retains a discarded thread reply and refreshes its parent without notifying for ordinary turns', async () => {
-    mocks.discard.mockResolvedValueOnce({ sessionId: 'main', discussionId: 'discussion', userId: 'member' })
+    mocks.command.mockResolvedValueOnce({ sessionId: 'main', discussionId: 'discussion', userId: 'member' })
     localHostPort.send('notification', { kind: 'message_discarded', agentSlug: 'a', sessionId: 'child', messageUuid: 'queued' })
     await vi.waitFor(() => expect(mocks.broadcast).toHaveBeenCalledWith('main', {
       type: 'thread_replies_updated', discussionId: 'discussion', userId: 'member',
     }))
-    expect(mocks.discard).toHaveBeenCalledWith('a', 'child', 'queued')
+    expect(mocks.command).toHaveBeenCalledWith('a', 'child', 'queued', 'discarded')
     expect(mocks.withdraw).toHaveBeenCalledWith('queued')
     localHostPort.send('notification', { kind: 'message_discarded', agentSlug: 'a', sessionId: 'main', messageUuid: 'ordinary' })
-    await vi.waitFor(() => expect(mocks.discard).toHaveBeenCalledTimes(2))
+    await vi.waitFor(() => expect(mocks.command).toHaveBeenCalledTimes(2))
     expect(mocks.withdraw).toHaveBeenCalledWith('ordinary')
     expect(mocks.broadcast).toHaveBeenCalledTimes(1)
   })

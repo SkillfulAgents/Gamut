@@ -5319,24 +5319,18 @@
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
+        },
+        "agent_read_count": {
+          "name": "agent_read_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
         }
       },
       "indexes": {},
-      "foreignKeys": {
-        "session_thread_reads_user_id_user_id_fk": {
-          "name": "session_thread_reads_user_id_user_id_fk",
-          "tableFrom": "session_thread_reads",
-          "tableTo": "user",
-          "columnsFrom": [
-            "user_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
+      "foreignKeys": {},
       "compositePrimaryKeys": {
         "session_thread_reads_agent_slug_session_id_discussion_id_user_id_pk": {
           "columns": [

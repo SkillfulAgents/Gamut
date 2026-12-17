@@ -164,14 +164,11 @@ export interface SessionMetadata extends RuntimeOptions {
     lastActivity: string
     preview: string
   }
-  /** Viewer ID to visible child turn count. Local to this workspace. */
-  sideChatReadCounts?: Record<string, number>
   /** A shared sibling. Absence of a source boundary means a portable handoff. */
   sideChat?: {
     parentSessionId: string
     anchorMessageUuid: string
-    discussionId?: string
-    sourceBoundaryUuid?: string
+    discussionId: string
     pending: boolean
     preparing?: boolean
   }

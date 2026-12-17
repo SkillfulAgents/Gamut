@@ -1,10 +1,10 @@
-import { threadPage } from '@shared/lib/session-threads/thread-page'
+import { readSessionMentions } from './session-mentions'
+import { threadAnchors, threadPage } from '@shared/lib/session-threads/thread-page'
 import { z } from 'zod'
 import { parseRuntimeOptions } from '@shared/lib/container/runtime-options'
 import { getSettings } from '@shared/lib/config/settings'
 import { resolveSessionDefaults } from '@shared/lib/services/session-defaults'
 import { isThreadAgentMention } from '@shared/lib/session-threads/agent-mention'
-import { parseMentions } from '@shared/lib/utils/mentions'
 import { parseUserSends } from '@shared/lib/utils/user-message-parts'
 import { messageTextContent } from '@shared/lib/utils/message-transform'
 import { Hono, type Context } from 'hono'
@@ -21,6 +21,7 @@ import { withSessionLifecycle } from '@shared/lib/services/side-chat-lifecycle'
 import { notificationManager } from '@shared/lib/notifications/notification-manager'
 import { markThreadNotificationsRead } from '@shared/lib/services/notification-service'
 import {
+  belongsToThread,
   THREAD_REPLIES_UPDATED_EVENT,
   THREAD_REPLY_MAX,
   type ThreadInvocationStatus,
@@ -32,6 +33,7 @@ import {
   threadSourceResponseSchema,
 } from '@shared/lib/session-threads/thread-schema'
 import {
+  ThreadReplyConflict,
   addThreadReply,
   getThread,
   finishThreadInvocation,
@@ -41,7 +43,6 @@ import {
   type ThreadKey,
   getThreadSource,
   getThreadReply,
-  listThreadAnchors,
   listThreadParticipants,
   threadReplyPage,
   markThreadRead,
@@ -79,11 +80,9 @@ sessionThreadRoutes.get('/:discussionOrAnchorId/source', AgentRead(), async (c) 
 
 // GET / - every thread in the session that has a reply
 sessionThreadRoutes.get('/', AgentRead(), async (c) => {
-  const agentSlug = getAgentId(c)
   const sessionId = c.req.param('sessionId')!
   if (!(await sessionIsKnown(c, sessionId))) return c.json({ error: 'Session not found' }, 404)
-  const rows = await listThreadAnchors(agentSlug, sessionId, getCurrentUserId(c))
-  const threads = rows.map(row => ({ ...row, model: row.model ?? undefined, childId: row.childId ?? undefined }))
+  const threads = await threadAnchors(getResolvedAgent(c), sessionId, getCurrentUserId(c))
   return c.json(threadSummariesResponseSchema.parse({ threads }))
 })
 
@@ -113,12 +112,29 @@ sessionThreadRoutes.post('/:discussionId/read', AgentRead(), bodyLimit({ maxSize
   const sessionId = c.req.param('sessionId')!
   const discussionId = c.req.param('discussionId')
   const viewerId = getCurrentUserId(c)
-  const { throughReplyId } = c.req.valid('json')
-  return withSessionLifecycle(getResolvedAgent(c), sessionId, async () => {
+  const cursor = c.req.valid('json')
+  const key = { agentSlug, sessionId, discussionId }
+  const actor = getResolvedAgent(c)
+  return withSessionLifecycle(actor, sessionId, async () => {
     if (!(await sessionIsKnown(c, sessionId))) return c.json({ error: 'Session not found' }, 404)
+    if ('throughAgentMessageUuid' in cursor) {
+      const thread = await getThread(key)
+      if (!thread?.childId) return c.json({ error: 'Thread not found' }, 404)
+      const child = await actor.sessions.metadata(thread.childId)
+      if (child?.sideChat?.pending || !belongsToThread(child?.sideChat, key, thread.anchorMessageUuid)) {
+        return c.json({ error: 'Thread not found' }, 404)
+      }
+      const activity = child?.sideChatActivity
+      if (!activity?.replyCount || activity.lastMessageUuid !== cursor.throughAgentMessageUuid) {
+        return c.json({ error: 'Refresh to read newer replies' }, 409)
+      }
+      const accepted = await markThreadRead(key, viewerId, { childId: thread.childId, count: activity.replyCount })
+      return accepted ? c.json({ ok: true }) : c.json({ error: 'Thread not found' }, 404)
+    }
     // Standalone replies all belong to the viewer. Only agent read state needs a cursor there.
     if (!isAuthMode()) return c.json({ ok: true })
-    if (!(await markThreadRead({ agentSlug, sessionId, discussionId }, viewerId, throughReplyId))) {
+    const { throughReplyId } = cursor
+    if (!(await markThreadRead(key, viewerId, throughReplyId))) {
       return c.json({ error: 'Reply not found' }, 404)
     }
     await markThreadNotificationsRead(agentSlug, sessionId, discussionId, viewerId, throughReplyId)
@@ -175,8 +191,9 @@ export function createSessionThreadRoutes(invokeThreadAgent: InvokeThreadAgent) 
       const userId = getCurrentUserId(c)
       const { text, requestId, recoverRequest, invokeAgent: mentioned, anchorMessageUuid } = c.req.valid('json')
       const key = { agentSlug, sessionId, discussionId }
-      const mentions = parseMentions(text)
-      const recipients = mentions.mentions.flatMap(m => m.kind === 'user' ? [m.id] : [])
+      const mentions = await readSessionMentions(c, agentSlug, text)
+      if ('error' in mentions) return c.json({ error: mentions.error }, 400)
+      const recipients = mentions.teammates.map(m => m.id)
       if (!z.uuid().safeParse(discussionId).success) {
         return c.json({ error: 'Invalid thread ID' }, 400)
       }
@@ -212,7 +229,7 @@ export function createSessionThreadRoutes(invokeThreadAgent: InvokeThreadAgent) 
           ...key, userId, text, taggedUserIds, requestId, recoverRequest, invokeAgent, anchorMessageUuid, runtime,
           followUp: joined || joining,
         }).catch(error => {
-          if (error instanceof Error && error.message === 'Reply conflict') return null
+          if (error instanceof ThreadReplyConflict) return null
           throw error
         })
         if (!reply) return c.json({ error: 'Reply conflict' }, 409)
@@ -228,6 +245,7 @@ export function createSessionThreadRoutes(invokeThreadAgent: InvokeThreadAgent) 
         if (reply.replayed) return saved
 
         notifyThread(c, key)
+        if (!isAuthMode()) trackServerEvent('thread_reply_sent', { ...key, replyLength: text.length, recipientCount: 0 })
         // Schedule a separate turn on the guard. Deletion may already be waiting,
         // and delivery failure must never turn a saved reply into a retry.
         if (isAuthMode() && sender) {
@@ -239,7 +257,7 @@ export function createSessionThreadRoutes(invokeThreadAgent: InvokeThreadAgent) 
             })
             if (recipientUserIds.length) {
               await notificationManager.triggerThreadReply({
-                ...key, replyId: reply.id, recipientUserIds, senderName: sender.name, text: mentions.cleanText,
+                ...key, replyId: reply.id, recipientUserIds, senderName: sender.name, text: mentions.text,
               })
             }
           }).catch(error => {

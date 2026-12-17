@@ -1,3 +1,4 @@
+import { notificationDestination } from '../notification-destination'
 import type { NotificationEvent, SessionSignal } from '../notification-event'
 import type { ApnsDeviceRow } from './apns-device-service'
 
@@ -60,10 +61,12 @@ export function buildApnsAlertPush(
     data: {
       type: event.type,
       notificationId: event.notificationId,
-      sessionId: event.sessionId,
+      // Native clients that only understand sessions must not open a hidden
+      // child or search the parent for a reply that lives in the drawer.
+      sessionId: notificationDestination(event).params.sessionId,
       agentSlug: event.agentSlug,
       navigatePath: event.navigatePath,
-      messageUuid: event.messageUuid,
+      messageUuid: event.threadTarget ? undefined : event.messageUuid,
       workspaceId: device.workspaceTag ?? undefined,
     },
     collapseId: collapseIdForSession(event.sessionId),

@@ -831,7 +831,7 @@ it('keeps child completions in the drawer and routes mentions to the parent with
     recipientUserId: 'user-b', senderName: 'Dana', text: 'Please look',
   })
   expect(mockPublishGlobal).toHaveBeenCalledWith(expect.objectContaining({
-    navigatePath: '/agents/agent-x/sessions/main?sideChatId=child&threadReplyId=message',
+    navigatePath: '/agents/agent-x/sessions/main?childSessionId=child&threadReplyId=message',
     threadTarget: { kind: 'agent', parentSessionId: 'main' },
   }))
 })
@@ -848,7 +848,30 @@ it('persists and sends the same teammate destination without querying the audien
     const row = { threadTarget, recipientUserId, sessionId: 'main', messageUuid: 'reply' }
     expect(mockCreateNotification).toHaveBeenCalledWith(expect.objectContaining(row))
     expect(mockPublishGlobal).toHaveBeenCalledWith(expect.objectContaining({
-      ...row, navigatePath: '/agents/agent-x/sessions/main?threadMessageId=source&threadReplyId=reply',
+      ...row, navigatePath: '/agents/agent-x/sessions/main?discussionId=source&threadReplyId=reply',
     }))
   }
+})
+
+it('bounds concurrent thread inbox writes and drains the audience even on a failed write', async () => {
+  let active = 0
+  let peak = 0
+  const recipientUserIds = Array.from({ length: 12 }, (_, i) => 'member-' + i)
+  for (const id of recipientUserIds) {
+    mockCreateNotification.mockImplementationOnce(async () => {
+      peak = Math.max(peak, ++active)
+      await Promise.resolve()
+      active--
+      if (id === recipientUserIds[0]) throw new Error('first write failed')
+      return id
+    })
+  }
+  await expect(notificationManager.triggerThreadReply({
+    sessionId: 'main', agentSlug: 'agent-x', discussionId: 'source', replyId: 'reply',
+    recipientUserIds, senderName: 'Dana', text: 'Please look',
+  })).rejects.toThrow('first write failed')
+  expect(mockCreateNotification).toHaveBeenCalledWith(expect.objectContaining({ recipientUserId: 'member-11' }))
+  expect(active).toBe(0)
+  expect(peak).toBeGreaterThan(1)
+  expect(peak).toBeLessThanOrEqual(4)
 })
