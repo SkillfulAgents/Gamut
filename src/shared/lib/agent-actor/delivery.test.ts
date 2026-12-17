@@ -430,7 +430,7 @@ describe('start', () => {
     const session = await delivery().start(request)
     expect(session.id).toBe('new-session')
     expect(order).toEqual(['register (active true)', 'attach new-session'])
-    expect(register).toHaveBeenCalledWith(store(), 'new-session', 'Scheduled run', request.metadata)
+    expect(register).toHaveBeenCalledWith(store(), 'new-session', 'Scheduled run', { ...request.metadata, modelSwitches: [] })
     expect((await sessionService.getSessionMetadata(store(), 'new-session'))?.slashCommands).toBeUndefined()
     expect(await sessionService.readAgentSlashCommands(store())).toEqual([{ name: 'deploy', description: 'Ship it', argumentHint: '' }])
     expect(sessions().slashCommands('new-session')).toEqual([{ name: 'deploy', description: 'Ship it', argumentHint: '' }])

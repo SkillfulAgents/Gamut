@@ -36,6 +36,11 @@ const MINIMAX_SEARCH_MODELS: ModelDefinition[] = [
 
 export class MinimaxSubscriptionLlmProvider extends BaseLlmProvider {
   readonly id = 'minimax-subscription' as const
+
+  override isQuotaExhausted(error: unknown): boolean {
+    const detail = (error as { error?: { code?: unknown; type?: unknown } } | null)?.error
+    return String(detail?.code) === '2056' || String(detail?.type) === '2056' || super.isQuotaExhausted(error)
+  }
   readonly name = 'MiniMax Subscription'
   readonly defaultModelOptions = []
   readonly catalogDefaultModels = MINIMAX_DEFAULT_MODELS

@@ -1,7 +1,9 @@
+import { ModelProviderMenu } from './model-provider-menu'
+import { modelChoices } from '@shared/lib/llm-provider/model-priority'
 import { ProviderSelect } from './provider-select'
 import { resolveSelection, type ConnectionInfo, type ModelSelection } from '@shared/lib/llm-provider/connection-schema'
 import { AUTO_MODEL, AUTO_MODEL_TIERS, autoModelNames, offersAutoModel } from '@shared/lib/llm-provider/auto-model'
-import { memo, useContext, useMemo, type ReactNode } from 'react'
+import { memo, useContext, type ComponentProps, type ReactNode } from 'react'
 import { Check, Lock, RotateCcw, Settings } from 'lucide-react'
 import { cn } from '@shared/lib/utils'
 import { PickerTrigger, type PickerVariant } from '@renderer/components/ui/picker-trigger'
@@ -32,6 +34,7 @@ interface SettingsModelSelectProps extends Omit<ModelPickerPopoverProps, 'catalo
 
 interface ModelPickerPopoverProps {
   catalog: ModelDefinition[]
+  offerLatest?: boolean
   /** Currently-selected model — a concrete id (pinned) or a bare family alias (latest); undefined while loading. */
   model: string | undefined
   /** Receives a concrete id, a bare family alias, or '' for the empty row. */
@@ -129,14 +132,12 @@ function SettingsModelSelectImpl({
   const autoModels = selectedConnection?.autoModels
   const selectedModel = holdsAuto ? autoModels && autoModelNames(autoModels, null)[0] : savedModel
   const activeProvider = (settings?.llmProvider ?? 'anthropic') as LlmProviderId
-  const catalog = useMemo(
-    () => onSelectionChange && selectedConnection ? selectedConnection.catalog : directApiOnly && connections?.connections.length ? [] : settings?.llmProviderStatus?.find((p) => p.id === activeProvider)?.catalog ?? [],
-    [settings, activeProvider, selectedConnection, onSelectionChange, directApiOnly, connections?.connections.length],
-  )
-  const autoTierModels = useMemo(
-    () => holdsAuto && autoModels ? AUTO_MODEL_TIERS.flatMap(tier => findCatalogModel(autoModels[tier] ?? undefined, catalog) ?? []) : undefined,
-    [holdsAuto, autoModels, catalog],
-  )
+  const models = modelChoices(choices, settings?.modelRoutes, selectedConnection?.id)
+  const catalog = onSelectionChange && selectedConnection ? (directApiOnly ? selectedConnection.catalog : models.catalog)
+    : directApiOnly && connections?.connections.length ? [] : settings?.llmProviderStatus?.find(p => p.id === activeProvider)?.catalog ?? []
+  const autoTierModels = holdsAuto && autoModels
+    ? AUTO_MODEL_TIERS.flatMap(tier => findCatalogModel(autoModels[tier] ?? undefined, catalog) ?? [])
+    : undefined
   const availabilityConnection = onSelectionChange
     ? selectedConnection
     : choices.find(c => c.id === llmProviderId) ?? choices.find(c => c.provider === activeProvider)
@@ -147,7 +148,12 @@ function SettingsModelSelectImpl({
       {...pickerProps}
       catalog={catalog}
       model={selectedModel}
-      onPick={m => onSelectionChange && selectedConnection ? onSelectionChange({ llmProviderId: selectedConnection.id, model: m }) : onModelChange(m)}
+      onPick={m => {
+        const target = directApiOnly || !selectedConnection ? selectedConnection
+          : models.connectionFor(findCatalogModel(m, catalog)?.id ?? m) ?? selectedConnection
+        if (onSelectionChange && target) onSelectionChange({ llmProviderId: target.id, model: m })
+        else onModelChange(m)
+      }}
       webProvider={settings?.webProvider}
       webFetchMode={settings?.webFetchMode}
       modelLock={modelLock}
@@ -160,19 +166,34 @@ function SettingsModelSelectImpl({
         : undefined}
       autoTierModels={autoTierModels}
       connection={onSelectionChange ? selectedConnection : undefined}
-      header={onSelectionChange && <ProviderSelect connections={providers} value={selectedConnection?.id} directApiOnly={directApiOnly} disabled={pickerProps.disabled} onChange={id => {
-        const next = choices.find(c => c.id === id)
-        // Auto stays Auto on another account that has models for it.
-        const nextModel = autoSelected && offersAutoModel(next) ? AUTO_MODEL : next?.defaultModel
-        if (next && nextModel) onSelectionChange({ llmProviderId: next.id, model: nextModel })
-      }} />}
+      header={onSelectionChange && (directApiOnly || !selected || holdsAuto ? (
+        <ProviderSelect connections={holdsAuto && !directApiOnly ? choices.filter(offersAutoModel) : providers}
+          value={selectedConnection?.id} directApiOnly={directApiOnly} disabled={pickerProps.disabled} onChange={id => {
+            const next = choices.find(c => c.id === id)
+            const nextModel = autoSelected && offersAutoModel(next) ? AUTO_MODEL : next?.defaultModel
+            if (next && nextModel) onSelectionChange({ llmProviderId: next.id, model: nextModel })
+          }} />
+      ) : (
+        <SettingsProviderMenu model={selected.wireModel} routes={settings?.modelRoutes}
+          connections={choices.filter(c => c.catalog.some(m => m.id === selected.wireModel))}
+          value={selectedConnection?.id} disabled={pickerProps.disabled}
+          onChange={id => onSelectionChange({ llmProviderId: id, model: selected.wireModel })} />
+      ))}
     />
   )
+}
+
+function SettingsProviderMenu({ connections, ...props }: ComponentProps<typeof ModelProviderMenu>) {
+  const { isAdmin, isAuthMode } = useUser()
+  const providers = connections.map(c =>
+    c.userId === null && c.isConfigured ? { ...c, canManage: !isAuthMode || isAdmin } : c)
+  return <ModelProviderMenu {...props} connections={providers} />
 }
 
 /** Presentational picker over a caller-supplied catalog; no settings fetch. */
 export function ModelPickerPopover({
   catalog,
+  offerLatest = true,
   model,
   onPick,
   webProvider,
@@ -219,7 +240,7 @@ export function ModelPickerPopover({
   let triggerLabel: string | undefined
   if (auto?.selected) triggerLabel = 'Auto'
   else if (isLatestSelected && selectedFamily) triggerLabel = `${familyDisplayName(selectedFamily)} · latest`
-  else if (resolved?.family) triggerLabel = `${resolved.label} · pinned`
+  else if (offerLatest && resolved?.family) triggerLabel = `${resolved.label} · pinned`
   else if (resolved) triggerLabel = resolved.label
   else if (emptyLabel !== undefined && !model) triggerLabel = emptyLabel
   const detail = includeEffort ? ` · ${EFFORT_LABELS[effort]}${includeSpeed && speed !== 'normal' ? ` · ${SPEED_LABELS[speed]}` : ''}` : ''
@@ -263,7 +284,6 @@ export function ModelPickerPopover({
         <fieldset disabled={disabled} className="contents">
         {/* Keep provider → brand → model together when the outer sections reverse. */}
         <div className="flex flex-col">
-          {header}
           {emptyLabel !== undefined && (
             <button
               type="button"
@@ -282,12 +302,13 @@ export function ModelPickerPopover({
             catalog={catalog}
             value={model}
             onPick={onPick}
-            offerLatest
+            offerLatest={offerLatest}
             webProvider={webProvider}
             webFetchMode={webFetchMode}
             modelLock={modelLock}
             auto={auto}
           />
+          {header}
         </div>
         {includeEffort && (
           <>

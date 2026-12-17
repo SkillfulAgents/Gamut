@@ -144,6 +144,7 @@ export function SessionView({ agentSlug, sessionId, onSessionCreated: handleSess
               onMessageFailed={onPendingMessageAppeared}
               lastActivityAt={session?.lastActivityAt ? new Date(session.lastActivityAt) : null}
               contextUsage={contextUsage}
+              modelSwitchNotice={session?.modelSwitchNotice}
               pendingWakeAt={session?.pendingWakeAt}
               pendingWakeTaskId={session?.pendingWakeTaskId}
               pendingWakeNote={session?.pendingWakeNote}

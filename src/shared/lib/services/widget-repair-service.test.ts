@@ -110,6 +110,7 @@ describe('openWidgetRepairSession', () => {
       automationStatus: 'running',
       model: 'claude-x',
       effort: 'medium',
+      modelSwitches: [],
     })
     expect(mocks.subscribe).toHaveBeenCalled()
     expect(mocks.markActive).toHaveBeenCalledWith(AGENT, 'session-new')

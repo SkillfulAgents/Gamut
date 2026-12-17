@@ -25,6 +25,7 @@ function postMessages(url: string | URL, headers: HeadersInit, body: BodyInit, s
 export interface LlmProxyOptions {
   llmProviderId: string
   config: LlmProxyConfig | NativeConfig
+  onQuota?: (error: unknown) => void
   adapter?: LlmProxyAdapter
   refreshCredential?: (current: ProxyCredential, rejected: boolean) => Promise<ProxyCredential>
 }
@@ -129,6 +130,7 @@ export function createMessageProxy(options: LlmProxyOptions) {
       }
       if (!upstream.ok) {
         const error = rejection ?? upstreamErrorBody(await upstream.text().catch(() => ''))
+        if (upstream.status === 429) options.onQuota?.(error)
         return Response.json(responsesErrorToMessagesError(error, upstream.status), { status: upstream.status })
       }
       if (validated.data.stream) {
@@ -144,6 +146,7 @@ export function createMessageProxy(options: LlmProxyOptions) {
       abort.abort()
       if (error instanceof CodexResponseError) {
         const { responsesErrorToMessagesError } = await import('llm-endpoint-translation')
+        if (error.status === 429) options.onQuota?.(error.body)
         return Response.json(responsesErrorToMessagesError(error.body, error.status), {
           status: error.status, headers: error.retryable ? {} : { 'x-should-retry': 'false' },
         })

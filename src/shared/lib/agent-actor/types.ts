@@ -433,6 +433,7 @@ export interface SessionOps {
   /** `recordSessionActivity` — a transcript write happened that no stream frame will report. */
   recordActivity(sessionId: string, activityAt?: Date | number): Promise<void>
   /** The model runtime the session's turns now run on (the llm-runtime callback resolved it), for its errors' presentation. */
+  recordModelSwitch(sessionId: string, change: import('../types/agent').ModelSwitch): Promise<void>
   recordRuntime(sessionId: string, runtime: SessionModelRuntime): Promise<void>
 
   // Files derived from a session's transcript: subagent and workflow

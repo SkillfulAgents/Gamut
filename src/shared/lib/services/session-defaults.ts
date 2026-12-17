@@ -1,3 +1,5 @@
+import { getConnection, resolveConnectionSelection } from '@shared/lib/llm-provider/connections'
+import { getRequestUserId } from '@shared/lib/platform-attribution/request-context'
 /**
  * What a new session of an agent starts with, from one read of the settings.
  *
@@ -57,6 +59,18 @@ export async function resolveSessionDefaults(settings: AppSettings, agentSlug: s
     agentLimits: settings.agentLimits ?? {},
     customEnvVars: Object.keys(customEnvVars).length > 0 ? customEnvVars : undefined,
     maxBrowserTabs: settings.app?.maxBrowserTabs,
-    resolve: (pick = {}) => resolveConnectionRuntimeInherit(pick, agentPrefs, models, settings),
+    resolve: async (pick = {}) => {
+      const selected = await resolveConnectionRuntimeInherit(pick, agentPrefs, models, settings)
+      if (pick.llmProviderId || !settings.modelRoutes?.length || !('wireModel' in selected)) return selected
+      const source = await getConnection(selected.llmProviderId)
+      if (!source || (source.userId && source.userId !== getRequestUserId())) return selected
+      const route = settings.modelRoutes.find(item => item.model === selected.wireModel && item.userId === source.userId)
+      const first = route?.connections[0]
+      if (!first || first === source.id) return selected
+      const preferred = await resolveConnectionSelection({ llmProviderId: first, model: selected.wireModel }, false, undefined, settings)
+      if (!preferred || preferred.connection.userId !== source.userId || preferred.wireModel !== selected.wireModel) return selected
+      const next = await resolveConnectionRuntimeInherit({ ...pick, model: selected.wireModel, llmProviderId: first }, agentPrefs, models, settings)
+      return 'wireModel' in next && next.wireModel === selected.wireModel && next.llmProviderId === first ? next : selected
+    },
   }
 }

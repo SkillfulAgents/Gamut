@@ -83,6 +83,7 @@ export interface AgentRequest {
   agent: AgentIdentity
   settings: ProviderSettings
   countTokens: boolean
+  onQuota?: (error: unknown) => void
 }
 
 export abstract class BaseLlmProvider {
@@ -307,13 +308,20 @@ export abstract class BaseLlmProvider {
 
   async getProxyConfig(): Promise<LlmProxyConfig | undefined> { return undefined }
 
+  isQuotaExhausted(error: unknown): boolean {
+    const detail = (error as { error?: { code?: unknown; type?: unknown; message?: unknown } } | null)?.error
+    const codes = ['usage_limit_reached', 'insufficient_quota', 'quota_exhausted', 'billing_hard_limit_reached']
+    return codes.includes(String(detail?.code)) || codes.includes(String(detail?.type)) ||
+      (typeof detail?.message === 'string' && /(?:subscription|weekly|monthly|usage) (?:quota|limit) (?:has been |is )?(?:exceeded|reached|exhausted)/i.test(detail.message))
+  }
+
   async sendAgentMessages(input: AgentRequest): Promise<Response> {
     const config = await this.getProxyConfig() ?? await this.nativeConfig(input)
     if (!config) return new Response(null, { status: 401 })
     if (input.countTokens && config.format !== 'native') return new Response(null, { status: 404 })
     const resolve = this.configuration?.resolveCredential
     const proxy = createMessageProxy({
-      llmProviderId: input.connectionId, config,
+      llmProviderId: input.connectionId, config, onQuota: input.onQuota,
       ...(resolve && config.format !== 'native' && config.credential.expiresAt !== undefined ? {
         refreshCredential: (current, rejected) => resolve(rejected ? current.generation : undefined),
       } : {}),

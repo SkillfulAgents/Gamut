@@ -190,6 +190,15 @@ export async function updateSessionMetadata(
   return previous
 }
 
+export async function recordModelSwitch(store: SessionStore, sessionId: string, change: import('../types/agent').ModelSwitch) {
+  await store.index.update(sessionId, current => {
+    const previous = current?.meta
+    if (previous && !previous.modelSwitches) return null
+    const kept = previous?.modelSwitches?.filter(item => item.model !== change.model) ?? []
+    return { ...previous, modelSwitches: [...kept.slice(-31), change] }
+  })
+}
+
 export async function recordErrorProvider(
   store: SessionStore,
   sessionId: string,
@@ -265,7 +274,9 @@ export async function registerSession(
   // it: an externally supplied id must not become a durable index key.
   transcriptPath(store, sessionId)
   const registered = { ...initialMetadata, name: name || 'New Session', createdAt: new Date().toISOString() }
-  await store.index.update(sessionId, () => registered)
+  // An initial model call can finish before the container reports its session id.
+  await store.index.update(sessionId, current => current?.meta?.modelSwitches && registered.modelSwitches
+    ? { ...registered, modelSwitches: current.meta.modelSwitches } : registered)
 }
 
 /** Whether the app keeps metadata for the session: it was registered, renamed or starred. */

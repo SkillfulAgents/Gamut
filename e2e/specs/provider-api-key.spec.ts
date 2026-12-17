@@ -27,6 +27,10 @@ async function editConnection(page: Page, name: string) {
   await page.getByRole('button', { name: 'Edit', exact: true }).click()
 }
 
+function settingsModelTrigger(page: Page, label: string) {
+  return page.getByText(label, { exact: true }).locator('../..').getByTestId('settings-model-trigger')
+}
+
 test.describe('Provider connection lifecycle', () => {
   let existingIds: Set<string>
   test.beforeEach(async ({ request }) => {
@@ -100,15 +104,16 @@ test.describe('Provider connection lifecycle', () => {
     expect(JSON.stringify(added)).not.toContain('sk-ant-e2e-placeholder')
     const first = added.connections.find((c: { name: string }) => c.name === firstName)
     const second = added.connections.find((c: { name: string }) => c.name === secondName)
-    await page.getByTestId('settings-model-trigger').first().click()
-    await page.getByRole('combobox', { name: 'Connection' }).click()
+    const defaultModel = settingsModelTrigger(page, 'Default model for agents')
+    await defaultModel.click()
+    await page.getByRole('combobox', { name: 'Connection', exact: true }).click()
     await page.getByRole('option', { name: firstName, exact: true }).click()
-    // Wait for the nested Select to finish closing and restore focus before
-    // Escape targets the parent model picker rather than the exiting layer.
+    // Saving a configured default replaces the initial select with the provider menu.
     await expect(page.getByRole('listbox')).not.toBeVisible()
-    await expect(page.getByRole('combobox', { name: 'Connection' })).toBeFocused()
+    const connection = page.getByRole('button', { name: 'Connection', exact: true })
+    await expect(connection).toHaveText(firstName)
     await page.keyboard.press('Escape')
-    await expect(page.getByTestId('settings-model-trigger').first()).toHaveAttribute('aria-expanded', 'false')
+    await expect(defaultModel).toHaveAttribute('aria-expanded', 'false')
     await expect
       .poll(
         async () =>
@@ -123,13 +128,15 @@ test.describe('Provider connection lifecycle', () => {
     // The menu explains why the delete is blocked.
     await expect(page.getByText('Change the app default before deleting this connection', { exact: true })).toBeVisible()
     await page.keyboard.press('Escape')
-    await page.getByTestId('settings-model-trigger').first().click()
-    await page.getByRole('combobox', { name: 'Connection' }).click()
-    await page.getByRole('option', { name: secondName, exact: true }).click()
-    await expect(page.getByRole('listbox')).not.toBeVisible()
-    await expect(page.getByRole('combobox', { name: 'Connection' })).toBeFocused()
-    await page.keyboard.press('Escape')
-    await expect(page.getByTestId('settings-model-trigger').first()).toHaveAttribute('aria-expanded', 'false')
+    await defaultModel.click()
+    await connection.click()
+    await page.getByRole('button', { name: secondName, exact: true }).click()
+    await expect(connection).toHaveAttribute('aria-expanded', 'false')
+    await expect(connection).toHaveText(secondName)
+    await expect.poll(async () => (await (await request.get('/api/llm-connections')).json()).defaultSelection.llmProviderId).toBe(second.id)
+    await expect(page.getByRole('button', { name: secondName, exact: true })).not.toBeAttached()
+    await defaultModel.click()
+    await expect(defaultModel).toHaveAttribute('aria-expanded', 'false')
     await firstMenu.click()
     await expect(deleteFirst).toBeEnabled()
     await deleteFirst.click()
@@ -150,7 +157,7 @@ test.describe('Provider connection lifecycle', () => {
     const endpoint = '/api/llm-connections/defaults/summarizer'
     expect((await request.put(endpoint, { data: { llmProviderId: ids[0], model: 'sonnet' } })).ok()).toBe(true)
     await page.goto('/settings/llm')
-    await page.getByTestId('settings-model-trigger').nth(1).click()
+    await settingsModelTrigger(page, 'Model for session titles and summaries').click()
     const saves: unknown[] = []
     let release!: () => void
     const pending = new Promise<void>(resolve => { release = resolve })
@@ -181,6 +188,33 @@ test.describe('Provider connection lifecycle', () => {
         { llmProviderId: ids[1], model: 'haiku' },
       ])
     } finally { release() }
+  })
+
+  test('requires confirmation before adding a paid backup', async ({ page, request }) => {
+    const accounts: string[] = []
+    for (const name of ['Primary', 'Metered']) {
+      const created = await request.post('/api/llm-connections', { data: {
+        name, provider: 'anthropic', config: { apiKeys: { anthropicApiKey: 'test-key' } },
+      } })
+      expect(created.status()).toBe(201)
+      accounts.push((await created.json()).id)
+    }
+    const routes = async () => (await (await request.get('/api/llm-connections')).json()).modelRoutes
+    const before = await routes()
+    await page.goto('/settings/llm')
+    for (const name of ['Primary', 'Metered']) {
+      await page.getByLabel('Add provider', { exact: true }).click()
+      await page.getByRole('option', { name, exact: true }).click()
+    }
+    const save = page.locator('fieldset').filter({ hasText: 'Provider order' }).getByRole('button', { name: 'Save', exact: true })
+    await save.click()
+    const dialog = page.getByRole('alertdialog')
+    await expect(dialog).toContainText('Metered')
+    await dialog.getByRole('button', { name: 'Cancel' }).click()
+    expect(await routes()).toEqual(before)
+    await save.click()
+    await dialog.getByRole('button', { name: 'Confirm and save' }).click()
+    await expect.poll(routes).toContainEqual(expect.objectContaining({ connections: accounts, paidFallbackIds: [accounts[1]] }))
   })
 
   test('switches an existing session to another account without changing the app default', async ({
@@ -214,9 +248,11 @@ test.describe('Provider connection lifecycle', () => {
       .toBe(false)
     await page.goto(`/agents/${agent.slug}/sessions/${session.id}`)
     await page.getByTestId('composer-options-trigger').click()
-    await expect(page.getByRole('combobox', { name: 'Connection' })).toHaveText('Session account A')
-    await page.getByRole('combobox', { name: 'Connection' }).click()
-    await page.getByRole('option', { name: 'Session account B', exact: true }).click()
+    const connection = page.getByRole('button', { name: 'Connection', exact: true })
+    await expect(connection).toHaveText('Session account A')
+    await connection.click()
+    await page.getByRole('button', { name: 'Session account B', exact: true }).click()
+    await expect(connection).toHaveText('Session account B')
     await page.keyboard.press('Escape')
     await new SessionPage(page).sendMessage('Continue on the selected account.')
     await expect
@@ -230,7 +266,7 @@ test.describe('Provider connection lifecycle', () => {
       .toBe(false)
     await page.reload()
     await page.getByTestId('composer-options-trigger').click()
-    await expect(page.getByRole('combobox', { name: 'Connection' })).toHaveText('Session account B')
+    await expect(connection).toHaveText('Session account B')
   })
   test('edits custom and disabled models without saving built-in catalog definitions', async ({ page, request }) => {
     const settings = await (await request.get('/api/settings/models')).json()

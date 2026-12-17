@@ -1,4 +1,4 @@
-import { ProviderSelect } from '@renderer/components/settings/provider-select'
+import { ModelProviderMenu } from '@renderer/components/settings/model-provider-menu'
 import { memo, type ReactNode } from 'react'
 import { ChevronDown, Settings2 } from 'lucide-react'
 import { Button } from '@renderer/components/ui/button'
@@ -110,7 +110,6 @@ function ComposerOptionsPopoverImpl({ state, disabled, includeEffort = true, foo
         // it pops its name tooltip instantly. Keyboard users can Tab in.
         onOpenAutoFocus={(e) => e.preventDefault()}
       >
-        <ProviderSelect connections={state.connections ?? []} value={state.llmProviderId} onChange={id => state.setConnection?.(id)} disabled={disabled} />
         {selectedModel && (
           <>
             {/* Flat list, no "latest" — per-message picks a concrete version.
@@ -125,6 +124,8 @@ function ComposerOptionsPopoverImpl({ state, disabled, includeEffort = true, foo
               modelLock={state.modelLock}
               auto={auto?.offered ? { selected: auto.selected, ready: auto.ready, onPick: () => { onUserChange?.(); setModel(AUTO_MODEL) } } : undefined}
             />
+            <ModelProviderMenu model={selectedModel.id} routes={state.modelRoutes} connections={(state.connections ?? []).filter(c => c.catalog.some(m => m.id === selectedModel.id))}
+              value={state.llmProviderId} onChange={id => state.setConnection?.(id, selectedModel.id)} disabled={disabled} />
             {includeEffort && <Separator className="my-2 bg-border/50" />}
           </>
         )}

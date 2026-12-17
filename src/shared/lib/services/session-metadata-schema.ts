@@ -59,6 +59,7 @@ export const slashCommandListSchema = z.array(slashCommandInfoSchema)
 
 export const sessionMetadataSchema = z
   .object({
+    modelSwitches: z.array(z.object({ model: z.string(), primary: z.string(), active: z.string(), notice: z.string() })).max(32).optional(),
     name: z.string().optional(),
     starred: z.boolean().optional(),
     creationSetup: z.object({

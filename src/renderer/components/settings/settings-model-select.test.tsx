@@ -113,6 +113,18 @@ describe('SettingsModelSelect (flat picker)', () => {
     expect(onSelectionChange).not.toHaveBeenCalled()
   })
 
+  it('shows a model once and uses its preferred account', async () => {
+    const connections = ['first', 'second'].map(id => ({ id, name: id, isConfigured: true, userId: null, catalog: CATALOG }))
+    useSettingsMock.mockReturnValue({ data: { connections, modelRoutes: [
+      { model: 'claude-opus-4-8', connections: ['second', 'first'], userId: null },
+    ] } })
+    const onSelectionChange = vi.fn()
+    render(<SettingsModelSelect model="sonnet" llmProviderId="first" onSelectionChange={onSelectionChange} onModelChange={vi.fn()} />)
+    await userEvent.click(screen.getByTestId('settings-model-trigger'))
+    await userEvent.click(screen.getByTestId('model-latest-opus'))
+    expect(onSelectionChange).toHaveBeenCalledWith({ llmProviderId: 'second', model: 'opus' })
+  })
+
   it('blocks model picks while a connection save is pending, then uses the saved connection', async () => {
     const choices = [
       { id: 'old', name: 'Old', defaultModel: 'sonnet', catalog: CATALOG },
@@ -127,7 +139,7 @@ describe('SettingsModelSelect (flat picker)', () => {
     await userEvent.click(screen.getByTestId('settings-model-trigger'))
     await userEvent.click(screen.getByLabelText('Connection'))
     await userEvent.click(screen.getByRole('option', { name: 'New' }))
-    expect(onSelectionChange).toHaveBeenLastCalledWith({ llmProviderId: 'new', model: 'haiku' })
+    expect(onSelectionChange).toHaveBeenLastCalledWith({ llmProviderId: 'new', model: 'claude-sonnet-4-6' })
     rerender(<SettingsModelSelect {...props} disabled />)
     expect(screen.getByLabelText('Connection')).toBeDisabled()
     expect(screen.getByTestId('model-latest-opus')).toBeDisabled()

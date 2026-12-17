@@ -29,6 +29,9 @@ export function sanitizeAgentName(name: string): string {
 
 export class PlatformLlmProvider extends BaseLlmProvider {
   readonly id = 'platform' as const
+
+  // A Platform 429 is a spend cap, never a signal to bill another account.
+  override isQuotaExhausted(): boolean { return false }
   readonly name = 'Gamut Platform'
   readonly defaultModelOptions = PLATFORM_DEFAULT_MODEL_OPTIONS
   readonly catalogDefaultModels = PLATFORM_CATALOG_DEFAULT_MODELS

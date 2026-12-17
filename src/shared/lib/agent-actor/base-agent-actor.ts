@@ -445,6 +445,7 @@ function createSessionOps(
     forScheduledExecution: (taskId, executionAt) =>
       sessionService.getSessionForScheduledExecution(store, taskId, executionAt),
     recordActivity: async (...args) => recordSessionActivity(store, ...args),
+    recordModelSwitch: (id, change) => sessionService.recordModelSwitch(store, id, change),
     recordRuntime: async (sessionId, runtime) => live.recordRuntime(sessionId, runtime),
 
     subagents: (sessionId, options) => transcripts.listSubagents(store, sessionId, options),

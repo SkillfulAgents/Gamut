@@ -14,6 +14,7 @@ const state = vi.hoisted(() => ({
   db: null as TestDatabase['db'] | null,
   settings: {} as AppSettings,
   currentId: '',
+  switches: undefined as import('@shared/lib/types/agent').ModelSwitch[] | undefined,
   recordRuntime: vi.fn(async (_sessionId: string, _runtime: unknown) => {}),
 }))
 vi.mock('@shared/lib/db', () => ({
@@ -48,8 +49,10 @@ vi.mock('@shared/lib/agent-actor', () => ({
     require: () => ({
       sessions: {
         isKnown: async (id: string) => id === 'own-session',
-        metadata: async (id: string) => ['own-session', 'removed-session'].includes(id) ? { model: 'model', llmProviderId: state.currentId } : null,
+        metadata: async (id: string) => ['own-session', 'removed-session'].includes(id) ? { model: 'model', llmProviderId: state.currentId, createdAt: '2026-12-12', modelSwitches: state.switches } : null,
         recordRuntime: state.recordRuntime,
+        recordModelSwitch: async (_id: string, change: import('@shared/lib/types/agent').ModelSwitch) => { state.switches = [change] },
+        broadcastUpdate: async () => {},
       },
       config: { get: async () => ({}) },
     }),
@@ -73,6 +76,7 @@ function request(operation: string, body: unknown, token = 'agent-test-token') {
 }
 beforeEach(async () => {
   handle = await createTestDatabase()
+  state.switches = undefined
   state.db = handle.db
   state.settings = { llmLegacyProviderId: 'imported' } as AppSettings
   state.currentId = await saveConnection(
@@ -330,5 +334,101 @@ it('attributes model calls to the agent name from the host', async () => {
     const headers = new Headers(upstream.mock.calls[0][1]?.headers)
     expect(headers.get('x-superagent-agent-id')).toBe('alpha')
     expect(headers.get('x-superagent-agent-name')).toBe('Research%20Agent')
+  } finally { upstream.mockRestore() }
+})
+
+async function addFallback(model = 'model') {
+  const id = await saveConnection({ name: 'Backup', provider: 'generic', config: {
+    apiKeys: { genericBaseUrl: 'https://backup.example', genericApiKey: 'fixture' },
+  }, modelOverrides: [{ id: model, label: 'Test model', supportedEfforts: ['low'] }] }, { userId: null, admin: true })
+  state.settings.modelRoutes = [{ model: 'model', userId: null, connections: [state.currentId, id], paidFallbackIds: [id] }]
+  return id
+}
+
+function message() {
+  return app.request('/runtime/s/own-session/v1/messages', {
+    method: 'POST', headers: { authorization: 'Bearer agent-test-token', 'x-gamut-connection': state.currentId },
+    body: JSON.stringify({ model: 'model', messages: [{ role: 'user', content: 'Hello' }], stream: true }),
+  })
+}
+
+it('switches once before streaming and keeps the exact model and account on the next request', async () => {
+  const backup = await addFallback()
+  state.switches = []
+  const calls: string[] = []
+  const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+    const request = new Request(url, init)
+    const body = await request.json()
+    expect(body.messages).toEqual([{ role: 'user', content: 'Hello' }])
+    calls.push(URL.parse(request.url)?.hostname + ':' + body.model)
+    return calls.length === 1 ? Response.json({ error: { code: 'usage_limit_reached' } }, { status: 429 })
+      : new Response('data: done', { headers: { 'content-type': 'text/event-stream' } })
+  })
+  try {
+    expect(await (await message()).text()).toBe('data: done')
+    expect(state.switches).toMatchObject([{ model: 'model', active: backup }])
+    expect((await message()).status).toBe(200)
+    expect(calls).toEqual(['test.example:model', 'backup.example:model', 'backup.example:model'])
+  } finally { upstream.mockRestore() }
+})
+
+it.each([
+  ['ordinary throttling', 429, 'rate_limit_exceeded'], ['permission denied', 403, 'usage_limit_reached'],
+  ['server error', 500, 'usage_limit_reached'], ['legacy session', 429, 'usage_limit_reached'],
+  ['different model', 429, 'usage_limit_reached'], ['stream started', 200, 'usage_limit_reached'],
+] as const)('never replays a request for %s', async (scenario, status, code) => {
+  await addFallback(scenario === 'different model' ? 'another-model' : 'model')
+  if (scenario !== 'legacy session') state.switches = []
+  const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ error: { code } }, { status }))
+  try {
+    expect((await message()).status).toBe(status)
+    expect(upstream).toHaveBeenCalledTimes(1)
+  } finally { upstream.mockRestore() }
+})
+
+it('skips unconfirmed paid accounts even on old routes', async () => {
+  const backup = await addFallback()
+  state.settings.modelRoutes = [{ model: 'model', userId: null, connections: [state.currentId, backup] }]
+  state.switches = []
+  const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ error: { code: 'usage_limit_reached' } }, { status: 429 }))
+  try {
+    expect((await message()).status).toBe(429)
+    expect(upstream).toHaveBeenCalledTimes(1)
+    expect(state.switches).toEqual([])
+  } finally { upstream.mockRestore() }
+})
+
+it.each(['exhausted', 'deleted', 'removed from order'] as const)('recovers when a previous fallback is %s', async reason => {
+  const backup = await addFallback()
+  state.switches = [{ model: 'model', primary: state.currentId, active: backup, notice: 'Using Backup' }]
+  if (reason === 'deleted') await handle.db.delete(llmConnections).where(eq(llmConnections.id, backup)).run()
+  if (reason === 'removed from order') state.settings.modelRoutes = []
+  const calls: string[] = []
+  const upstream = vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
+    const host = URL.parse(String(url))!.hostname
+    calls.push(host)
+    return host === 'backup.example' ? Response.json({ error: { code: 'usage_limit_reached' } }, { status: 429 }) : Response.json({ ok: true })
+  })
+  try {
+    expect((await message()).status).toBe(200)
+    expect(calls).toEqual(reason === 'exhausted' ? ['backup.example', 'test.example'] : ['test.example'])
+    expect(state.switches[0].active).toBe(state.currentId)
+  } finally { upstream.mockRestore() }
+})
+
+it('records the account that answered when the last one was removed', async () => {
+  const backup = await addFallback()
+  const other = await saveConnection({ name: 'Other', provider: 'generic', config: {
+    apiKeys: { genericBaseUrl: 'https://other.example', genericApiKey: 'fixture' },
+  }, modelOverrides: [{ id: 'model', label: 'Test model', supportedEfforts: ['low'] }] }, { userId: null, admin: true })
+  state.settings.modelRoutes = [{ model: 'model', userId: null, connections: [state.currentId, backup, other], paidFallbackIds: [backup, other] }]
+  state.switches = [{ model: 'model', primary: state.currentId, active: backup, notice: 'Using Backup' }]
+  await handle.db.delete(llmConnections).where(eq(llmConnections.id, backup)).run()
+  const upstream = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ ok: true }))
+  try {
+    expect((await message()).status).toBe(200)
+    expect(URL.parse(String(upstream.mock.calls[0][0]))?.hostname).toBe('other.example')
+    expect(state.switches[0].active).toBe(other)
+    expect(state.switches[0].notice).toContain('Other')
   } finally { upstream.mockRestore() }
 })

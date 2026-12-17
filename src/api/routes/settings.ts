@@ -3,6 +3,7 @@ import { background } from '@shared/lib/background'
 import { resolveSelection } from '@shared/lib/llm-provider/connection-schema'
 import { AUTO_MODEL, defaultSelectionForClients } from '@shared/lib/llm-provider/auto-model'
 import { mergeCatalog } from '@shared/lib/llm-provider/catalog-merge'
+import { visibleRoutes } from '@shared/lib/llm-provider/model-priority'
 import { listConnectionsWithSelection } from '@shared/lib/llm-provider/connections'
 import { syncProviderSettings } from '@shared/lib/llm-provider/connection-settings'
 import os from 'os'
@@ -166,6 +167,7 @@ settings.get('/models', Authenticated(), async (c) => {
       enableToolSearch: appSettings.enableToolSearch ?? true,
       modelPricing: appSettings.modelPricing ?? {},
       connections,
+      modelRoutes: visibleRoutes(appSettings.modelRoutes, getCurrentUserId(c)),
       defaultSelection: defaultSelection ?? undefined,
       defaultSelectionAuto,
       legacyLlmProviderId: appSettings.llmLegacyProviderId,

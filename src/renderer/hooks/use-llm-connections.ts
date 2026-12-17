@@ -5,6 +5,7 @@ import type { ConnectionInfo, ModelSelection } from '@shared/lib/llm-provider/co
 import { savedDefaultSelection } from '@shared/lib/llm-provider/auto-model'
 
 export interface ConnectionsResponse {
+  modelRoutes?: import('@shared/lib/llm-provider/connection-schema').SavedRoute[]
   legacyLlmProviderId?: string
   connections: ConnectionInfo[]
   defaultSelection: ModelSelection | null
@@ -39,7 +40,8 @@ export function useLlmConnections(
         const response = await scopedRequest
         if (!response.ok) throw new Error('Could not load session connection')
         const current: { connections: ConnectionInfo[] } = await response.json()
-        data.connections = current.connections
+        const manageable = new Set(data.connections.filter(connection => connection.canManage).map(connection => connection.id))
+        data.connections = current.connections.map(connection => ({ ...connection, canManage: manageable.has(connection.id) }))
       }
       return data
     },

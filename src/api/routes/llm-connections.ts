@@ -8,7 +8,10 @@ import { z } from 'zod'
 import { Authenticated, IsAdmin } from '../middleware/auth'
 import { isAuthMode } from '@shared/lib/auth/mode'
 import { getCurrentUserId } from '@shared/lib/auth/config'
-import { getSettings } from '@shared/lib/config/settings'
+import { getSettings, mutateSettings } from '@shared/lib/config/settings'
+import { modelRouteSchema, savedRoutesSchema } from '@shared/lib/llm-provider/connection-schema'
+import { requiresPaidConsent, visibleRoutes } from '@shared/lib/llm-provider/model-priority'
+import { announceConnectionChange } from '@shared/lib/llm-provider/announce-connection-change'
 import {
   canSelectConnection,
   listConnectionsWithSelection,
@@ -69,10 +72,42 @@ routes.get('/', async (c) => {
   const { connections, defaultSelection, summarizerSelection } = await listConnectionsWithSelection(viewer(c), settings)
   return c.json({
     connections,
+    modelRoutes: visibleRoutes(settings.modelRoutes, viewer(c).userId),
     legacyLlmProviderId: settings.llmLegacyProviderId,
     ...defaultSelectionForClients(defaultSelection, connections),
     summarizerSelection,
   })
+})
+routes.put('/priority/model', async c => {
+  const { model, connections, personal, confirmedPaidIds } = modelRouteSchema.extend({
+    personal: z.boolean(), confirmedPaidIds: z.array(z.string().min(1)).max(7).default([]),
+  }).parse(await c.req.json())
+  const owner = viewer(c)
+  if (personal ? !owner.userId : !owner.admin) return c.json({ error: 'Not allowed' }, 403)
+  const userId = personal ? owner.userId : null
+  const settings = await getSettings()
+  const rows = await Promise.all(connections.map(getConnection))
+  const paidFallbackIds: string[] = []
+  for (const [index, row] of rows.entries()) {
+    if (!row || !canSelectConnection(row, owner) || (!index && row.userId !== userId) ||
+        (!personal && row.userId !== null) || !connectionCatalogFrom(row, settings).some(m => m.id === model)) {
+      return c.json({ error: 'Choose an available connection for this model.' }, 400)
+    }
+    if (index > 0 && requiresPaidConsent(row.provider)) paidFallbackIds.push(row.id)
+  }
+  await mutateSettings(draft => {
+    const existing = draft.modelRoutes?.find(item => item.userId === userId && item.model === model)
+    for (const id of paidFallbackIds) {
+      if (!existing?.paidFallbackIds?.includes(id) && !confirmedPaidIds.includes(id)) {
+        throw new Error('Confirm paid fallback first.')
+      }
+    }
+    const routes = (draft.modelRoutes ?? []).filter(item => item.userId !== userId || item.model !== model)
+    if (connections.length) routes.push({ model, connections, userId, paidFallbackIds })
+    draft.modelRoutes = savedRoutesSchema.parse(routes)
+  })
+  announceConnectionChange({ userId })
+  return c.json({ success: true })
 })
 routes.post('/', async (c) =>
   c.json({ id: await saveConnection(await c.req.json(), viewer(c)) }, 201)

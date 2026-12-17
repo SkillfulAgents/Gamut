@@ -27,25 +27,30 @@ export function ProviderSelect({ connections: unordered, value, onChange, direct
     ...connections.slice(0, index).map(c => c.id).filter(id => ids.has(id)),
     connections[index].id,
   ]))
-  if (connections.length < 2) return null
+  if (!connections.length) return null
   const selected = connections.find(c => c.id === value)
   return (
     <>
-      <div className="mx-1 flex text-xs">
-        <Select open={open} onOpenChange={next => { setOpen(next); if (!next) setExpanded(new Set()) }} value={value ?? ''} onValueChange={onChange} disabled={disabled}>
-          <SelectTrigger aria-label="Connection" className="h-auto w-auto max-w-full justify-start gap-1 border-0 px-1 py-1 font-medium shadow-none hover:bg-accent focus:ring-0 focus-visible:ring-1 [&>svg]:text-foreground [&>svg]:opacity-100">
-            <SelectValue placeholder="Choose provider">{selected ? <ConnectionName connection={selected} label={connectionLabel(selected)} /> : undefined}</SelectValue>
-          </SelectTrigger>
-          <SelectContent position="popper" className="min-w-72 max-w-[22rem]" onPointerLeave={() => setExpanded(new Set())}>
-            {connections.map((connection, index) => (
-              <ProviderOption key={connection.id} connection={connection} label={connectionLabel(connection)} open={open}
-                expanded={expanded.has(connection.id)} onExpand={() => expandAt(index)}
-                disabled={directApiOnly && connection.supportsDirectApi === false} />
-            ))}
-          </SelectContent>
-        </Select>
+      <Separator className="my-1.5 bg-border" />
+      <div className="mx-2 flex items-center justify-between gap-2 text-xs">
+        <span className="text-muted-foreground">Provider</span>
+        {connections.length === 1 ? (
+          <ConnectionName connection={connections[0]} label={connectionLabel(connections[0])} className="px-1 py-1" />
+        ) : (
+          <Select open={open} onOpenChange={next => { setOpen(next); if (!next) setExpanded(new Set()) }} value={value ?? ''} onValueChange={onChange} disabled={disabled}>
+            <SelectTrigger aria-label="Connection" className="h-auto w-auto min-w-0 max-w-full justify-start gap-1 border-0 px-1 py-1 font-medium shadow-none hover:bg-accent focus:ring-0 focus-visible:ring-1 [&>svg]:text-foreground [&>svg]:opacity-100">
+              <SelectValue placeholder="Choose provider">{selected ? <ConnectionName connection={selected} label={connectionLabel(selected)} /> : undefined}</SelectValue>
+            </SelectTrigger>
+            <SelectContent position="popper" className="min-w-72 max-w-[22rem]" onPointerLeave={() => setExpanded(new Set())}>
+              {connections.map((connection, index) => (
+                <ProviderOption key={connection.id} connection={connection} label={connectionLabel(connection)} open={open}
+                  expanded={expanded.has(connection.id)} onExpand={() => expandAt(index)}
+                  disabled={directApiOnly && connection.supportsDirectApi === false} />
+              ))}
+            </SelectContent>
+          </Select>
+        )}
       </div>
-      <Separator className="mb-2 mt-1 bg-border/50" />
     </>
   )
 }
@@ -70,7 +75,7 @@ function ProviderOption({ connection, label, open, expanded, onExpand, disabled 
   )
 }
 
-function ConnectionName({ connection, label, className }: { connection: ConnectionInfo; label: string; className?: string }) {
+export function ConnectionName({ connection, label, className }: { connection: ConnectionInfo; label: string; className?: string }) {
   return (
     <span className={`flex min-w-0 items-center gap-1.5 font-medium ${className ?? ''}`}>
       <ProviderLogo provider={connection.provider} className="h-3.5 w-3.5" monochrome />

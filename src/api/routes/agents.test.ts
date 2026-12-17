@@ -11267,6 +11267,7 @@ describe('session model/effort resolution — POST /:id/sessions', () => {
       model: 'haiku',
       effort: 'high',
       speed: 'fast',
+      modelSwitches: [],
     })
     expect(await res.json()).toMatchObject({ model: 'haiku', effort: 'high', speed: 'fast' })
   })

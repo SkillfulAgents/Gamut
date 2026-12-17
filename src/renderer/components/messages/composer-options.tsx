@@ -1,5 +1,6 @@
+import { modelChoices } from '@shared/lib/llm-provider/model-priority'
 import { useLlmConnections } from '@renderer/hooks/use-llm-connections'
-import { resolveSelection, type ConnectionInfo } from '@shared/lib/llm-provider/connection-schema'
+import { resolveSelection, type ConnectionInfo, type SavedRoute } from '@shared/lib/llm-provider/connection-schema'
 import { AUTO_MODEL, autoModelNames, offersAutoModel, type AutoModelTier } from '@shared/lib/llm-provider/auto-model'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useModelSettings } from '@renderer/hooks/use-settings'
@@ -52,7 +53,8 @@ export interface ComposerAutoModel {
 export interface ComposerOptionsState {
   llmProviderId?: string
   connections?: ConnectionInfo[]
-  setConnection?: (llmProviderId: string) => void
+  modelRoutes?: SavedRoute[]
+  setConnection?: (llmProviderId: string, model?: string) => void
   effort: EffortLevel
   setEffort: (e: EffortLevel) => void
   speed: SpeedLevel
@@ -314,7 +316,12 @@ export function useComposerOptions(args: UseComposerOptionsArgs = {}): ComposerO
     () => settings?.llmProviderStatus?.find((p) => p.id === activeProvider),
     [settings, activeProvider],
   )
-  const catalog = useMemo(() => selectedConnection?.catalog ?? providerInfo?.catalog ?? [], [selectedConnection, providerInfo])
+  const choices = useMemo(() => modelChoices(connections, connectionData?.modelRoutes, effectiveLlmProviderId),
+    [connections, connectionData?.modelRoutes, effectiveLlmProviderId])
+  const catalog = useMemo(
+    () => selectedConnection && choices.catalog.length ? choices.catalog : selectedConnection?.catalog ?? providerInfo?.catalog ?? [],
+    [selectedConnection, choices.catalog, providerInfo?.catalog],
+  )
   // Fallback hierarchy: the agent's own default → user's "Default Model" →
   // provider's catalog default → first catalog entry. The first non-empty
   // wins. Aliases and concrete ids are both valid selection strings.
@@ -347,13 +354,14 @@ export function useComposerOptions(args: UseComposerOptionsArgs = {}): ComposerO
   const setModel = useCallback((m: string) => {
     modelSeededRef.current = true
     modelDirtyRef.current = true
-    if (effectiveLlmProviderId) {
+    const id = choices.connectionFor(m)?.id ?? effectiveLlmProviderId
+    if (id) {
       connectionDirty.current = true
-      setLlmProviderId(effectiveLlmProviderId)
+      setLlmProviderId(id)
     }
     setModelState(m)
-    keepPicks({ model: m, ...(effectiveLlmProviderId ? { llmProviderId: effectiveLlmProviderId } : {}) })
-  }, [effectiveLlmProviderId, keepPicks])
+    keepPicks({ model: m, ...(id ? { llmProviderId: id } : {}) })
+  }, [choices, effectiveLlmProviderId, keepPicks])
 
   useEffect(() => {
     if (modelDirtyRef.current && !llmProviderId && inheritedLlmProviderId) {
@@ -363,10 +371,10 @@ export function useComposerOptions(args: UseComposerOptionsArgs = {}): ComposerO
     }
   }, [llmProviderId, inheritedLlmProviderId, keepPicks])
 
-  const setConnection = useCallback((id: string) => {
+  const setConnection = useCallback((id: string, keepModel?: string) => {
     const next = connections.find(c => c.id === id)
     // Auto stays Auto on another account that has models for it.
-    const nextModel = autoSelected && offersAutoModel(next) ? AUTO_MODEL : next?.defaultModel
+    const nextModel = keepModel ?? (autoSelected && offersAutoModel(next) ? AUTO_MODEL : next?.defaultModel)
     if (!nextModel) return
     connectionDirty.current = true
     setLlmProviderId(id)
@@ -565,6 +573,7 @@ export function useComposerOptions(args: UseComposerOptionsArgs = {}): ComposerO
     () => ({
       llmProviderId: effectiveLlmProviderId,
       connections,
+      modelRoutes: connectionData?.modelRoutes,
       setConnection,
       effort: displayedEffort,
       setEffort,
@@ -581,7 +590,7 @@ export function useComposerOptions(args: UseComposerOptionsArgs = {}): ComposerO
       toRuntimeOptions: currentRuntimeOptions,
       markSubmitted,
     }),
-    [effectiveLlmProviderId, connections, setConnection, displayedEffort, setEffort, displayedSpeed, setSpeed, displayedModel, setModel, auto, catalog, displayedDefault, settings, modelLock, currentRuntimeOptions, markSubmitted],
+    [effectiveLlmProviderId, connections, connectionData?.modelRoutes, setConnection, displayedEffort, setEffort, displayedSpeed, setSpeed, displayedModel, setModel, auto, catalog, displayedDefault, settings, modelLock, currentRuntimeOptions, markSubmitted],
   )
 }
 
