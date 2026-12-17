@@ -237,9 +237,9 @@ export async function deleteVolumeDefinition(id: string, viewer: VolumeViewer): 
   const ownership = and(eq(volumeDefinitions.id, id), manageableVolumes(viewer))
   const rows = await db.delete(volumeDefinitions).where(and(ownership,
     notExists(db.select({ id: agentVolumes.id }).from(agentVolumes).where(eq(agentVolumes.volumeId, id))),
-  )).returning({ type: volumeDefinitions.type }).all()
+  )).returning({ type: volumeDefinitions.type, config: volumeDefinitions.config }).all()
   if (rows.length > 0) {
-    await removeVolume(rows[0].type, id)
+    await removeVolume(rows[0].type, id, rows[0].config)
     return
   }
   if (await db.select({ id: volumeDefinitions.id }).from(volumeDefinitions).where(ownership).get()) {

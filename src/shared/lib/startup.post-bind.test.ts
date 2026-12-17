@@ -9,6 +9,9 @@ const watchWebhookRelay = vi.fn((_relay: { snapshot(): { available: boolean } })
 const relayState = vi.hoisted(() => ({ started: false }))
 // What shutdown released, in order.
 const released = vi.hoisted(() => [] as string[])
+vi.mock('./volumes/github-drive', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./volumes/github-drive')>(), resumeGithubDriveImports: async () => {},
+}))
 vi.mock('./webhook-relay', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./webhook-relay')>()),
   getWebhookRelay: () => ({

@@ -81,6 +81,11 @@ export async function envelopeToResponse(
     }
   }
 
+  // Response() throws on a body with these statuses, so a conditional GET's 304 would reach the agent as a 500.
+  if (result.status === 204 || result.status === 205 || result.status === 304) {
+    return new Response(null, { status: result.status, headers: responseHeaders })
+  }
+
   if (result.binaryData?.url) {
     try {
       const upstream = await fetchImpl(result.binaryData.url)

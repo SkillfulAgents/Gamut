@@ -67,7 +67,7 @@ function GithubVolumeSetup({ initialDetails, onSubmit, onBack, onCancel, isSavin
           setDetails(current => !current.name || current.name === previousName ? { ...current, name: path.split('/').at(-1) || repo } : current)
           clearError()
         }} />
-      <p className="text-xs text-muted-foreground">Agents commit their changes straight to this branch, and changes on GitHub appear within 30 seconds. To keep an agent from writing, set the drive to read only on its card.</p>
+      <p className="text-xs text-muted-foreground">Agents publish their commits to this branch with git push, and changes on GitHub reach them within a minute. To keep an agent from writing, set the drive to read only on its card.</p>
     </VolumeRemoteDetailsStep>}
   </>
 }

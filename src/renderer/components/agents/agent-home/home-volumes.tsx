@@ -38,7 +38,7 @@ import { useSaveVolumeDefinition } from '@renderer/hooks/use-volume-definitions'
 import { mountPathOf } from '@shared/lib/volumes/base-mountable-volume'
 import { parseVolumeName } from '@renderer/components/volumes/volume-details-schema'
 import { VolumeStatusBadge } from '../volume-status-badge'
-import type { MountSummaryWithHealth, VolumeDefinitionSummary } from '@shared/lib/types/mount'
+import type { MountSummaryWithHealth, VolumeAttention, VolumeDefinitionSummary } from '@shared/lib/types/mount'
 
 interface HomeVolumesProps {
   agentSlug: string
@@ -49,7 +49,8 @@ interface HomeVolumesProps {
 
 export function HomeVolumes({ agentSlug, hiddenVolumeId, className }: HomeVolumesProps) {
   const volumes = useVolumesManager(agentSlug)
-  const [removeTarget, setRemoveTarget] = useState<{ id: string; volumeName: string } | null>(null)
+  const [removeTarget, setRemoveTarget] = useState<{ id: string; volumeName: string; attention?: VolumeAttention; restricted?: boolean } | null>(null)
+  const [readOnlyTarget, setReadOnlyTarget] = useState<{ id: string; volumeName: string } | null>(null)
   const [showNewVolume, setShowNewVolume] = useState(false)
   const mounts = hiddenVolumeId ? volumes.mounts.filter((mount) => mount.volumeId !== hiddenVolumeId) : volumes.mounts
 
@@ -81,7 +82,8 @@ export function HomeVolumes({ agentSlug, hiddenVolumeId, className }: HomeVolume
               definition={volumes.definitions.find(volume => volume.id === mount.volumeId)}
               agentSlug={agentSlug}
               onRemove={() => setRemoveTarget(mount)}
-              onSetReadOnly={(readOnly) => volumes.handleSetReadOnly(mount.id, readOnly)}
+              // A read-only GitHub drive drops the agent's uncommitted edits, which its last report may not count yet.
+              onSetReadOnly={(readOnly) => readOnly && mount.type === 'github' ? setReadOnlyTarget(mount) : volumes.handleSetReadOnly(mount.id, readOnly)}
               isUpdatingMount={volumes.isUpdatingMount}
               canRemove={volumes.canModifyMounts && !mount.global}
             />
@@ -157,6 +159,8 @@ export function HomeVolumes({ agentSlug, hiddenVolumeId, className }: HomeVolume
             <AlertDialogTitle>Remove from Agent</AlertDialogTitle>
             <AlertDialogDescription>
               Remove &quot;{removeTarget?.volumeName}&quot; from this agent? The saved drive and its files will remain available.
+              {removeTarget?.attention?.unsynced ? ` This agent's ${removeTarget.attention.unsynced} unpushed ${removeTarget.attention.unsynced === 1 ? 'change' : 'changes'} will be lost.` : null}
+              {removeTarget?.restricted ? ' Changes this agent has not synced may be lost.' : null}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -168,6 +172,20 @@ export function HomeVolumes({ agentSlug, hiddenVolumeId, className }: HomeVolume
             >
               {volumes.isRemovingMount ? 'Removing...' : 'Remove from Agent'}
             </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+      <AlertDialog open={!!readOnlyTarget} onOpenChange={open => { if (!open) setReadOnlyTarget(null) }}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Make Read Only</AlertDialogTitle>
+            <AlertDialogDescription>
+              Make &quot;{readOnlyTarget?.volumeName}&quot; read only for this agent? Its uncommitted changes will be dropped. Commits it has not pushed are kept.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Keep Writable</AlertDialogCancel>
+            <AlertDialogAction onClick={() => { if (readOnlyTarget) volumes.handleSetReadOnly(readOnlyTarget.id, true) }}>Make Read Only</AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>

@@ -1,7 +1,7 @@
 import { z } from 'zod'
-import { GithubMountableVolume, prepareGithubVolume } from './github-mountable-volume'
+import { GithubMountableVolume, prepareGithubVolume, removeRecoveryCopy } from './github-mountable-volume'
 import { githubVolumeConfigSchema } from './github-schema'
-import { removeGithubSync } from './github-sync'
+import { removeGithubDrive } from './github-drive'
 import { S3MountableVolume } from './s3-mountable-volume'
 import { s3VolumeConfigSchema, s3StoredConfigSchema } from './s3-schema'
 import { s3Namespace } from './s3-client'
@@ -27,7 +27,8 @@ interface PreparedVolume {
 }
 
 interface VolumeTypeEntry {
-  remove?: (id: string) => Promise<void>
+  /** `config` is the deleted definition's, as it was stored. */
+  remove?: (id: string, config: string) => Promise<void>
   instantiate(row: StoredVolume, agentSlug?: string): BaseMountableVolume<unknown> | null
   prepare(config: unknown, creator?: { userId: string | null }): Promise<{ name: string; config: unknown }>
   /** Where the files live, in this type's own form, plus the account they are read through. Equal keys, same files. */
@@ -75,7 +76,7 @@ const volumeTypes: Record<VolumeType, VolumeTypeEntry> = {
     ...volumeType(githubVolumeConfigSchema, (row, config, agentSlug) => new GithubMountableVolume(row.id, row.name, config,
       'volumeId' in row && typeof row.volumeId === 'string' ? row.volumeId : row.id, agentSlug), prepareGithubVolume,
       config => [config.accountId, config.repoId, config.branch, config.path], { browseFolders: GithubMountableVolume.browseFolders, createFolder: GithubMountableVolume.createFolder }),
-    remove: removeGithubSync,
+    remove: async (id, config) => { await removeGithubDrive(id, config); await removeRecoveryCopy(id) },
   },
   s3: volumeType(s3VolumeConfigSchema, (row, config, agentSlug) => new S3MountableVolume(row.id, row.name, config, agentSlug), prepareS3Volume,
     config => [s3Namespace(config), config.prefix], { stored: s3StoredConfigSchema, validate: validateS3Volume }),
@@ -133,6 +134,6 @@ export async function validateVolumeSource(type: string, config: unknown, viewer
   return setupStep(type, 'validate', 'This source does not support a connection check')(config, viewer)
 }
 
-export async function removeVolume(type: string, id: string): Promise<void> {
-  if (isVolumeType(type)) await volumeTypes[type].remove?.(id)
+export async function removeVolume(type: string, id: string, config: string): Promise<void> {
+  if (isVolumeType(type)) await volumeTypes[type].remove?.(id, config)
 }

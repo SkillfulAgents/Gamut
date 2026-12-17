@@ -3,15 +3,17 @@ import type { VolumeAttention, VolumeSummaryWithHealth } from '@shared/lib/types
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@renderer/components/ui/tooltip'
 
 export function VolumeStatusBadge({ health, attention }: { health: VolumeSummaryWithHealth['health']; attention?: VolumeAttention }) {
-  if (health === 'ok' && attention?.badge) {
-    const tone = attention.badge.tone === 'error' ? 'bg-red-500/10 text-red-700 dark:text-red-400' : 'bg-amber-500/10 text-amber-700 dark:text-amber-400'
+  // A missing drive keeps its detail: it can still hold work GitHub lacks, such as a recovery copy, and the detail says where.
+  const alert = health === 'missing' ? { label: 'Missing', tone: 'error' as const } : health === 'ok' ? attention?.badge : undefined
+  if (alert) {
+    const tone = alert.tone === 'error' ? 'bg-red-500/10 text-red-700 dark:text-red-400' : 'bg-amber-500/10 text-amber-700 dark:text-amber-400'
     const badge = (
       <span className={`inline-flex items-center gap-1 text-2xs px-1.5 py-0 rounded-full ${tone}`}>
         <AlertTriangle className="h-2.5 w-2.5" />
-        {attention.badge.label}
+        {alert.label}
       </span>
     )
-    if (!attention.detail) return badge
+    if (!attention?.detail) return badge
     return (
       <TooltipProvider delayDuration={200}>
         <Tooltip>
@@ -36,10 +38,4 @@ export function VolumeStatusBadge({ health, attention }: { health: VolumeSummary
       </span>
     )
   }
-  return (
-    <span className="inline-flex items-center gap-1 text-2xs px-1.5 py-0 rounded-full bg-red-500/10 text-red-700 dark:text-red-400">
-      <AlertTriangle className="h-2.5 w-2.5" />
-      Missing
-    </span>
-  )
 }

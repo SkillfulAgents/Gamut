@@ -13,6 +13,7 @@ import { background } from './background'
 import { serviceHost, stopBackgroundWork, taskManager, type Service } from './background-work'
 import { liveSessions } from './voice/live-sessions'
 import { OllamaCatalogService } from './llm-provider/ollama-service'
+import { githubDriveDeleteTask, githubDriveImportTask, resumeGithubDriveImports } from './volumes/github-drive'
 import { TeamDirectoryProvisioningService } from './team-directory/service'
 import { registerAllAccountProviders } from './account-providers/register'
 import { sessionAutoDeleteMonitor } from './scheduler/session-auto-delete-monitor'
@@ -190,6 +191,10 @@ export function registerBackgroundWork(options: BackgroundWorkOptions = {}): voi
   // A task on its own: nothing about it starts or stops. A session can be
   // created as soon as the API is bound.
   taskManager().register(liveSessions.hangUpTask)
+  taskManager().register(githubDriveImportTask)
+  taskManager().register(githubDriveDeleteTask)
+  // Desktop jobs live in memory, so imports a restart dropped are queued again. NG keeps its jobs.
+  if (options.localContainers !== false) background(resumeGithubDriveImports, { name: 'github-drive.resume-imports' })
   // The image check is one of the services left out, so readiness comes from the runners' setup.
   if (options.localContainers === false) containerHost.deriveReadiness()
 }

@@ -253,7 +253,7 @@ describe('volume settings', () => {
     await userEvent.hover(screen.getByText('1 conflict'))
     expect(await screen.findByRole('tooltip')).toHaveTextContent('notes.md (conflict markers to resolve)')
     await userEvent.click(screen.getByRole('button', { name: 'Remove Notes' }))
-    expect(screen.getByRole('alertdialog')).toHaveTextContent('Remove "Notes" from saved drives. 2 files that have not synced will be lost.')
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('Remove "Notes" from saved drives. 2 changes that have not synced will be lost.')
     await userEvent.click(screen.getByRole('button', { name: 'Remove drive' }))
     expect(state.remove).toHaveBeenCalledExactlyOnceWith('v1')
   })

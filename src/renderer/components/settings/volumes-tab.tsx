@@ -117,7 +117,7 @@ export function VolumesTab() {
             <AlertDialogTitle>Remove drive?</AlertDialogTitle>
             <AlertDialogDescription>
               Remove &quot;{deleting?.name}&quot; from saved drives. {deleting?.attention?.unsynced
-                ? `${deleting.attention.unsynced} ${deleting.attention.unsynced === 1 ? 'file that has' : 'files that have'} not synced will be lost.`
+                ? `${deleting.attention.unsynced} ${deleting.attention.unsynced === 1 ? 'change that has' : 'changes that have'} not synced will be lost.`
                 : 'The source folder and its files will remain unchanged.'}
             </AlertDialogDescription>
           </AlertDialogHeader>

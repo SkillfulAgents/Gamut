@@ -165,6 +165,13 @@ describe('envelopeToResponse', () => {
     })
   })
 
+  it.each([204, 205, 304])('passes a %s through with no body and its headers', async (status) => {
+    const res = await envelopeToResponse(envelope({ status, data: null, headers: { etag: '"abc"' } }))
+    expect(res.status).toBe(status)
+    expect(res.headers.get('etag')).toBe('"abc"')
+    expect(await res.text()).toBe('')
+  })
+
   describe('string data', () => {
     it('passes string body through unchanged', async () => {
       const res = await envelopeToResponse(
