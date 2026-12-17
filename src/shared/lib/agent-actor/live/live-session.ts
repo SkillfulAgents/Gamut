@@ -285,6 +285,7 @@ export class LiveSession {
   /** A replay can settle before the policy read. Undefined means pending, null means ordinary. */
   sideChatParentSessionId: string | null | undefined
   pendingSideChatRefresh: boolean
+  streamPolicyFailed = false
   /** Not a cron/webhook session: the automation-status write is skipped from then on. */
   private notAutomation = false
 

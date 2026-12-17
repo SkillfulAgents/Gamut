@@ -336,6 +336,9 @@ export class LiveSessions {
   private refreshSideChat(sessionId: string, state: LiveSession): void {
     const parentId = state.sideChatParentSessionId
     state.pendingSideChatRefresh = parentId === undefined
+    // Retry a failed cold lookup once on the next terminal event. A lookup
+    // already in flight handles pendingSideChatRefresh when it resolves.
+    if (state.streamPolicyFailed) this.resolveStreamPolicy(sessionId, state)
     if (!parentId) return
     background(
       refreshSideChatActivity(this.deps.store, sessionId).finally(() => this.notifySideChat(parentId, sessionId)),
@@ -527,6 +530,7 @@ export class LiveSessions {
    * the stream rather than guess.
    */
   private resolveStreamPolicy(sessionId: string, state: LiveSession, known?: SessionMetadata | null): void {
+    state.streamPolicyFailed = false
     background(
       (known !== undefined ? Promise.resolve(known) : getSessionMetadata(this.deps.store, sessionId))
         .then((meta) => {
@@ -542,6 +546,7 @@ export class LiveSessions {
           this.releaseIfIdle(sessionId)
         })
         .catch((error) => {
+          state.streamPolicyFailed = true
           console.warn('[LiveSessions] Failed to resolve automation stream policy:', error)
           captureException(error, {
             tags: { area: 'container', op: 'resolveStreamReleasePolicy' },
