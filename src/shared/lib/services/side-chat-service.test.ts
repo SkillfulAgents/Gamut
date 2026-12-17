@@ -10,8 +10,13 @@ import { AgentLocks } from '@shared/lib/agent-actor/agent-locks'
 import { DeliveryError } from '@shared/lib/agent-actor/delivery-errors'
 import { createFakeAgentActor, createFakeRegistry } from '@shared/lib/agent-actor/testing/fake-agent-actor'
 import type { SessionMetadataMap } from '@shared/lib/types/agent'
+import { markThreadReserved } from '@shared/lib/session-threads/thread-service'
 import { startSideChat } from './side-chat-service'
 
+vi.mock('@shared/lib/session-threads/thread-service', () => ({
+  markThreadReserved: vi.fn(async () => {}),
+  failUnreservedJoin: vi.fn(async () => false),
+}))
 vi.mock('@shared/lib/auth/mode', () => ({ isAuthMode: () => true }))
 const { writeAuthor, removeAuthor } = vi.hoisted(() => ({ writeAuthor: vi.fn(), removeAuthor: vi.fn() }))
 vi.mock('@shared/lib/db', () => ({ db: { insert: () => ({ values: writeAuthor }) } }))
@@ -90,6 +95,15 @@ function fixture() {
     threadMentionSuffix({ messageUuid, discussionId: input.discussionId, replyId: input.requestId, excerpt: '' })
   return { actor, input: { ...input, suffix }, metadata, boundary, fake }
 }
+
+it('never forks or dispatches if SQL no longer grants the opening claim', async () => {
+  const { actor, input, metadata } = fixture()
+  vi.mocked(markThreadReserved).mockRejectedValueOnce(new Error('lost claim'))
+  await expect(startSideChat(actor, input)).rejects.toThrow('lost claim')
+  expect(actor.sessions.fork).not.toHaveBeenCalled()
+  expect(actor.messages.deliver).not.toHaveBeenCalled()
+  expect(Object.keys(metadata)).toEqual(['parent'])
+})
 
 it('deduplicates concurrent retries while distinct requests create independent siblings', async () => {
   const { actor, input, metadata, boundary } = fixture()

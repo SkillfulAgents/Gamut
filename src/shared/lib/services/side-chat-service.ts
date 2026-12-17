@@ -8,7 +8,7 @@ import { parseUserMessageParts, readableUserSends } from '@shared/lib/utils/user
 import type { AgentOperations, StartSessionRequest } from '@shared/lib/agent-actor'
 import { DeliveryError, deliveryFailure } from '@shared/lib/agent-actor/delivery-errors'
 import { captureException } from '@shared/lib/error-reporting'
-import { failInterruptedJoin } from '@shared/lib/session-threads/thread-service'
+import { failInterruptedJoin, failUnreservedJoin, markThreadReserved } from '@shared/lib/session-threads/thread-service'
 import { withSessionLifecycle } from './side-chat-lifecycle'
 import { deliverHumanMessage } from './human-message-delivery'
 import { readSideChatTurns, sideChatPrompt, type SideChatTurn } from './side-chat-context'
@@ -69,7 +69,11 @@ export async function startSideChat(actor: AgentOperations, input: SideChatStart
       const recovered = await recoverOpening(actor, input, id, uuid)
       if (recovered) return recovered
     }
-    if (input.mode !== 'dispatch') throw new DeliveryError('unknown', 'No thread receipt')
+    if (input.mode === 'check') {
+      if (await failUnreservedJoin({ agentSlug: actor.slug, sessionId: parentSessionId, discussionId }, requestId))
+        throw new InterruptedThreadPreparation('Thread stopped before reservation')
+      throw new DeliveryError('unknown', 'No thread receipt')
+    }
     return await openThread(actor, input)
   } finally {
     await actor.locks.release(key, lock)
@@ -141,6 +145,8 @@ async function openThread(actor: AgentOperations, input: NewOpening) {
       throw new Error('Parent session unavailable')
     }
     try {
+      // Hand recovery off to the durable preparing flag before any fork.
+      await markThreadReserved({ agentSlug: actor.slug, sessionId: parentSessionId, discussionId }, requestId)
       // A null boundary reserves a fresh session under the same ID. Never
       // use sessions.start here: it can run tools before the host knows the ID.
       const { maxTurns, maxOutputTokens, maxThinkingTokens, maxBudgetUsd, availableEnvVars, customEnvVars } = launch.create

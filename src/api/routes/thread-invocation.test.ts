@@ -17,11 +17,12 @@ const replyId = randomUUID()
 const childId = randomUUID()
 const deliveryUuid = randomUUID()
 const pending = { userId: 'local', invokeAgent: true, invocationStatus: 'pending' }
-const { getThread, getThreadReply, bindThreadChild, failInterruptedJoin } = vi.hoisted(() => ({
+const { getThread, getThreadReply, bindThreadChild, failInterruptedJoin, failUnreservedJoin } = vi.hoisted(() => ({
   getThread: vi.fn(),
   getThreadReply: vi.fn(),
   bindThreadChild: vi.fn(async () => true),
   failInterruptedJoin: vi.fn(async () => {}),
+  failUnreservedJoin: vi.fn(async () => false),
 }))
 
 const { writeAuthor, removeAuthor, auth } = vi.hoisted(() => ({
@@ -40,6 +41,7 @@ vi.mock('@shared/lib/session-threads/thread-service', () => ({
   getThreadReply,
   bindThreadChild,
   failInterruptedJoin,
+  failUnreservedJoin,
   threadReplyPage: async () => ({ replies: [{ id: replyId, invokeAgent: true }] }),
 }))
 
@@ -186,4 +188,15 @@ it('recovers a bound first mention from its committed receipt even when the tran
   actor.sessions.metadata.mockResolvedValue({ sideChat: { ...sideChat, pending: true }, creationSetup })
   expect(await check()).toBe('uncertain')
   expect(actor.messages.sideChatTurns).not.toHaveBeenCalled()
+})
+
+it('releases an interrupted opening only with SQL proof it never reached reservation', async () => {
+  getThread.mockResolvedValue({ anchorMessageUuid, childId: null, runtime: {} })
+  getThreadReply.mockResolvedValue({ ...pending, deliveryUuid: null })
+  actor.sessions.isKnown.mockResolvedValue(true)
+  actor.sessions.readMetadata.mockResolvedValue({})
+  failUnreservedJoin.mockResolvedValueOnce(true)
+  expect(await check()).toBe('failed')
+  expect(failUnreservedJoin).toHaveBeenCalledWith(key, replyId)
+  expect(await check()).toBe('uncertain')
 })

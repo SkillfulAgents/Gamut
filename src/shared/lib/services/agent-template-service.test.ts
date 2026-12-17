@@ -2852,7 +2852,9 @@ describe('importAgentFromTemplate (full mode)', () => {
     expect((await listSessions(copy, { excludeAutomated: true })).map(s => s.id)).toEqual(['newer'])
   })
 
-  it.each(['bound', 'accepted before binding'])('restores ordered siblings and a child %s without reviving work', async phase => {
+  it.each([
+    ['bound', 'queued'], ['accepted before binding', 'queued'], ['bound', 'uncertain'], ['bound', 'pending'],
+  ])('restores ordered siblings and a child %s with follow-up status %s without reviving work', async (phase, status) => {
     const slug = 'thread-source-' + crypto.randomUUID()
     const workspace = setupAgentMock(slug)
     fs.writeFileSync(path.join(workspace, 'AGENTS.md'), MINIMAL_INSTRUCTIONS)
@@ -2896,7 +2898,8 @@ describe('importAgentFromTemplate (full mode)', () => {
         text, invokeAgent: true, followUp: true,
       })
       const uuid = (await getThreadReply(mixed, reply.id))!.deliveryUuid!
-      await finishThreadInvocation(mixed, reply.id, 'delivered', uuid)
+      if (status === 'queued') await finishThreadInvocation(mixed, reply.id, 'delivered', uuid)
+      else if (status === 'uncertain') await finishThreadInvocation(mixed, reply.id, 'uncertain')
       return { uuid, id: reply.id }
     }
     const pickedUp = await queue('Picked up')
@@ -2918,7 +2921,7 @@ describe('importAgentFromTemplate (full mode)', () => {
         { text: '@Scout question', id: first.id, sender: { name: 'Alice' }, invocationStatus: 'delivered' },
         { text: 'Pending', invocationStatus: 'cancelled' },
         { text: 'Picked up', invocationStatus: 'delivered' },
-        { text: 'Still waiting', invocationStatus: 'cancelled' },
+        { text: 'Still waiting', invocationStatus: status === 'queued' ? 'cancelled' : 'uncertain' },
       ])
       expect((await getThreadReply(key, pickedUp.id))?.deliveryUuid).toBe(pickedUp.uuid)
       expect(replies[0].sender?.id).not.toBe(userId)

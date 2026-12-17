@@ -24,6 +24,6 @@ export const threadArchivePage = z.array(z.strictObject({
   text: z.string().max(THREAD_REPLY_MAX),
   importedAuthor: z.string().min(1),
   createdAt: z.iso.datetime(),
-  invocationStatus: z.enum(['delivered', 'cancelled']).nullable(),
+  invocationStatus: z.enum(['delivered', 'cancelled', 'uncertain']).nullable(),
   deliveryUuid: z.uuid().nullable(),
 })).min(1).max(THREAD_ARCHIVE_PAGE)

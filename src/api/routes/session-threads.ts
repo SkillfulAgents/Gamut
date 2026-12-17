@@ -189,19 +189,38 @@ export function createSessionThreadRoutes(invokeThreadAgent: InvokeThreadAgent) 
       const actor = getResolvedAgent(c)
       const sender = c.get('user' as never) as Sender | undefined
       const userId = getCurrentUserId(c)
-      const { text, requestId, recoverRequest, invokeAgent: mentioned, anchorMessageUuid } = c.req.valid('json')
+      const { text, requestId, recoverRequest, checkOnly, invokeAgent: mentioned, anchorMessageUuid } = c.req.valid('json')
       const key = { agentSlug, sessionId, discussionId }
-      const mentions = await readSessionMentions(c, agentSlug, text)
-      if ('error' in mentions) return c.json({ error: mentions.error }, 400)
-      const recipients = mentions.teammates.map(m => m.id)
+      const mentions = checkOnly ? null : await readSessionMentions(c, agentSlug, text)
       if (!z.uuid().safeParse(discussionId).success) {
         return c.json({ error: 'Invalid thread ID' }, 400)
       }
 
       const lock = 'thread-mention:' + JSON.stringify([sessionId, discussionId])
+      // Reserve a slot in commit order, then release the parent lock before
+      // waiting. Opening the child takes the parent lock itself.
+      const claimSlot = (status?: ThreadInvocationStatus) =>
+        status === 'pending' || status === 'uncertain' ? actor.locks.acquire(lock) : undefined
       const saved = await withSessionLifecycle(actor, sessionId, async () => {
         if (!(await sessionIsKnown(c, sessionId))) return c.json({ error: 'Session not found' }, 404)
         const thread = await getThread(key)
+        if (thread && thread.anchorMessageUuid !== anchorMessageUuid) return c.json({ error: 'Thread source mismatch' }, 409)
+        // Checking a saved receipt has no recipients. The author still needs
+        // current access but a formerly tagged teammate may have left.
+        if (!mentions || 'error' in mentions) {
+          const receipt = thread && await getThreadReply(key, requestId)
+          if (!receipt?.invokeAgent || receipt.importedAuthor || receipt.userId !== userId ||
+              (!checkOnly && !recoverRequest && receipt.text !== text)) {
+            return mentions ? c.json({ error: mentions.error }, 400) : c.json({ error: 'Receipt not found' }, 404)
+          }
+          const slot = claimSlot(receipt.invocationStatus)
+          if (mentions && !slot) return c.json({ error: mentions.error }, 400)
+          return {
+            id: requestId, createdAt: receipt.createdAt, replayed: true, invoke: false,
+            invocationStatus: receipt.invocationStatus, queuedUuid: receipt.queuedUuid, waitForJoin: false, slot,
+          }
+        }
+        const recipients = mentions.teammates.map(m => m.id)
         const joining = !!thread && !thread.childId && await hasPendingJoin(key)
         const joined = !!thread?.childId
         const invokeAgent = !mentions.silent && (joining || joined || !!mentioned)
@@ -212,7 +231,6 @@ export function createSessionThreadRoutes(invokeThreadAgent: InvokeThreadAgent) 
             return c.json({ error: 'Mention the agent to bring it into this thread' }, 400)
           }
         }
-        if (thread && thread.anchorMessageUuid !== anchorMessageUuid) return c.json({ error: 'Thread source mismatch' }, 409)
         const source = await getThreadSource(actor, sessionId, anchorMessageUuid)
         if (!source) return c.json({ error: 'Message not found' }, 404)
         const taggedUserIds = !thread && source.author && source.entry.type === 'user'
@@ -233,13 +251,9 @@ export function createSessionThreadRoutes(invokeThreadAgent: InvokeThreadAgent) 
           throw error
         })
         if (!reply) return c.json({ error: 'Reply conflict' }, 409)
-        // Queue the lock acquisition in commit order, but release the parent
-        // guard before waiting. Child creation itself acquires the parent.
         const saved = {
           ...reply,
-          slot: reply.invoke || reply.invocationStatus === 'pending' || reply.invocationStatus === 'uncertain'
-            ? actor.locks.acquire(lock)
-            : undefined,
+          slot: claimSlot(reply.invocationStatus),
           waitForJoin: joining && reply.invoke,
         }
         if (reply.replayed) return saved

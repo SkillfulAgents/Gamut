@@ -63,17 +63,18 @@ export async function exportThreadHistory(
           const match = await db.select({ id: replies.id }).from(replies).where(and(
             eq(replies.agentSlug, agentSlug), eq(replies.sessionId, sessionId),
             eq(replies.discussionId, discussionId), eq(replies.id, receipt.requestId),
-            isNull(replies.deliveryUuid), inArray(replies.invocationStatus, ['pending', 'uncertain', 'delivered']),
+            isNull(replies.deliveryUuid), inArray(replies.invocationStatus, ['reserving', 'pending', 'uncertain', 'delivered']),
           )).get()
           if (!match) throw new Error('Missing thread opening receipt')
         }
         opening = childId ? metadata[childId].creationSetup?.requestId : undefined
       }
-      // Pickup is recorded in the transcript. An accepted queue entry
-      // without a matching send cannot resume on the importing host.
-      let delivered = row.invocationStatus === 'delivered' || (row.id === opening &&
-        (row.invocationStatus === 'pending' || row.invocationStatus === 'uncertain'))
-      if (childId && row.invocationStatus === 'queued' && row.deliveryUuid) {
+      // Pickup may precede the SQL acknowledgment. An unpicked queue cannot
+      // resume on import, but absence of a receipt cannot prove cancellation.
+      const status = row.invocationStatus
+      const ambiguous = status === 'pending' || status === 'uncertain'
+      let delivered = status === 'delivered' || (row.id === opening && (ambiguous || status === 'reserving'))
+      if (childId && row.deliveryUuid && (ambiguous || status === 'queued')) {
         const send = await actor.messages.findLastEntry(childId, { kind: 'user', uuid: row.deliveryUuid, includeMerged: true })
         delivered = send?.type === 'user' && !send.forkedFrom
       }
@@ -84,7 +85,7 @@ export async function exportThreadHistory(
         } : undefined,
         id: row.id, createdAt: row.createdAt.toISOString(), text: parseMentions(row.text).cleanText,
         importedAuthor: row.importedAuthor || row.author || 'Teammate',
-        invocationStatus: delivered ? 'delivered' : row.invocationStatus ? 'cancelled' : null,
+        invocationStatus: delivered ? 'delivered' : ambiguous ? 'uncertain' : status ? 'cancelled' : null,
         deliveryUuid: delivered ? row.deliveryUuid : null,
       })
     }
