@@ -198,4 +198,23 @@ describe('dashboard /view dispatch host', () => {
     })
     expect(dialog()).toBeNull()
   })
+
+  it('keeps its busy and rate-limit state when the wrapper swaps in a new frame', async () => {
+    const host = installHost()
+    const options = { iframe, agentSlug: 'agent-a', artifactSlug: 'dash', basePath: '/api/agents/agent-a' }
+    host.attach(options)
+    sendFromSource(contentWindow, validRequest('r1'))
+    await flushPromises()
+    ;(dialog()!.querySelectorAll('button')[0] as HTMLButtonElement).click()
+
+    const next = { postMessage: vi.fn() }
+    options.iframe = { contentWindow: next }
+    sendFromSource(next, validRequest('r2'))
+
+    expect(next.postMessage.mock.calls.map(([message]) => message)).toContainEqual({
+      type: DASHBOARD_DISPATCH_RESULT_TYPE,
+      id: 'r2',
+      result: expect.objectContaining({ code: 'rate_limited' }),
+    })
+  })
 })

@@ -153,7 +153,7 @@ export interface Principal {
   account: { id: string; role: string | null } | null
 }
 
-async function principalFor(userId: string, now: number): Promise<Principal> {
+export async function principalFor(userId: string, now: number): Promise<Principal> {
   if (!isAuthMode()) {
     // One principal without auth mode; a token minted for anyone else is not for this deployment's mode.
     if (userId !== 'local') throw FORBIDDEN()
@@ -171,7 +171,7 @@ async function principalFor(userId: string, now: number): Promise<Principal> {
 }
 
 /** The agent's canonical slug, once the principal holds at least `minRole` on it. */
-async function requireAgentRole(principal: Principal, agentSlug: string, minRole: AgentRole): Promise<string> {
+export async function requireAgentRole(principal: Principal, agentSlug: string, minRole: AgentRole): Promise<string> {
   const agent = await agents.resolveRecord(agentSlug)
   if (!agent) throw NOT_FOUND()
   if (principal.account) {

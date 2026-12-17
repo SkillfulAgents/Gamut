@@ -2,12 +2,15 @@ import {
   DASHBOARD_DISPATCH_ACK_TYPE,
   DASHBOARD_DISPATCH_REQUEST_TYPE,
   DASHBOARD_DISPATCH_RESULT_TYPE,
+  DASHBOARD_PASS_EXPIRING_TYPE,
 } from '@shared/lib/dashboard-dispatch-schema'
 
 export interface DashboardRuntimeInjectionOptions {
   basePath: string
   slug: string
   polyfillJs?: string
+  /** A dashboard pass's prefix: the browser starts loading assets before the runtime can correct the base. */
+  basePrefix?: string
 }
 
 function withTrailingSlash(pathname: string): string {
@@ -157,6 +160,38 @@ export function getDashboardRuntimeJs(basePath: string, slug: string): string {
   return source
 }
 
+/**
+ * Injected ahead of everything else into a dashboard served under its pass.
+ * The sandboxed document has no origin, so the browser refuses it storage: an
+ * in-memory stand-in keeps dashboards that use it from failing on load. A
+ * minute before the pass expires, the dashboard asks its host frame to reload
+ * it, which mints a new one. The delay is counted on the server, so a viewer's
+ * clock does not move it.
+ */
+export function getDashboardPassRuntimeJs(remainingMs: number): string {
+  return /* js */ `
+(function () {
+  function memoryStorage() {
+    var items = Object.create(null);
+    return {
+      get length() { return Object.keys(items).length; },
+      key: function (i) { var keys = Object.keys(items); return i < keys.length ? keys[i] : null; },
+      getItem: function (k) { k = String(k); return k in items ? items[k] : null; },
+      setItem: function (k, v) { items[String(k)] = String(v); },
+      removeItem: function (k) { delete items[String(k)]; },
+      clear: function () { items = Object.create(null); }
+    };
+  }
+  ["localStorage", "sessionStorage"].forEach(function (name) {
+    try { window[name]; } catch (e) { Object.defineProperty(window, name, { value: memoryStorage(), configurable: true }); }
+  });
+  setTimeout(function () {
+    window.parent.postMessage({ type: ${scriptString(DASHBOARD_PASS_EXPIRING_TYPE)} }, "*");
+  }, ${Math.max(remainingMs - 60_000, 0)});
+})();
+`
+}
+
 /** Inject the dashboard runtime and a stable document base before app assets. */
 export function injectDashboardRuntime(
   html: string,
@@ -166,16 +201,16 @@ export function injectDashboardRuntime(
   const existingManagedBase = html.match(
     /<base\b(?=[^>]*\bdata-gamut-dashboard-base\b)[^>]*>/i,
   )
-  const baseTag = /<base\b[^>]*>/i.test(html)
-    ? ''
-    : `<base data-gamut-dashboard-base href="${escapeHtmlAttribute(basePath)}">`
+  const managedBaseTag = `<base data-gamut-dashboard-base href="${escapeHtmlAttribute((options.basePrefix ?? '') + basePath)}">`
+  const baseTag = /<base\b[^>]*>/i.test(html) ? '' : managedBaseTag
   const scriptTag = `<script>${getDashboardRuntimeJs(basePath, options.slug)}${options.polyfillJs ?? ''}</script>`
 
   // The browser must parse the managed base before the runtime can update it
   // with an outer proxy prefix, but the runtime must still precede app assets.
   if (existingManagedBase) {
-    const pos = existingManagedBase.index! + existingManagedBase[0].length
-    return html.slice(0, pos) + scriptTag + html.slice(pos)
+    const start = existingManagedBase.index!
+    const base = options.basePrefix ? managedBaseTag : existingManagedBase[0]
+    return html.slice(0, start) + base + scriptTag + html.slice(start + existingManagedBase[0].length)
   }
 
   const tag = baseTag + scriptTag

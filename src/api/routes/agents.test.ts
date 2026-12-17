@@ -206,6 +206,7 @@ let mockAuthorizedAgentRole: 'owner' | 'user' | 'viewer' = 'owner'
 let mockResolveSlug: (slug: string) => string = (slug) => slug
 vi.mock('../middleware/auth', () => ({
   getRequestDeviceId: () => mockRequestDevice.value,
+  getRequestSessionId: () => 'session-1',
   Authenticated: () => async (c: any, next: () => Promise<void>) => { c.set('user', mockAuthUser); return next() },
   AgentRead: () => async (c: any, next: () => Promise<void>) => { c.set('user', mockAuthUser); c.set('authorizedAgentRole', mockAuthorizedAgentRole); return next() },
   AgentUser: () => async (c: any, next: () => Promise<void>) => { c.set('user', mockAuthUser); c.set('authorizedAgentRole', mockAuthorizedAgentRole); return next() },
@@ -501,6 +502,12 @@ vi.mock('@shared/lib/auth/mode', () => ({
 
 vi.mock('@shared/lib/auth/config', () => ({
   getCurrentUserId: () => 'test-user-id',
+}))
+
+const mockMintDashboardPass = vi.hoisted(() => vi.fn(async (..._args: unknown[]) => 'PASS'))
+vi.mock('@shared/lib/dashboard-pass/dashboard-pass', async (original) => ({
+  ...(await original<typeof import('@shared/lib/dashboard-pass/dashboard-pass')>()),
+  mintDashboardPass: mockMintDashboardPass,
 }))
 
 // Agent service
@@ -945,7 +952,8 @@ const mockStreamSSE = vi.fn((..._args: unknown[]) => new Response(null, { status
 vi.mock('hono/streaming', () => ({ streamSSE: (...args: unknown[]) => mockStreamSSE(...args) }))
 
 // Import the agents router after all mocks are set up
-import agents from './agents'
+import agents, { proxyArtifactRequest } from './agents'
+import { DASHBOARD_PASS_EXPIRING_TYPE } from '@shared/lib/dashboard-dispatch-schema'
 import { ContainerNotFoundError } from '@shared/lib/container/types'
 import { MessageNotAcceptedError } from '@shared/lib/container/message-dispatch-error'
 import { CredentialRefreshError } from '../../../agent-container/src/credential-refresh-error'
@@ -1104,35 +1112,30 @@ describe('GET /:id/artifacts/:artifactSlug/view', () => {
     mockAgentExists.mockResolvedValue(true)
   })
 
-  /** Iframe stand-in with a src-assignment counter (reload = second set). */
   function makeIframe() {
     const iframe: Record<string, unknown> & { style: Record<string, string> } = { style: {} }
-    let srcSets = 0
-    Object.defineProperty(iframe, 'src', {
-      set(value: string) {
-        srcSets++
-        ;(this as Record<string, unknown>)._src = value
-      },
-      get() {
-        return (this as Record<string, unknown>)._src
-      },
-    })
-    return { iframe, srcSetCount: () => srcSets }
+    return { iframe }
   }
 
   function makeDom() {
     const loadingRemove = vi.fn()
     const appendChild = vi.fn()
-    const { iframe, srcSetCount } = makeIframe()
+    // Each createElement is a new frame: the wrapper remounts rather than reloading a sandboxed one.
+    const frames: Array<ReturnType<typeof makeIframe>['iframe']> = []
     const statusElement = { textContent: '', classList: { add: vi.fn() } }
     const loadingElement = { remove: loadingRemove }
     const document = {
       title: '',
       getElementById: (id: string) => id === 'status' ? statusElement : loadingElement,
-      createElement: () => iframe,
+      createElement: () => {
+        const { iframe } = makeIframe()
+        iframe.remove = vi.fn()
+        frames.push(iframe)
+        return iframe
+      },
       body: { appendChild },
     }
-    return { document, iframe, srcSetCount, loadingRemove, appendChild, statusElement }
+    return { document, frames, get iframe() { return frames[frames.length - 1] }, loadingRemove, appendChild, statusElement }
   }
 
   it('paints the warm path from one artifacts fetch, without awaiting the start call', async () => {
@@ -1171,7 +1174,7 @@ describe('GET /:id/artifacts/:artifactSlug/view', () => {
     expect(dom.iframe.style.visibility).toBe('visible')
   })
 
-  it('reloads a document that finished loading before the dashboard was running', async () => {
+  it('remounts a frame whose document finished loading before the dashboard was running', async () => {
     const res = await getReq(createApp(), '/api/agents/test-agent/artifacts/sales/view')
     const html = await res.text()
     let releaseRunning: (value: Response) => void = () => {}
@@ -1197,7 +1200,7 @@ describe('GET /:id/artifacts/:artifactSlug/view', () => {
     await vi.waitFor(() => {
       expect(dom.appendChild).toHaveBeenCalledWith(dom.iframe)
     })
-    expect(dom.srcSetCount()).toBe(1)
+    expect(dom.frames).toHaveLength(1)
 
     // The held document resolves before the poll observes 'running'
     ;(dom.iframe.onload as () => void)()
@@ -1207,10 +1210,12 @@ describe('GET /:id/artifacts/:artifactSlug/view', () => {
       { slug: 'sales', name: 'Sales', status: 'running' },
     ]), { status: 200 }))
 
-    // 'running' arrives → the early document is refetched exactly once
+    // 'running' arrives → a new frame replaces the early one, exactly once
     await vi.waitFor(() => {
-      expect(dom.srcSetCount()).toBe(2)
+      expect(dom.frames).toHaveLength(2)
     })
+    expect(dom.frames[0].remove).toHaveBeenCalledOnce()
+    expect(dom.iframe.src).toBe('/api/agents/test-agent/artifacts/sales/')
     expect(dom.loadingRemove).not.toHaveBeenCalled()
     ;(dom.iframe.onload as () => void)()
     expect(dom.loadingRemove).toHaveBeenCalledOnce()
@@ -9698,6 +9703,80 @@ describe('artifact proxy — subPath uses the raw display-slug URL', () => {
       '/api/agents/abc1234567/artifacts/dash/s/deck?present=1',
     )
     expect(mockContainerFetch).not.toHaveBeenCalled()
+  })
+})
+
+describe('artifact proxy — with sign-in, the dashboard opens only through its pass', () => {
+  let app: ReturnType<typeof createApp>
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    app = createApp()
+    mockIsAuthMode.mockReturnValue(true)
+    mockAgentExists.mockResolvedValue(true)
+    mockResolveSlug = (slug: string) => slug.slice(slug.lastIndexOf('-') + 1)
+  })
+
+  afterEach(() => {
+    mockIsAuthMode.mockReturnValue(false)
+    mockResolveSlug = (slug: string) => slug
+  })
+
+  it('sends the frame load to a pass for the viewer, their session and the resolved agent', async () => {
+    const res = await app.request('http://localhost/api/agents/my-dash-abc1234567/artifacts/dash/?tab=2', {
+      headers: { 'sec-fetch-dest': 'iframe' },
+    })
+
+    expect(res.status).toBe(302)
+    expect(res.headers.get('location')).toBe('/api/d/PASS/api/agents/my-dash-abc1234567/artifacts/dash/?tab=2')
+    expect(mockMintDashboardPass).toHaveBeenCalledWith({ userId: 'test-user-id', sessionId: 'session-1' }, 'abc1234567', 'dash')
+    expect(mockContainerFetch).not.toHaveBeenCalled()
+  })
+
+  it('gives a client outside a frame the pass path for the viewer, their session and the resolved agent', async () => {
+    const res = await app.request('http://localhost/api/agents/my-dash-abc1234567/artifacts/dash/pass', { method: 'POST' })
+
+    expect(await res.json()).toEqual({ path: '/api/d/PASS/api/agents/my-dash-abc1234567/artifacts/dash/' })
+    expect(mockMintDashboardPass).toHaveBeenCalledWith({ userId: 'test-user-id', sessionId: 'session-1' }, 'abc1234567', 'dash')
+    expect(mockContainerFetch).not.toHaveBeenCalled()
+  })
+
+  it('answers the readiness HEAD, sends a page to the wrapper, and refuses anything else', async () => {
+    mockContainerFetch.mockResolvedValue(new Response(null))
+    expect((await app.request('http://localhost/api/agents/abc1234567/artifacts/dash/', { method: 'HEAD' })).status).toBe(200)
+    expect(mockContainerFetch).toHaveBeenCalledTimes(1)
+
+    const page = await app.request('http://localhost/api/agents/abc1234567/artifacts/dash/', { headers: { 'sec-fetch-dest': 'document' } })
+    expect(page.status).toBe(302)
+    expect(page.headers.get('location')).toBe('/api/agents/abc1234567/artifacts/dash/view')
+
+    // A request carrying the viewer's sign-in that is not a frame load, e.g. a fetch from the app's origin.
+    const fetched = await app.request('http://localhost/api/agents/abc1234567/artifacts/dash/api/data', { method: 'POST', body: '{}' })
+    expect(fetched.status).toBe(403)
+    expect(mockContainerFetch).toHaveBeenCalledTimes(1)
+    expect(mockMintDashboardPass).not.toHaveBeenCalled()
+  })
+
+  it('serves under a pass with the dashboard mount upstream and the pass runtime in the page', async () => {
+    const passApp = new Hono().all('/api/d/:token/api/agents/:id/artifacts/:artifactSlug/*', (c) =>
+      proxyArtifactRequest(c, { prefix: `/api/d/${c.req.param('token')}`, expiresAt: Date.now() + 60 * 60_000 }))
+    mockContainerFetch.mockResolvedValue(new Response('<html><head></head><body>ok</body></html>', {
+      headers: { 'content-type': 'text/html', location: '/next', 'set-cookie': 'dash=1; Path=/' },
+    }))
+
+    const res = await passApp.request('http://localhost/api/d/PASS/api/agents/abc1234567/artifacts/dash/', {
+      headers: { cookie: 'dash=1' },
+    })
+
+    expect(mockContainerFetch.mock.calls[0]?.[1]?.headers['x-forwarded-prefix']).toBe('/api/agents/abc1234567/artifacts/dash')
+    // No cookies either way: the page has no origin to keep them under.
+    expect(mockContainerFetch.mock.calls[0]?.[1]?.headers).not.toHaveProperty('cookie')
+    expect(res.headers.get('set-cookie')).toBeNull()
+    expect(res.headers.get('location')).toBe('/api/d/PASS/api/agents/abc1234567/artifacts/dash/next')
+    const html = await res.text()
+    expect(html).toContain(DASHBOARD_PASS_EXPIRING_TYPE)
+    expect(html).not.toContain('/api/voice/token')
+    expect(html).toContain('<base data-gamut-dashboard-base href="/api/d/PASS/api/agents/abc1234567/artifacts/dash/">')
   })
 })
 

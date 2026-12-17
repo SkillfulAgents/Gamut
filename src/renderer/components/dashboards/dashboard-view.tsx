@@ -10,6 +10,7 @@ import { addsToDock } from '@renderer/lib/capabilities'
 import { apiFetch } from '@renderer/lib/api'
 import { getRemoteDeploymentUrl } from '@renderer/lib/api-target'
 import { buildDashboardArtifactPath } from '@shared/lib/dashboard-url'
+import { DASHBOARD_PASS_EXPIRING_TYPE } from '@shared/lib/dashboard-dispatch-schema'
 import { AddToDockDialog } from './add-to-dock-dialog'
 import { DashboardDispatchDialog } from './dashboard-dispatch-dialog'
 import { useDashboardDispatch } from './use-dashboard-dispatch'
@@ -412,6 +413,16 @@ export function DashboardView({ agentSlug, dashboardSlug }: DashboardViewProps) 
       setFrameAttempt((attempt) => attempt + 1)
     }
   }, [dashboardRunning, frameLoadedEarly])
+
+  // A dashboard under its pass asks to be reloaded before the pass expires; the remount mints a new one.
+  useEffect(() => {
+    function onMessage(event: MessageEvent) {
+      if (!iframeRef.current?.contentWindow || event.source !== iframeRef.current.contentWindow) return
+      if ((event.data as { type?: unknown } | null)?.type === DASHBOARD_PASS_EXPIRING_TYPE) setFrameAttempt((attempt) => attempt + 1)
+    }
+    window.addEventListener('message', onMessage)
+    return () => window.removeEventListener('message', onMessage)
+  }, [])
 
   useEffect(() => () => {
     if (frameRetryTimerRef.current !== null) window.clearTimeout(frameRetryTimerRef.current)

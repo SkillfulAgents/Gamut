@@ -44,11 +44,11 @@ export function redactBotTokens(text: string): string {
 }
 
 /**
- * A signed file URL's token (`/api/signed-files/<token>`): the path segment is
- * the credential. The token is base64url, a `.`, base64url, so punctuation
+ * A signed file URL's token (`/api/signed-files/<token>`) or a dashboard pass
+ * (`/api/d/<pass>`): the path segment is the credential. The token is base64url, a `.`, base64url, so punctuation
  * after it in prose (a full stop, a closing parenthesis) is left alone.
  */
-const SIGNED_FILE_TOKEN = /(\/api\/signed-files\/)[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?/g
+const SIGNED_FILE_TOKEN = /(\/api\/(?:signed-files|d)\/)[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)?/g
 
 /** The text with every signed file URL's token replaced. */
 export function redactSignedFileTokens(text: string): string {
