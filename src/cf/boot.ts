@@ -15,6 +15,7 @@ import { runDataMigrations } from '@shared/lib/db/data-migrations'
 import { initializeAppState, isAppStateInitialized } from '@shared/lib/app-state'
 import { setBlobStore } from '@shared/lib/blob-store/blob-store'
 import { setImageService } from '@shared/lib/images/image-service'
+import { limitGoogleDriveExports } from '@shared/lib/volumes/google-drive-export-cache'
 import { setRuleRunner } from '@shared/lib/proxy/rules/sandbox'
 import { setUploadByteStore } from '@shared/lib/utils/chunked-upload-bytes'
 import { ensureKeyManager } from '@shared/lib/keys/key-manager'
@@ -177,6 +178,8 @@ async function start(env: Env): Promise<void> {
   setBlobStore(new CloudflareBlobStore(env.HOST_FILES))
   setUploadByteStore(new CloudflareUploadByteStore(env.HOST_FILES))
   setImageService(new CloudflareImageService(env.IMAGES))
+  // An isolate has 128 MB for the app and every object it hosts.
+  limitGoogleDriveExports({ bytes: 16 * 1024 * 1024, parallel: 4 })
   // A Worker starts no child processes: proxy rules run as Dynamic Workers.
   setRuleRunner(createCloudflareRuleRunner(env.RULE_LOADER))
   // The deploy step migrated the database (prepareDeploy); a boot neither migrates nor checks it.

@@ -354,6 +354,27 @@ describe('Google Drive filesystem', () => {
     expect(exportsOf()).toEqual(['GET drive/v3/files/new/export', 'GET drive/v3/files/old/export'])
   })
 
+  it('acts on the older duplicate a listing showed, with nothing remembered of the newer one being too large', async () => {
+    const root1 = [doc('old', 'Plan'), { ...doc('new', 'Plan'), modifiedTime: '2026-10-07T13:00:00Z' }]
+    const exports = { new: new TooLarge(), old: 'readable' }
+    const forgetAll = () => { exportCache = new GoogleDriveExportCache(); googleDriveListingCache.invalidate('account') }
+    serve({ folders: { root1 }, exports })
+    expect(await volume().list('')).toMatchObject([{ name: 'Plan.md' }])
+    forgetAll()
+    expect(await new Response(await (await volume().read('Plan.md')).stream()).text()).toBe('readable')
+    forgetAll()
+    await volume().move('Plan.md', 'Renamed.md')
+    forgetAll()
+    await volume().delete('Plan.md')
+    expect(calls().filter(call => call.startsWith('PATCH'))).toEqual(['PATCH drive/v3/files/old', 'PATCH drive/v3/files/old'])
+  })
+
+  it('exports nothing to find a name only one file has', async () => {
+    serve({ folders: { root1: [doc('d1', 'Plan'), doc('d2', 'Notes')] } })
+    await volume().delete('Plan.md')
+    expect(exportsOf()).toEqual([])
+  })
+
   it('keeps an oversized export hidden if a large listing evicts its cached marker', async () => {
     const hidden = doc('huge', 'Huge')
     await exportCache.learn('account', [{ file: hidden }], async () => 'too-large')
