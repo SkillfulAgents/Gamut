@@ -26,7 +26,7 @@ import {
 import type { ApiAgent } from '@shared/lib/types/api'
 import { agentAvatarSchema, type AgentAvatar } from '@shared/lib/types/agent-avatar'
 import { workspaceAgentDescriptionSchema, workspaceAgentNameSchema } from './agent-identity-schema'
-import { clearAgentCapabilityOverride, getSettings } from '@shared/lib/config/settings'
+import { clearAgentBudgetLimits, clearAgentCapabilityOverride, getSettings } from '@shared/lib/config/settings'
 import type { TeamBrainStored } from '@shared/lib/config/team-brain-schema'
 import {
   agents,
@@ -514,6 +514,7 @@ export async function deleteAgent(slug: string): Promise<boolean> {
   await actor.delete()
   await agents.remove(slug)
   await clearAgentCapabilityOverride(slug)
+  await clearAgentBudgetLimits(slug)
 
   return true
 }

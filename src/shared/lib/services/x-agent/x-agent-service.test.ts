@@ -12,6 +12,11 @@ import * as schema from '../../db/schema'
 import type { AppDatabase } from '../../db/drivers/types'
 import { createTestDatabase, type TestDatabase } from '../../db/testing/create-test-database'
 import type { AgentRole } from '@shared/lib/types/agent'
+import { MessageNotAcceptedError } from '@shared/lib/container/message-dispatch-error'
+import { AgentSpendLimitError } from '@shared/lib/agent-runtime-errors/agent-spend-limit/agent-spend-limit-error'
+import { StartError } from '@shared/lib/agent-actor/delivery-errors'
+import { notAcceptedError } from '@shared/lib/agent-actor/delivery'
+import { captureException } from '@shared/lib/error-reporting'
 
 let testDb: AppDatabase
 let handle: TestDatabase
@@ -198,6 +203,21 @@ describe('caller session invocation references', () => {
     expect(result.ok).toBe(false)
     expect(fakeActor.sessions.recordInvocation).not.toHaveBeenCalled()
     expect(fakeActor.messages.broadcastEvent).not.toHaveBeenCalled()
+  })
+})
+
+describe('a target over its spend limit', () => {
+  const caller = agentXAgentCaller(CALLER_AGENT, 'calling-session')
+  const sentence = 'target reached its $20/day budget.'
+  const refused = () => new MessageNotAcceptedError('rejected', sentence, { cause: new AgentSpendLimitError(sentence) })
+
+  it('x-agent invoke answers 429 with the sentence, for a new session and an existing one', async () => {
+    mockStart.mockRejectedValueOnce(new StartError('create-failed', false, sentence, { cause: refused() }))
+    expect(await invokeAgent(caller, { slug: TARGET, prompt: 'Research the topic' })).toEqual({ ok: false, status: 429, error: sentence })
+
+    mockDeliver.mockRejectedValueOnce(notAcceptedError(refused()))
+    expect(await invokeAgent(caller, { slug: TARGET, prompt: 'Continue', sessionId: SESSION_ID })).toEqual({ ok: false, status: 429, error: sentence })
+    expect(captureException).not.toHaveBeenCalled()
   })
 })
 

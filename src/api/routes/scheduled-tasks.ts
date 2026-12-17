@@ -340,6 +340,8 @@ scheduledTasksRouter.post('/:taskId/run-now', TaskAgentRole('user'), async (c) =
       task: updated,
     }, 201)
   } catch (error) {
+    const runtimeError = findAgentRuntimeError(error)
+    if (runtimeError) return runtimeError.toHttpResponse()
     console.error('Failed to run scheduled task now:', error)
     return c.json({ error: 'Failed to run scheduled task' }, 500)
   }

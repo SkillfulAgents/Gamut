@@ -281,7 +281,7 @@ async function deliverCoalescedMessages(
     try {
       // An append coalesced during recovery stays an append: it must not
       // become a turn of its own now.
-      await client.sendMessage(sessionId, message.text, message.uuid, { shouldQuery: message.shouldQuery ?? true })
+      await client.sendMessage(sessionId, message.text, message.uuid, { shouldQuery: message.shouldQuery ?? true, continuesAdmittedTurn: true })
     } catch (error) {
       captureException(error, {
         tags: { area: 'container', op: 'runtime.recovery.deliverCoalesced' },
@@ -318,7 +318,7 @@ async function resumeSessions(
           await deps.subscribeToSession(sessionId, client, sessionId)
           if (!stillWanted()) return false
         }
-        await client.sendMessage(sessionId, plan.resumePrompt, randomUUID(), { shouldQuery: true })
+        await client.sendMessage(sessionId, plan.resumePrompt, randomUUID(), { shouldQuery: true, continuesAdmittedTurn: true })
         const coalesced = deps.takeCoalescedUserMessages(sessionId)
         deps.markRecovered([sessionId])
         await deliverCoalescedMessages(deps, client, sessionId, coalesced)

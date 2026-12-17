@@ -19,6 +19,8 @@ export interface SendMessageOptions extends RuntimeOptions {
   shouldQuery?: boolean
   /** Internal: a queued message keeps the active turn configuration. */
   preserveRuntime?: boolean
+  /** Internal: recovery carries on a turn the spend limits already admitted, so they do not refuse it. */
+  continuesAdmittedTurn?: boolean
   /** Keep an automated session in its automated runtime class for agent-originated follow-ups. */
   isAutomated?: boolean
   /**

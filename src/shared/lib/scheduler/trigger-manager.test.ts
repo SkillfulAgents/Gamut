@@ -1,4 +1,12 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { MessageNotAcceptedError } from '@shared/lib/container/message-dispatch-error'
+import { AgentSpendLimitError } from '@shared/lib/agent-runtime-errors/agent-spend-limit/agent-spend-limit-error'
+
+const mockCaptureException = vi.fn()
+vi.mock('@shared/lib/error-reporting', async (original) => ({
+  ...await original<typeof import('@shared/lib/error-reporting')>(),
+  captureException: (...args: unknown[]) => mockCaptureException(...args),
+}))
 
 // ============================================================================
 // Mocks
@@ -426,6 +434,24 @@ describe('TriggerManager', () => {
       const results = await startAndDeliver([event('whe_1', 'ti_abc', 'X')])
 
       expect(results).toEqual(new Map([['whe_1', 'accepted']]))
+    })
+
+    it('settles events refused by the spend limit without reporting a crash', async () => {
+      mockGetWebhookTriggersByComposioId.mockResolvedValue([{
+        id: 'trigger_1',
+        agentSlug: 'test-agent',
+        composioTriggerId: 'ti_abc',
+        prompt: 'Test',
+        status: 'active',
+        fireCount: 0,
+      }])
+      mockCreateSession.mockRejectedValue(new MessageNotAcceptedError('rejected', 'over', { cause: new AgentSpendLimitError('over') }))
+
+      const results = await startAndDeliver([event('whe_1', 'ti_abc', 'X')])
+
+      expect(results).toEqual(new Map([['whe_1', 'accepted']]))
+      expect(mockRegisterSession).not.toHaveBeenCalled()
+      expect(mockCaptureException).not.toHaveBeenCalled()
     })
 
     it('settles each trigger group separately', async () => {

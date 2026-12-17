@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
-import { resolveAppLinkContext, resolvePublicAppBaseUrl, withSessionUrl } from './app-link'
+import { resolveAppLinkContext, resolvePublicAppBaseUrl, spendLimitNotice, withSessionUrl } from './app-link'
 
 const settings = vi.hoisted(() => ({ auth: { trustedOrigins: [] as string[] } }))
 vi.mock('@shared/lib/config/settings', () => ({ getSettings: async () => settings }))
@@ -154,5 +154,17 @@ describe('resolvePublicAppBaseUrl', () => {
   it('supports a direct local request without proxy headers', async () => {
     vi.stubEnv('HOST_PUBLIC_URL', '')
     expect(await resolvePublicAppBaseUrl('http://localhost:3000/path')).toBe('http://localhost:3000')
+  })
+})
+
+describe('spendLimitNotice', () => {
+  const desktop = { isDesktop: true, url: 'superagent://agent/sales' }
+  it('names the cause and links to the session, without an amount', () => {
+    const text = spendLimitNotice(desktop, 's1')
+    expect(text).toBe("The agent has reached its spend limit, so it can't take new messages right now. Open Gamut on your desktop to continue: superagent://agent/sales/sessions/s1")
+    expect(text).not.toMatch(/\$/)
+  })
+  it('leaves the desktop link out of an email', () => {
+    expect(spendLimitNotice(desktop, 's1', { mail: true })).toBe("The agent has reached its spend limit, so it can't take new messages right now. Open Gamut on your desktop to continue.")
   })
 })

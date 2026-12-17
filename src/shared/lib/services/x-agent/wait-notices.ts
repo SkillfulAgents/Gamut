@@ -14,6 +14,7 @@ import { background } from '@shared/lib/background'
 import { isBackgroundWorkInitialized, taskManager } from '@shared/lib/background-work'
 import type { SessionTurnOutcome } from '@shared/lib/container/session-turn-outcome-schema'
 import { captureException } from '@shared/lib/error-reporting'
+import { spendLimitRefusal } from '@shared/lib/agent-runtime-errors/agent-spend-limit/agent-spend-limit-error'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { WAKE_RETRY_WINDOW_MS } from '@shared/lib/scheduler/agent-cron-schema'
 import { withClaim } from '@shared/lib/scheduler/wake-delivery'
@@ -323,7 +324,7 @@ async function deliverWait(id: string, verdict: CalleeVerdict | undefined, heard
           try {
             if (!(await deliver(pauseNotice(on, callee?.name, fresh, verdict.resumesAt, reply?.content)))) return
           } catch (error) {
-            captureException(error, { tags: { area: 'x-agent', op: 'wait-notice' }, extra: { waitId: id } })
+            if (!spendLimitRefusal(error)) captureException(error, { tags: { area: 'x-agent', op: 'wait-notice' }, extra: { waitId: id } })
             const failure = deliveryFailure(error)
             // Certainly not sent: its causes stay unnoted and the sweep tries again, for a window. Refused or possibly sent: noted, never sent twice.
             if ((!failure || failure.code === 'unavailable') && (await retryInWindow(wait))) return
@@ -378,7 +379,8 @@ async function calleeReply(wait: SessionWait, options: { attempts?: number } = {
 
 /** Under the claim: what a failed send leaves, by what the delivery says about it. */
 async function afterFailedSend(wait: SessionWait, error: unknown): Promise<void> {
-  captureException(error, { tags: { area: 'x-agent', op: 'wait-notice' }, extra: { waitId: wait.id } })
+  // A spend limit refusal is final and expected: no crash report.
+  if (!spendLimitRefusal(error)) captureException(error, { tags: { area: 'x-agent', op: 'wait-notice' }, extra: { waitId: wait.id } })
   const failure = deliveryFailure(error)
   // The waiter may have the notice: it is not sent twice.
   if (failure?.accepted === 'unknown') {

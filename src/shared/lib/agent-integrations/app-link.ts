@@ -64,3 +64,21 @@ export function withSessionUrl(
   const base = appLink.url.replace(/\/+$/, '')
   return { ...appLink, url: `${base}/sessions/${encodeURIComponent(sessionId)}` }
 }
+
+/**
+ * What an integration tells whoever wrote in when the agent's spend limit
+ * refused the message. The sender may not be one of the agent's users, so it
+ * names the cause, not the limit or the window.
+ */
+export function spendLimitNotice(appLink: AppLinkContext, sessionId: string | undefined, { mail = false } = {}): string {
+  // The desktop's own scheme is no use in a mail client, which strips or cannot open it.
+  const link = mail && appLink.isDesktop ? { ...appLink, url: null } : withSessionUrl(appLink, sessionId)
+  return `The agent has reached its spend limit, so it can't take new messages right now.${continueInApp(link)}`
+}
+
+/** The close of a notice that sends the person to the app to carry on. */
+export function continueInApp(appLink?: AppLinkContext): string {
+  const isDesktop = appLink?.isDesktop ?? true // no-context fallback = current behavior
+  const url = appLink?.url ?? null
+  return ` Open Gamut${isDesktop ? ' on your desktop' : ''} to continue${url ? `: ${url}` : '.'}`
+}

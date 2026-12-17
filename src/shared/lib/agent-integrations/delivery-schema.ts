@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { AGENT_SPEND_LIMIT } from '../agent-runtime-errors/agent-spend-limit/agent-spend-limit-error'
 
 export const sessionReferenceSchema = z.record(z.string(), z.string())
 
@@ -17,7 +18,9 @@ export const deliveryEnvelopeSchema = z.object({
   event: z.object({ type: z.literal('input'), id: z.string().min(1), externalId: z.string().min(1), timestamp: z.coerce.date(), payload: z.json() }),
   route: z.object({ externalId: z.string().min(1), displayName: z.string().optional(), interactionId: z.string().optional(),
     replyTarget: z.record(z.string(), z.string()).optional(), sessionReference: sessionReferenceSchema.optional(),
-    action: z.enum(['run', 'reset', 'ignore']), notice: z.string().optional() }),
+    action: z.enum(['run', 'reset', 'ignore']), notice: z.string().optional(),
+    /** Why the agent refused the input for good; its failure notice names the cause instead of the generic text. */
+    refusal: z.literal(AGENT_SPEND_LIMIT).optional() }),
 })
 
 export class InvalidDeliveryEnvelope extends Error {}

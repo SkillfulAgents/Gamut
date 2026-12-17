@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { agentBudgetLimitsSchema } from '../config/agent-budget-schema'
 
 export interface UsageByAgent {
   agentSlug: string
@@ -32,5 +33,5 @@ export interface SessionUsageTotals {
   usageIncomplete: boolean
 }
 
-/** GET /api/agents/:id/budget: the agent's spend in each rolling window. */
-export const agentBudgetSchema = z.object({ spend: z.object({ day: z.number(), week: z.number(), '30d': z.number() }) })
+/** GET /api/agents/:id/budget: the agent's spend in each rolling window, and its limits. */
+export const agentBudgetSchema = z.object({ spend: z.object({ day: z.number(), week: z.number(), '30d': z.number() }), limits: agentBudgetLimitsSchema })

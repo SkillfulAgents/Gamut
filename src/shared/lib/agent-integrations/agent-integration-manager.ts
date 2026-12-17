@@ -1,6 +1,8 @@
 import { auditRuleDecision } from '@shared/lib/proxy/rules/audit-events'
 import { IntegrationDeliveryQueue, DeliveryCancelled, PermanentDeliveryError, type DeliveryAttempt } from './delivery-queue'
 import { hasOutboundSessionState, parseDeliveryEnvelope } from './delivery-schema'
+import { resolveAppLinkContext, spendLimitNotice } from './app-link'
+import { EMAIL_PROVIDER } from '../email-integrations/config-schema'
 import type { DeliveryRecord } from './delivery-store'
 import { syncRemoteMcpAgents } from '../services/connection-sync-service'
 /**
@@ -198,6 +200,8 @@ export class AgentIntegrationManager implements Service {
       await this.deliveries.cancel(row.integrationId, route.externalId)
       throw new DeliveryCancelled()
     }
+    const refusal = route.refusal && spendLimitNotice(await resolveAppLinkContext(integration.agentSlug),
+      row.sessionId ?? undefined, { mail: integration.provider === EMAIL_PROVIDER })
     // Rotation does not invalidate a failure's original reply destination.
     // Explicit resets/revocations cancel the durable rows themselves.
     await beforeSend()
@@ -205,7 +209,7 @@ export class AgentIntegrationManager implements Service {
     await connector.deliver(context, { type: 'message', inputId: row.eventId,
       text: row.state === 'uncertain'
         ? 'I could not confirm whether your message reached the agent, so I have not sent it again. Please check the conversation before retrying.'
-        : 'I could not deliver your message to the agent after retrying. Please try again.' })
+        : refusal || 'I could not deliver your message to the agent after retrying. Please try again.' })
   }
 
   // Integration-level: one connector per integration

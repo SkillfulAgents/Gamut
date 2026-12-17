@@ -59,7 +59,7 @@ describe('connection replacement notification', () => {
         sessionId,
         content: expect.stringMatching(/^\[SYSTEM\] Connection to "Slack" was replaced\./),
         uuid: expect.any(String),
-        options: { shouldQuery: true },
+        options: { shouldQuery: true, continuesAdmittedTurn: true },
       })
     }
     const message = mocks.deliver.mock.calls[0][0].content as string
@@ -107,7 +107,7 @@ describe('connection replacement notification', () => {
     if (failure === 'unacknowledged') mocks.stop.mockResolvedValueOnce({ path: 'interrupted', interrupted: false, processKept: false, escalated: false })
     if (failure === 'send') mocks.deliver.mockRejectedValueOnce(new Error('send failed'))
     expect(await finishConnectionReplacement(change, release)).toEqual({ liveRefresh: true, sessionNotification: false })
-    expect(mocks.deliver).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session-2', options: { shouldQuery: true } }))
+    expect(mocks.deliver).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'session-2', options: { shouldQuery: true, continuesAdmittedTurn: true } }))
     expect(release).toHaveBeenCalledOnce()
   })
 })

@@ -33,6 +33,7 @@ import { captureRendererException } from './error-reporting'
 import { resolveAgentRuntimeErrorPreview } from '@shared/lib/agent-runtime-errors/previews'
 import { AgentRuntimeRequestError } from '@shared/lib/agent-runtime-errors/agent-runtime-request-error'
 import { PROVIDER_RECONNECT_REQUIRED } from '@shared/lib/agent-runtime-errors/provider-reconnect-required/provider-reconnect-required-error'
+import { AGENT_SPEND_LIMIT } from '@shared/lib/agent-runtime-errors/agent-spend-limit/agent-spend-limit-error'
 
 // Type the meta fields the global handlers read. Augmenting `Register` makes
 // `mutation.options.meta` / `query.meta` strongly typed everywhere.
@@ -73,7 +74,10 @@ function messageFromError(error: unknown): string {
 
 /** Exported for unit tests. Report to Sentry, then toast unless opted out. */
 export function handleMutationError(error: unknown, meta?: MutationMeta): void {
-  captureRendererException(error, { tags: { source: 'mutation' } })
+  // A spend limit refusal is the agent working as configured, not a failure to report.
+  if (!(error instanceof AgentRuntimeRequestError && error.code === AGENT_SPEND_LIMIT)) {
+    captureRendererException(error, { tags: { source: 'mutation' } })
+  }
   if (meta?.skipGlobalErrorToast) return
   if (meta?.agentRuntimeErrorsShownInline && resolveAgentRuntimeErrorPreview(error)) return
   toast.error(meta?.errorMessage ?? messageFromError(error))

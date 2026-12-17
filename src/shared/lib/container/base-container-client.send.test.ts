@@ -1,11 +1,21 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BaseContainerClient } from './base-container-client'
 import { MessageNotAcceptedError } from './message-dispatch-error'
+import { spendLimitRefusal } from '../agent-runtime-errors/agent-spend-limit/agent-spend-limit-error'
 import * as settings from '../config/settings'
 import * as providerRuntime from '../llm-provider/connection-runtime'
 import type { ContainerInfo } from './types'
 const hostToken = vi.hoisted(() => ({ reads: 0 }))
 vi.mock('./host-token-store', () => ({ getOrCreateHostToken: () => { hostToken.reads++; return 'test-host-token' } }))
+const budget = vi.hoisted(() => ({ over: false, gate: vi.fn() }))
+// The gate's own sums and limits are tested in agent-spend-service.test.ts; here, which sends it guards.
+vi.mock('../services/agent-spend-service', async () => {
+  const { AgentSpendLimitError } = await import('../agent-runtime-errors/agent-spend-limit/agent-spend-limit-error')
+  return { assertWithinBudget: async (...args: unknown[]) => {
+    budget.gate(...args)
+    if (budget.over) throw new MessageNotAcceptedError('rejected', 'over', { cause: new AgentSpendLimitError('over') })
+  } }
+})
 vi.mock('../config/settings', () => ({ getSettings: () => ({}), getModelCatalogSettings: () => ({}), getAgentCapabilitySettings: () => ({ subagents: 'allow', workflows: 'allow' }), getGlobalInstructions: () => '' }))
 // These tests isolate HTTP acceptance evidence; provider persistence has its
 // own database-backed coverage in base-container-client.llm-provider.test.ts.
@@ -149,6 +159,44 @@ describe('runtime handoff rejection evidence', () => {
     const failure = await new Client().sendMessage('session', 'message').catch(error => error)
     expect(failure).toBeInstanceOf(Error)
     expect(failure).not.toBeInstanceOf(MessageNotAcceptedError)
+  })
+})
+describe('spend limit gate', () => {
+  beforeEach(() => { budget.over = true })
+  afterEach(() => { budget.over = false })
+  const ok = () => vi.fn(async (url: string) => url.endsWith('/sessions') || url.endsWith('/transcript-only')
+    ? Response.json({ id: 'created-session' }, { status: 201 })
+    : Response.json({ ok: true }))
+
+  it('refuses a new session over the limit before any HTTP', async () => {
+    const fetch = ok(); vi.stubGlobal('fetch', fetch)
+    budget.gate.mockClear()
+    const error = await new Client().createSession({ initialMessage: 'go' }).catch((e: unknown) => e)
+    expect(budget.gate).toHaveBeenCalledWith(expect.anything(), 'test')
+    expect(error).toMatchObject({ reason: 'rejected' })
+    expect(spendLimitRefusal(error)).not.toBeNull()
+    expect(fetch).not.toHaveBeenCalled()
+  })
+  it.each([
+    ['a new turn', {}],
+    ['a follow-up queued into a running turn', { preserveRuntime: true }],
+  ])('refuses a send over the limit before any HTTP: %s', async (_case, options) => {
+    const fetch = ok(); vi.stubGlobal('fetch', fetch)
+    const error = await new Client().sendMessage('session', 'more', undefined, options).catch((e: unknown) => e)
+    expect(spendLimitRefusal(error)).not.toBeNull()
+    expect(fetch).not.toHaveBeenCalled()
+  })
+  it('lets an append through over the limit', async () => {
+    vi.stubGlobal('fetch', ok())
+    await expect(new Client().sendMessage('session', 'note', undefined, { shouldQuery: false })).resolves.toBeDefined()
+  })
+  it('lets a transcript-only create through over the limit', async () => {
+    vi.stubGlobal('fetch', ok())
+    await expect(new Client().createSession({ initialMessage: 'receipt', initialShouldQuery: false })).resolves.toMatchObject({ id: 'created-session' })
+  })
+  it('lets recovery and connection-replacement sends through over the limit, since they carry on an admitted turn', async () => {
+    vi.stubGlobal('fetch', ok())
+    await expect(new Client().sendMessage('session', 'resume', undefined, { shouldQuery: true, continuesAdmittedTurn: true })).resolves.toBeDefined()
   })
 })
 describe('deleteSession', () => {

@@ -35,6 +35,7 @@ import { getNextCronTime } from '@shared/lib/services/schedule-parser'
 import { getSecretEnvVars } from '@shared/lib/services/secrets-service'
 import { agentExists } from '@shared/lib/services/agent-service'
 import { captureException } from '@shared/lib/error-reporting'
+import { spendLimitRefusal } from '@shared/lib/agent-runtime-errors/agent-spend-limit/agent-spend-limit-error'
 import { background } from '@shared/lib/background'
 import { PassTask, Task, taskManager, type Service, type TaskContext, type TaskResult } from '@shared/lib/background-work'
 import { AGENT_CRON_TASK_TYPE, WAKE_RETRY_WINDOW_MS, agentCronPayloadSchema, type AgentCronPayload } from './agent-cron-schema'
@@ -216,18 +217,22 @@ class TaskScheduler implements Service {
       // Attribute to task creator (baked into ANTHROPIC token on cold start).
       return await runWithOptionalUser(task.createdByUserId, () => this.executeTaskInner(task))
     } catch (error) {
+      // A spend limit refusal is final and expected: no crash report, and a wake is not held to retry it.
+      const refused = !!spendLimitRefusal(error)
       console.error(
         `[TaskScheduler] Failed to execute task ${task.id}:`,
         error
       )
-      captureException(error, {
-        tags: { component: 'task-scheduler', phase: 'execute-task' },
-        extra: { taskId: task.id, agentSlug: task.agentSlug, isRecurring: task.isRecurring },
-      })
+      if (!refused) {
+        captureException(error, {
+          tags: { component: 'task-scheduler', phase: 'execute-task' },
+          extra: { taskId: task.id, agentSlug: task.agentSlug, isRecurring: task.isRecurring },
+        })
+      }
       // For recurring tasks, schedule the next attempt without recording an
       // execution: lastSessionId keeps pointing at the previous run so the
       // overlap guard stays armed. For one-time tasks, mark as failed.
-      if (!task.isRecurring && task.resumeSessionId &&
+      if (!refused && !task.isRecurring && task.resumeSessionId &&
           Date.now() - task.nextExecutionAt.getTime() < WAKE_RETRY_WINDOW_MS) {
         // Session wakes stay pending on transient failure so their wakeup retries
         // them; they only fail once overdue past the retry window.

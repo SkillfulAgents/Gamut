@@ -13,6 +13,7 @@ import { ConfigDocError, type ConfigDocErrorCode, type ConfigDocId } from './con
 import { DeliveryError, StartError, type DeliveryErrorCode, type StartErrorCode } from './delivery-errors'
 import { MessageNotAcceptedError } from '@shared/lib/container/message-dispatch-error'
 import { ContainerNotFoundError } from '@shared/lib/container/types'
+import { AgentSpendLimitError } from '@shared/lib/agent-runtime-errors/agent-spend-limit/agent-spend-limit-error'
 import { LlmProviderNotFoundError } from '@shared/lib/agent-runtime-errors/llm-provider-not-found/llm-provider-not-found-error'
 import { ProviderReconnectRequiredError } from '@shared/lib/agent-runtime-errors/provider-reconnect-required/provider-reconnect-required-error'
 import { ProviderRefreshUnavailableError } from '@shared/lib/agent-runtime-errors/provider-refresh-unavailable/provider-refresh-unavailable-error'
@@ -77,6 +78,7 @@ const REVIVERS: Record<string, Reviver> = {
     new MessageNotAcceptedError(f.reason as MessageNotAcceptedError['reason'], message, { cause }),
   ContainerNotFoundError: (_f, message) => new ContainerNotFoundError(message),
   LlmProviderNotFoundError: () => new LlmProviderNotFoundError(),
+  AgentSpendLimitError: (_f, message, cause) => new AgentSpendLimitError(message, { cause }),
   ProviderReconnectRequiredError: (_f, message, cause) => new ProviderReconnectRequiredError(message, { cause }),
   ProviderRefreshUnavailableError: (_f, message, cause) => new ProviderRefreshUnavailableError(message, { cause }),
   // A write too large to take: upload routes answer it as 413, with its message.

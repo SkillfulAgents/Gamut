@@ -6,6 +6,7 @@
 
 import { pickRuntimeOptions, type RuntimeOptionsPatch } from '@shared/lib/container/runtime-options'
 import { apiFetch } from '@renderer/lib/api'
+import { readAgentRuntimeError } from '@shared/lib/agent-runtime-errors/agent-runtime-request-error'
 import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { ApiScheduledTask } from '@shared/lib/types/api'
 import {
@@ -163,7 +164,7 @@ export function useRunScheduledTaskNow() {
       const res = await apiFetch(`/api/scheduled-tasks/${taskId}/run-now`, {
         method: 'POST',
       })
-      if (!res.ok) throw new Error('Failed to run scheduled task')
+      if (!res.ok) throw await readAgentRuntimeError(res, 'Failed to run scheduled task')
       return res.json() as Promise<{ sessionId: string; agentSlug: string; task: ApiScheduledTask }>
     },
     onSuccess: (data, variables) => {
