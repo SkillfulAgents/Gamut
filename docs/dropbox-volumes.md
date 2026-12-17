@@ -110,8 +110,8 @@ agent identity and do not create agent logs.
   root mutations, and traversal paths are refused.
 - File renames can replace an existing file (including Git lock files and editor
   saves). Under the namespace lock, the destination is moved to a unique sibling
-  backup, the source is moved into place, then the backup is deleted using its
-  revision. A failed source move attempts to restore the destination; rollback
+  backup, the source is moved into place, then the backup is deleted using the
+  revision its move gave it (Dropbox changes a file's revision on a move). A failed source move attempts to restore the destination; rollback
   never overwrites a concurrent external replacement. A failed rollback or
   cleanup retains the `.gamut-rename-<uuid>` backup for recovery. Occupied folders
   are not replaced. Dropbox has no atomic rename-overwrite: external readers can

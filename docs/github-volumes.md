@@ -67,6 +67,7 @@ A branch that cannot be read shows `Sync stopped` too; it clears once the branch
 A write merges three ways against the first version that mount was served since its last write, or what it last sent, so a teammate's change pulled meanwhile survives.
 A container start begins that record afresh, since the new mount holds nothing the old one read.
 The same holds when a pull meets a path with unpushed changes.
+The same bytes sent again by a mount that has not read the file since are an upload already applied, unless the file was deleted meanwhile: then the write makes it again.
 Overlapping lines become conflict markers labelled with how to resolve them, and the agent gets a hint when it reads or edits the file.
 rclone reads each upload's entry back and treats any other size as corruption: it would delete the file and send its own bytes again, undoing the merge.
 So once a write is stored merged or marked, that mount's stat of the file shows the size it sent, dated a second earlier, until it reads the file again or its container restarts (at most an hour, as long as rclone keeps a written file's bytes); a rename carries this to the new path.

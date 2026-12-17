@@ -377,8 +377,11 @@ function renameFixture(fail?: (endpoint: string, args: Record<string, string>, f
       const source = files.get(args.from_path)
       if (!source) throw new WorkspaceFileError('not-found')
       if (files.has(args.to_path)) throw new WorkspaceFileError('already-exists')
-      files.set(args.to_path, source)
+      // Dropbox gives a moved file a new revision.
+      const moved = { ...source, name: args.to_path.split('/').at(-1), rev: `${source.rev}-moved` }
+      files.set(args.to_path, moved)
       files.delete(args.from_path)
+      return Response.json({ metadata: moved })
     }
     if (endpoint === 'delete_v2') {
       if (files.get(args.path)?.rev !== args.parent_rev) throw new WorkspaceFileError('already-exists')
