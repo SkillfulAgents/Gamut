@@ -178,7 +178,7 @@ export class CloudflareAgentActor implements AgentActor {
     rename: this.rpc('sessions.rename'),
     delete: this.rpc('sessions.delete'),
     deleteMany: this.rpc('sessions.deleteMany'),
-    isSideChat: this.rpc('sessions.isSideChat'),
+    threadBinding: this.rpc('sessions.threadBinding'),
     metadata: this.rpc('sessions.metadata'),
     readMetadata: this.rpc('sessions.readMetadata'),
     exportMetadata: this.rpc('sessions.exportMetadata'),

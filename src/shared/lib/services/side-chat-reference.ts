@@ -128,7 +128,7 @@ export async function prepareReference(actor: AgentOperations, parent: string, m
 
 /** Verify the exact posted message on every page, including continuation reads. */
 export async function readSharedSideChat(actor: AgentOperations, parent: string, messageUuid: string, before?: string) {
-  if (!(await actor.sessions.isKnown(parent))) return null
+  if (!(await actor.sessions.isKnown(parent, { excludeSideChats: false }))) return null
   const meta = await actor.sessions.metadata(parent)
   const row = await actor.messages.findLastEntry(parent, { kind: 'user', uuid: messageUuid, includeMerged: true })
   if (

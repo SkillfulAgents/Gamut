@@ -65,7 +65,7 @@ beforeAll(async () => {
   // no live actor here, so the registry answers for one known session.
   const { agentRegistry } = await import('@shared/lib/agent-actor/registry')
   vi.spyOn(agentRegistry, 'get').mockReturnValue({
-    sessions: { isKnown: async (id: string) => id === KNOWN_SESSION },
+    sessions: { isKnown: async (id: string, options: { excludeSideChats: boolean }) => options.excludeSideChats && id === KNOWN_SESSION },
   } as ReturnType<typeof agentRegistry.get>)
   app = new Hono()
   app.use('/api/agents/*', Authenticated())

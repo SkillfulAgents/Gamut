@@ -53,7 +53,7 @@ export async function forkSession(
   const actor = await agents.require(slug)
 
   const [known, metadataMap] = await Promise.all([
-    actor.sessions.isKnown(sourceId),
+    actor.sessions.isKnown(sourceId, { excludeSideChats: false }),
     actor.sessions.readMetadata(),
   ])
   const metadata = Object.hasOwn(metadataMap, sourceId) ? metadataMap[sourceId] : null

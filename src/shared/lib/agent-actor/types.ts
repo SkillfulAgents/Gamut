@@ -395,7 +395,7 @@ export interface SessionOps {
   /** `sessionExists` */
   exists(sessionId: string): Promise<boolean>
   /** `sessionIsKnown` */
-  isKnown(sessionId: string, options?: { excludeSideChats?: boolean }): Promise<boolean>
+  isKnown(sessionId: string, options: { excludeSideChats: boolean }): Promise<boolean>
   /** `isSessionRegistered` */
   isRegistered(sessionId: string): Promise<boolean>
   /** `registerSession` */
@@ -409,8 +409,8 @@ export interface SessionOps {
    * Active sessions and sessions whose release cannot be confirmed are kept. Returns the ids deleted.
    */
   deleteMany(sessionIds: string[], inactiveBefore?: number): Promise<string[]>
-  /** Keep child transcript paths private without transferring metadata over RPC. */
-  isSideChat(sessionId: string): Promise<boolean>
+  /** Only the child binding crosses the actor boundary on guarded requests. */
+  threadBinding(sessionId: string): Promise<SessionMetadata['sideChat']>
   /** `getSessionMetadata` */
   metadata(sessionId: string): Promise<SessionMetadata | null>
   /** `readSessionMetadata` — optionally restricted to the side chats of one parent. */

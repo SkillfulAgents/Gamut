@@ -39,7 +39,7 @@ routes.post('/resolve', async (c) => {
   // session is still a 404 whatever the other reads did, and the first failure
   // in that order is still the one reported.
   const [known, metadataRead, preferencesRead, settingsRead] = await Promise.allSettled([
-    actor.sessions.isKnown(input.sessionId),
+    actor.sessions.isKnown(input.sessionId, { excludeSideChats: false }),
     actor.sessions.metadata(input.sessionId),
     actor.config.get('preferences'),
     // One settings read per callback: the selection and the runtime use it.

@@ -92,7 +92,7 @@ sequential.post('/resolve', async function sequentialResolve(c) {
   const input = parsed.data
   const slug = c.get('agentSlug' as never) as string
   const actor = await agents.require(slug)
-  if (!(await actor.sessions.isKnown(input.sessionId)))
+  if (!(await actor.sessions.isKnown(input.sessionId, { excludeSideChats: false })))
     return c.json({ error: 'Session not found' }, 404)
   const metadata = await actor.sessions.metadata(input.sessionId)
   const preferences = await actor.config.get('preferences')

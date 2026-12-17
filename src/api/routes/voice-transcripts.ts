@@ -13,7 +13,7 @@ router.use('*', Authenticated(), ResolveAgent(), AgentUser(), limitJsonBody(64 *
 router.use('*', async (c, next) => {
   const parsed = transcriptSessionIdSchema.safeParse(c.req.param('sessionId'))
   if (!parsed.success) return c.json({ error: 'Invalid session id' }, 400)
-  if (!await getResolvedAgent(c).sessions.isKnown(parsed.data)) return c.json({ error: 'Session not found' }, 404)
+  if (!await getResolvedAgent(c).sessions.isKnown(parsed.data, { excludeSideChats: true })) return c.json({ error: 'Session not found' }, 404)
   await next()
 })
 router.post('/', async c => {
