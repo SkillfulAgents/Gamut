@@ -29,12 +29,8 @@ vi.mock('@shared/lib/agent-actor', () => ({
         }),
         messages: { findLastEntry: findReference, sideChatTurns: readTurns },
         sessions: {
-          summary: async () => ({
-            metadata: own(),
-            sessionIds: Object.keys(own()).filter(id => !own()[id].sideChat && !own()[id].registeredOnly),
-          }),
           metadata: async (id: string) => own()[id],
-          readMetadata: async (parent: string) => Object.fromEntries(Object.entries(own()).filter(([, row]) =>
+          readMetadata: async (parent?: string) => parent === undefined ? own() : Object.fromEntries(Object.entries(own()).filter(([, row]) =>
             typeof row.sideChat === 'object' && row.sideChat.parentSessionId === parent)),
           isKnown: async (id: string, opts?: { excludeSideChats: boolean }) => Object.hasOwn(own(), id) && !(opts?.excludeSideChats && own()[id].sideChat),
           exists: async (id: string) => Object.hasOwn(own(), id) && !own()[id].registeredOnly,
@@ -87,11 +83,12 @@ describe('authentication', () => {
 })
 
 describe('GET /', () => {
-  it('keeps side chats out of history and ordinary management operations', async () => {
-    agents.sessions.agent.child = { sideChat: true, name: 'Hidden question' }
+  it('includes the caller’s own thread names without granting ordinary rename or delete', async () => {
+    agents.sessions.agent.child = { sideChat: true, name: 'Pricing question' }
     const index = await (await call('GET', '')).json()
-    expect(index.sessionIds).not.toContain('child')
-    expect(index.names).not.toHaveProperty('child')
+    expect(index.names.child).toBe('Pricing question')
+    const other = await (await call('GET', '', undefined, 'other-token')).json()
+    expect(other.names).not.toHaveProperty('child')
     expect((await call('PATCH', '/child', { name: 'Ordinary' })).status).toBe(404)
     expect((await call('DELETE', '/child')).status).toBe(404)
     expect(agents.renamed).toEqual([])
@@ -103,14 +100,12 @@ describe('GET /', () => {
 
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({
-      sessionIds: ['s1', 's2', 'running', 'waiting'],
       names: { s1: 'Quarterly numbers', running: 'In progress', pending: 'Not started' },
     })
   })
 
   it('answers each agent its own', async () => {
     expect(await (await call('GET', '', undefined, 'other-token')).json()).toEqual({
-      sessionIds: ['s1', 'theirs'],
       names: { s1: 'Another agent\'s session', theirs: 'Private' },
     })
   })

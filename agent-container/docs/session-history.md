@@ -5,15 +5,17 @@ Read this guide when the user refers to something from an earlier conversation
 page", "you already wrote that script" — or when you want to check what you did
 before repeating work.
 
-Use the history helpers to search earlier sessions in this container.
-Threads are separate. For a thread shared in a message, see
-[Reading a shared thread](#reading-a-shared-thread).
+Your local history includes conversations where you participated in a thread.
+A fork can repeat earlier messages from the main session. Check where a turn
+originated before treating two matches as separate conversations. For the
+teammate discussion behind a thread link, see [Reading a shared thread](#reading-a-shared-thread).
 
 ## Do Not Use the Cross-Agent Tools For This
 
 `mcp__agents__get_agent_sessions` and `mcp__agents__get_agent_session_transcript`
 read **other** agents' sessions. They cannot see your own, they cost a user
-approval, and reaching for them here is the common wrong turn. Use the local history helpers instead.
+approval, and reaching for them here is the common wrong turn. Your own history
+is files. Read the files.
 
 ## Where Sessions Live
 
@@ -77,7 +79,7 @@ python3 /opt/gamut/bin/list-sessions.py --json --limit 100
 ```
 
 One row per session, newest activity first: timestamp (UTC, like the timestamps
-inside a transcript), session id, size, and a headline — the name the session has in the app, or the first user message when it has none. The app supplies the names and the list of sessions available for history. Both helpers leave out threads, even for an exact ID or a full read. Use the command attached to the shared thread. If the app is unavailable, retry later.
+inside a transcript), session id, size, and a headline — the name the session has in the app, or the first user message when it has none. The app keeps the names, not the workspace, so the helper asks it for them; if the app cannot be reached it says so and shows first messages.
 `--grep` searches what was said — user and agent turns, not tool calls, tool
 results, or thinking — keeps only the sessions that match, and ranks them by
 hit count with the count shown — the fastest way from "we discussed X" to a
@@ -85,7 +87,7 @@ session id. Trust that ranking rather than counting matches yourself: a common
 word turns up in nearly every session, and the hit count is what separates the
 conversation about X from the ones that merely mention it. If a term only ever
 appeared inside tool traffic (a file you read, a command you ran), it will not
-match here. Use `read-session.py <id> --full` for the relevant session.
+match here — fall back to raw `grep` across the transcripts (see below).
 `--sort started --oldest-first` walks the history forwards instead, for "what
 have we worked on so far".
 
@@ -124,7 +126,7 @@ python3 /opt/gamut/bin/manage-session.py rename <session-id> Pricing decision, f
 python3 /opt/gamut/bin/manage-session.py delete <session-id>
 ```
 
-Both take the full session id and go through the app, which is where a
+These commands manage main sessions only. Both take the full session id and go through the app, which is where a
 session's name lives. A rename shows in the app at once. A delete removes the
 transcript and everything the app keeps about the session, and cannot be
 undone, so do it only when the user asked for that session to go. The session
@@ -134,6 +136,8 @@ transcript file by hand does take the session off the list, but leaves its
 notifications behind; use the helper.
 
 ## Surfacing What You Found
+
+For a thread, refer to its main conversation. A thread transcript ID cannot open as a standalone session.
 
 When the user's goal is the conversation itself — "find the session where we
 discussed the refund policy", "which chat was that in?" — an id pasted into
@@ -147,13 +151,29 @@ Deliver the card *and* answer the question — the card is how they get back to
 the conversation, not a substitute for telling them what it said. Only pass
 `agent_slug` when the session belongs to a different agent.
 
-## Searching across sessions
+## Searching Across Every Session
 
-Use `list-sessions.py --grep <term>` to narrow the list, then
-`read-session.py <id> --grep <term>` to see those hits in context.
-Use `read-session.py <id> --limit 60` to read the surrounding conversation.
-Avoid wildcard searches over transcript files. They include the current
-session and thread transcripts that the helpers deliberately leave out.
+`grep` is available; `rg` is not. Transcripts are one JSON object per line, so
+line-oriented tools work directly:
+
+```bash
+# which sessions mention a thing
+grep -l 'stripe webhook' /workspace/.claude/projects/-workspace/*.jsonl
+
+# with a little context
+grep -i -h -o '.\{0,120\}refund policy.\{0,120\}' \
+  /workspace/.claude/projects/-workspace/*.jsonl
+
+# every message you sent that mentions a file
+jq -r 'select(.type=="user" and (.message.content|type=="string"))
+       | .message.content' /workspace/.claude/projects/-workspace/*.jsonl \
+  | grep -i 'report.py'
+```
+
+A useful loop is: `list-sessions.py --grep <term>` to narrow to candidate
+sessions, then `read-session.py <id> --grep <term>` to see those hits in
+context, then `read-session.py <id> --limit 60` to read the surrounding
+conversation.
 
 ## The JSONL Format
 

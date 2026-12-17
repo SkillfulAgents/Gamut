@@ -5,8 +5,9 @@ Each session is one JSONL transcript under
 $CLAUDE_CONFIG_DIR/projects/-workspace/<session-id>.jsonl. This prints one row
 per session: last activity, session id, size, and its headline — the name the
 session has in the Gamut UI when it has one, otherwise the first user message,
-which is what the UI falls back to. The app identifies which sessions can be
-searched. Its index excludes threads, which can inherit another transcript.
+which is what the UI falls back to. The names are kept by the app, not in the
+workspace, so they are asked of it; when it cannot be reached every session is
+headlined by its first message.
 
 Times come from the transcripts themselves, not from file mtimes, which a
 container restart rewrites.
@@ -33,7 +34,7 @@ import sys
 
 # The helpers' directory is read-only in the image: no bytecode cache beside them.
 sys.dont_write_bytecode = True
-from gamut_host import session_history  # noqa: E402
+from gamut_host import HostError, host_configured, session_names  # noqa: E402
 
 DEFAULT_CONFIG_DIR = os.environ.get("CLAUDE_CONFIG_DIR", "/workspace/.claude")
 
@@ -322,12 +323,19 @@ def main():
 
     cutoff = parse_since(args.since) if args.since else None
     pattern = compile_pattern(args.grep) if args.grep else None
-    names, eligible = session_history()
+    # Asked only where there is an app to ask (always, in the agent's
+    # container). Its answer is a nicety: without it the listing still works.
+    names, names_note = {}, None
+    if host_configured():
+        try:
+            names = session_names()
+        except HostError as error:
+            names_note = f"Session names are missing ({error}); each session shows its first message instead."
 
     rows = []
     hid_current = False
     for name in os.listdir(directory):
-        if not name.endswith(".jsonl") or (eligible is not None and name not in eligible):
+        if not name.endswith(".jsonl"):
             continue
         if name == f"{CURRENT_SESSION_ID}.jsonl" and not args.include_current:
             hid_current = True
@@ -407,6 +415,8 @@ def main():
     print(f"\n{len(rows)} session(s); times are UTC {label}{ranked}. Read one: "
           f"python3 /opt/gamut/bin/read-session.py <session-id>. Rename or delete one: "
           f"python3 /opt/gamut/bin/manage-session.py --help")
+    if names_note:
+        print(names_note)
     if current_note:
         print(current_note)
     print("If the user is trying to get back to one of these, also surface it "

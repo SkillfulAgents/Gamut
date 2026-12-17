@@ -74,7 +74,7 @@ Ingesting never replaces metadata the index already holds, so running it again o
 
 An agent used to read its sessions' names from the file, and could rename one by editing it. The file is gone from the workspace, so the session helpers in its container (`agent-container/bin`) ask the host instead, at `/api/x-agent/sessions`, with the agent's own proxy token (`SUPERAGENT_HOST_API_URL` and `PROXY_TOKEN` are in every tool call's environment):
 
-- `GET /` returns names and the IDs of ordinary transcripts, including unnamed sessions. The history helpers filter by ID before reading files so a side chat cannot appear through search, a prefix, `latest` or a full read. They stop if a configured host cannot identify eligible transcripts.
+- `GET /` returns names for the caller’s own sessions, including threads. The container lists and searches its local transcripts even when names are unavailable. Reading a transcript makes no host request. Forks may contain a copy of earlier main messages. The shared thread reader also includes human replies kept outside the transcript. Ordinary rename and delete operations still exclude threads.
 - `PATCH /:sessionId` renames one. It takes a name and nothing else: how a session was started and who started it are not the agent's to say, which the file never enforced.
 - `DELETE /:sessionId` deletes one, through `deleteSessionAndRecords()`, the same function the app's own delete uses, so the notifications, unread marks and pending wake go with it. A session that is running or waiting for input is refused, which covers the one the agent is in.
 
