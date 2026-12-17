@@ -206,7 +206,7 @@ describe('session threads', () => {
     await testDb.update(sessionThreadReplies).set({ createdAt: new Date(0) })
     await testDb.update(sessionThreadReplies).set({ createdAt: new Date(1000) }).where(eq(sessionThreadReplies.id, first.id))
     const [summary] = await listThreadSummaries(AGENT, SESSION, WEST)
-    expect(summary).toMatchObject({ lastReplyId: last.id, lastReplyAt: new Date(0).toISOString() })
+    expect(summary).toMatchObject({ lastReplyText: 'last', lastReplyAt: new Date(0).toISOString() })
     const newest = await threadReplyPage(key, undefined, 2)
     expect(newest.replies.at(-1)?.id).toBe(last.id)
     await add('later')
