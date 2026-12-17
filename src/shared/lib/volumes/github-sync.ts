@@ -1,4 +1,3 @@
-import fs from 'node:fs/promises'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import pLimit from 'p-limit'
@@ -7,20 +6,19 @@ import { background } from '@shared/lib/background'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { WorkspaceFileError } from '@shared/lib/agent-actor/workspace-path'
 import { errnoCode } from '@shared/lib/agent-actor/local-file-ops'
-import { readJsonFileStrict, writeJsonFileAtomic } from '@shared/lib/utils/file-storage'
-import { extractGzipTar } from '@shared/lib/utils/archive-extraction'
-import { LocalMountableVolume } from './local-mountable-volume'
-import type { VolumeEntry, VolumeFile } from './base-mountable-volume'
+import { scoped } from '@shared/lib/execution-scope'
+import type { BaseMountableVolume, VolumeEntry, VolumeFile } from './base-mountable-volume'
 import type { VolumeAttention } from '@shared/lib/types/mount'
 import { VolumeError, VolumePreparingError } from './volume-error'
 import { serialize } from './remote-listing-cache'
 import { throwIfUploadAborted, uploadChunks } from './remote-transfer'
 import { githubBlob, githubCommit, githubHead, githubTarball, githubTree } from './github-client'
-import { githubEditsSchema, type GithubEdits, type GithubFile, type GithubVolumeConfig, type SyncState } from './github-schema'
-import { blobSha, emptySyncState, loadSyncState, loadTrees, saveSyncState, saveTrees, snapshotCollisions, fileBlobSha, volumeFolder } from './github-sync-state'
+import { githubDisk, type GithubDisk, type MountRecords } from './github-disk'
+import type { GithubFile, GithubVolumeConfig, SyncState } from './github-schema'
+import { blobSha, emptyEdits, emptySyncState, loadEdits, loadSyncState, loadTrees, saveEdits, saveSyncState, saveTrees, snapshotCollisions, fileBlobSha } from './github-sync-state'
 import { GITHUB_PUSH_BYTES, mergePath, planPush, type PushChange } from './github-merge'
 
-const syncs = new Map<string, GithubSync>()
+const syncs = scoped(() => new Map<string, GithubSync>())
 /** A read never shows the branch older than this, as Google Drive's listing cache allows. */
 const FRESH_MS = 30_000
 /** How long a stale read waits for the check before serving the copy. The proxy can hold a request while an account reconnects. */
@@ -38,15 +36,15 @@ const SENT_BYTES_KEPT_MS = 60 * 60_000
 const ANNOUNCE_MS = 1_000
 const ADDED = 'added on GitHub too'
 const CONFLICTS = new Set(['conflict markers to resolve', 'edited on GitHub, deleted here', 'deleted on GitHub, edited here', 'changed on GitHub too', ADDED])
-const emptyEdits = (): GithubEdits => ({ version: 1, unpushed: {}, held: {}, stopped: null, ignores: [], links: [], blocked: {}, markers: {} })
 /** A record's own entry: paths like `constructor` must not read through the prototype. */
 const own = <T>(record: Record<string, T>, key: string): T | undefined => Object.hasOwn(record, key) ? record[key] : undefined
 const missing = (error: unknown) => ['ENOENT', 'ENOTDIR', 'EISDIR'].includes(errnoCode(error) ?? '')
 
 export class GithubSync {
-  readonly folder: string
+  readonly disk: GithubDisk
+  private readonly fs: GithubDisk['fs']
   private readonly key: string
-  private localVolume: LocalMountableVolume | null = null
+  private localVolume: BaseMountableVolume<{ path: string }> | null = null
   state = emptySyncState()
   edits = emptyEdits()
   private loading: Promise<void> | null = null
@@ -81,11 +79,14 @@ export class GithubSync {
   private announcing: ReturnType<typeof setTimeout> | null = null
 
   constructor(readonly volume: GithubVolume) {
-    this.folder = volumeFolder(volume.id)
+    this.disk = githubDisk(volume.id)
+    this.fs = this.disk.fs
     this.key = `github:${volume.id}`
   }
 
-  get local(): LocalMountableVolume {
+  get folder(): string { return this.disk.folder }
+
+  get local(): BaseMountableVolume<{ path: string }> {
     if (!this.localVolume) throw new VolumePreparingError()
     return this.localVolume
   }
@@ -118,34 +119,55 @@ export class GithubSync {
     return { ...(badge ? { badge } : {}), ...(detail ? { detail } : {}), unsynced }
   }
 
+  /** Whether changes wait for a push that only time brings: one GitHub refused waits for the drive's next use. */
+  get awaitsPush(): boolean { return !this.removed && this.pending && this.edits.stopped === null }
+  /** The check, copy or push running now. */
+  get working(): Promise<void> | null { return this.syncing }
+
   private checkRemoved(): void {
     if (this.removed) throw new WorkspaceFileError('not-found')
   }
 
   private async load(): Promise<void> {
     this.checkRemoved()
-    await fs.rm(path.join(this.folder, 'pull'), { recursive: true, force: true })
+    await this.fs.rm(path.join(this.folder, 'pull'), { recursive: true, force: true })
+    if (this.disk.records) await this.loadRecords(this.disk.records)
     // The records naming kept versions do not outlive the process.
-    await fs.rm(path.join(this.folder, 'versions'), { recursive: true, force: true })
-    this.state = await loadSyncState(this.folder)
-    this.edits = await readJsonFileStrict(path.join(this.folder, 'edits.json'), githubEditsSchema, emptyEdits())
+    else await this.fs.rm(path.join(this.folder, 'versions'), { recursive: true, force: true })
+    this.state = await loadSyncState(this.disk)
+    this.edits = await loadEdits(this.disk)
     const copy = path.join(this.folder, 'copy')
-    const existing = await fs.lstat(copy).catch(error => {
+    const existing = await this.fs.lstat(copy).catch(error => {
       if (errnoCode(error) === 'ENOENT') return null
       throw error
     })
     this.checkRemoved()
-    await fs.mkdir(this.folder, { recursive: true })
+    await this.fs.mkdir(this.folder, { recursive: true })
     const probe = path.join(this.folder, `case-${randomUUID()}-a`)
     try {
       this.checkRemoved()
-      await fs.writeFile(probe, '')
-      this.caseInsensitive = await fs.stat(probe.slice(0, -1) + 'A').then(() => true, () => false)
-    } finally { await fs.rm(probe, { force: true }) }
+      await this.fs.writeFile(probe, '')
+      this.caseInsensitive = await this.fs.stat(probe.slice(0, -1) + 'A').then(() => true, () => false)
+    } finally { await this.fs.rm(probe, { force: true }) }
     const resolved = existing && !existing.isSymbolicLink()
-      ? await fs.realpath(copy) : path.join(await fs.realpath(this.folder), 'copy')
-    this.localVolume = new LocalMountableVolume(this.volume.id, this.volume.name, { path: resolved })
+      ? await this.fs.realpath(copy) : path.join(await this.fs.realpath(this.folder), 'copy')
+    this.localVolume = this.disk.volume(this.volume.id, this.volume.name, resolved)
     this.prepared = this.state.base !== null && existing?.isDirectory() === true && !existing.isSymbolicLink()
+  }
+
+  private async loadRecords(records: MountRecords): Promise<void> {
+    this.served = records.load('served')
+    this.sent = records.load('sent')
+    this.altered = records.load('altered')
+    const versions = await this.fs.readdir(path.join(this.folder, 'versions')).catch(error => { if (missing(error)) return []; throw error })
+    this.kept = new Set(versions)
+  }
+
+  /** What `mount` has of one kind of record, saved where the disk keeps them. */
+  private recordsOf<T>(kind: string, all: Map<string, Map<string, T>>, mount: string): Map<string, T> {
+    let map = all.get(mount)
+    if (!map) { map = this.disk.records?.open<T>(kind, mount) ?? new Map<string, T>(); all.set(mount, map) }
+    return map
   }
 
   async ready(): Promise<void> {
@@ -232,7 +254,7 @@ export class GithubSync {
         if (error instanceof VolumeError && (error.status === 503 || error.status === 429) && this.pending) this.schedulePush()
         console.warn(`[volumes] GitHub sync ${this.volume.id}: ${this.failure}`)
       } finally {
-        if (this.removed) await removeCopy(this.volume.id)
+        if (this.removed) await removeCopy(this.disk)
         else this.announce()
       }
     })().finally(() => { this.syncing = null })
@@ -262,7 +284,7 @@ export class GithubSync {
   private target(name: string): string { return path.join(this.local.config.path, name) }
 
   private bytes(name: string): Promise<Buffer | null> {
-    return fs.readFile(this.target(name)).catch(error => { if (missing(error)) return null; throw error })
+    return this.fs.readFile(this.target(name)).catch(error => { if (missing(error)) return null; throw error })
   }
 
   private current(name: string): string | null {
@@ -274,8 +296,8 @@ export class GithubSync {
   private async remember(bytes: Buffer): Promise<string> {
     const sha = blobSha(bytes)
     if (this.kept.has(sha) || this.onGithub(sha)) return sha
-    await fs.mkdir(path.join(this.folder, 'versions'), { recursive: true })
-    await fs.writeFile(this.version(sha), bytes)
+    await this.fs.mkdir(path.join(this.folder, 'versions'), { recursive: true })
+    await this.fs.writeFile(this.version(sha), bytes)
     this.kept.add(sha)
     return sha
   }
@@ -284,7 +306,7 @@ export class GithubSync {
 
   /** Whether the copy's file is too large to push: such a file is never merged, so never read whole. */
   private async oversized(name: string): Promise<boolean> {
-    return ((await fs.lstat(this.target(name)).catch(() => null))?.size ?? 0) > GITHUB_PUSH_BYTES
+    return ((await this.fs.lstat(this.target(name)).catch(() => null))?.size ?? 0) > GITHUB_PUSH_BYTES
   }
 
   /** Keeps the bytes of a version just recorded as served when only the copy has them: a later upload may merge against it. */
@@ -302,7 +324,7 @@ export class GithubSync {
 
   private async blob(sha: string | null | undefined): Promise<Buffer | null> {
     if (!sha) return null
-    const kept = this.kept.has(sha) ? await fs.readFile(this.version(sha)).catch(error => { if (missing(error)) return null; throw error }) : null
+    const kept = this.kept.has(sha) ? await this.fs.readFile(this.version(sha)).catch(error => { if (missing(error)) return null; throw error }) : null
     if (kept) return kept
     const fetched = await githubBlob(this.volume.config, sha)
     if (blobSha(fetched) !== sha) throw new VolumeError('GitHub blob content did not match its SHA.', 503)
@@ -312,7 +334,7 @@ export class GithubSync {
   private saveEdits(): Promise<void> {
     this.checkRemoved()
     this.announce()
-    return writeJsonFileAtomic(path.join(this.folder, 'edits.json'), githubEditsSchema.parse(this.edits))
+    return saveEdits(this.disk, this.edits)
   }
 
   /** Tells open pages when the drive's status pill changed: a conflict, a stop, or their end. Edits waiting to push change no pill. */
@@ -332,20 +354,16 @@ export class GithubSync {
 
   private async save(state: SyncState): Promise<void> {
     this.checkRemoved()
-    await saveSyncState(this.folder, state)
+    await saveSyncState(this.disk, state)
     this.state = state
   }
 
   private seen(mount: string): Map<string, (string | null)[]> {
-    let map = this.served.get(mount)
-    if (!map) { map = new Map(); this.served.set(mount, map) }
-    return map
+    return this.recordsOf('served', this.served, mount)
   }
 
   private sentBy(mount: string): Map<string, string> {
-    let map = this.sent.get(mount)
-    if (!map) { map = new Map(); this.sent.set(mount, map) }
-    return map
+    return this.recordsOf('sent', this.sent, mount)
   }
 
   private unsee(mount: string, name: string): void {
@@ -362,9 +380,7 @@ export class GithubSync {
 
   /** Records that `mount`'s rclone holds `size` bytes of its own for `name`, other than the copy's. */
   private holds(mount: string, name: string, size: number): void {
-    let map = this.altered.get(mount)
-    if (!map) { map = new Map(); this.altered.set(mount, map) }
-    map.set(name, { size, until: Date.now() + SENT_BYTES_KEPT_MS })
+    this.recordsOf('altered', this.altered, mount).set(name, { size, until: Date.now() + SENT_BYTES_KEPT_MS })
   }
 
   /** The size of the bytes of its own `mount`'s rclone may still hold for `name`. */
@@ -375,9 +391,11 @@ export class GithubSync {
 
   /** A mount just made by a container start holds none of the bytes earlier mounts read or sent, so none is a base for its writes. */
   remounted(mount: string): void {
-    this.served.delete(mount)
-    this.sent.delete(mount)
-    this.altered.delete(mount)
+    for (const [kind, records] of [['served', this.served], ['sent', this.sent], ['altered', this.altered]] as const) {
+      // Saved records are cleared even when nothing here has loaded them yet.
+      this.disk.records?.open(kind, mount).clear()
+      records.delete(mount)
+    }
     this.forget()
   }
 
@@ -425,7 +443,7 @@ export class GithubSync {
       let spelled = tracked.get(fold(candidate))
       if (!spelled) {
         // A folder or file only the copy has: the disk answers to any case, so ask it how it spells the name.
-        const found = (await fs.readdir(this.target(resolved)).catch(() => [] as string[])).find(entry => fold(entry) === fold(part))
+        const found = (await this.fs.readdir(this.target(resolved)).catch(() => [] as string[])).find(entry => fold(entry) === fold(part))
         spelled = found === undefined ? candidate : resolved ? `${resolved}/${found}` : found
       }
       resolved = spelled
@@ -521,7 +539,7 @@ export class GithubSync {
         },
         cancel() { background(chunks.return(undefined).catch(() => {}), { name: 'github-sync.cancel-upload' }) },
         }))
-        const sha = await fileBlobSha(this.target(name))
+        const sha = await fileBlobSha(this.disk, this.target(name))
         await serialize([this.key], async () => {
           await this.resolve(name)
           await this.mark([name], agent, () => group)
@@ -631,7 +649,7 @@ export class GithubSync {
       if (!found) { this.altered.get(mount)?.delete(name); return false }
       if (found.kind === 'directory') { await this.local.delete(name); return false }
       // A move deletes its source only if no other write replaced it after the move read it.
-      if (expected && (this.writing.has(name) || await fileBlobSha(this.target(name)) !== expected)) return false
+      if (expected && (this.writing.has(name) || await fileBlobSha(this.disk, this.target(name)) !== expected)) return false
       if (own(this.edits.held, name)) {
         // Deleting a conflicted file keeps GitHub's version and pushes nothing. A pull while it downloaded moves it on.
         if (keeping() !== keep) {
@@ -702,7 +720,7 @@ export class GithubSync {
     const marked = await serialize([this.key], async () => {
       const root = this.target(from)
       const sources = (await this.local.stat(from)).kind === 'file' ? [from]
-        : (await fs.readdir(root, { recursive: true, withFileTypes: true })).filter(entry => !entry.isDirectory())
+        : (await this.fs.readdir(root, { recursive: true, withFileTypes: true })).filter(entry => !entry.isDirectory())
           .map(entry => path.relative(this.local.config.path, path.join(entry.parentPath, entry.name)).split(path.sep).join('/'))
       const pairs = sources.map(source => [source, to + source.slice(from.length)] as const)
       const held = pairs.flat().find(name => own(this.edits.held, name))
@@ -713,7 +731,7 @@ export class GithubSync {
       await this.local.move(from, to)
       const seen = this.seen(mount)
       for (const [source, destination] of pairs) {
-        const sha = shas.get(source) ?? await fileBlobSha(this.target(destination))
+        const sha = shas.get(source) ?? await fileBlobSha(this.disk, this.target(destination))
         const moved = own(this.edits.unpushed, source), landed = own(this.edits.unpushed, destination)
         if (moved) moved.sha = null
         if (landed) landed.sha = sha
@@ -741,10 +759,10 @@ export class GithubSync {
   private async snapshot(oid: string): Promise<Record<string, GithubFile>> {
     this.clash = null
     const root = this.volume.config.path
-    const known = await loadTrees(this.folder)
+    const known = await loadTrees(this.disk)
     const all = await githubTree(this.volume.config, oid, known)
     this.checkRemoved()
-    await saveTrees(this.folder, known)
+    await saveTrees(this.disk, known)
     const parts = root ? root.split('/') : []
     // A subfolder drive also follows the `.gitignore` files of the folders above it.
     this.edits.ignores = parts.map((_, i) => parts.slice(0, i).join('/')).flatMap(dir => all
@@ -763,7 +781,7 @@ export class GithubSync {
 
   private async archive(oid: string, files: Record<string, GithubFile>, destination: string): Promise<void> {
     this.checkRemoved()
-    await fs.mkdir(destination, { recursive: true })
+    await this.fs.mkdir(destination, { recursive: true })
     const names = Object.keys(files)
     if (names.length > BLOB_FILES || names.reduce((bytes, name) => bytes + (files[name].size ?? Infinity), 0) > BLOB_BYTES) {
       const response = await githubTarball(this.volume.config, oid)
@@ -771,7 +789,7 @@ export class GithubSync {
       if (!response.body) throw new VolumeError('GitHub returned an empty archive.', 503)
       const root = this.volume.config.path
       const strip = 1 + (root ? root.split('/').length : 0)
-      await extractGzipTar(response.body, {
+      await this.disk.extract(response.body, {
         cwd: destination,
         strip,
         filter: (name, entry) => {
@@ -790,7 +808,7 @@ export class GithubSync {
       if (failed) return
       const file = files[name]
       const target = path.join(destination, name)
-      const sha = await fileBlobSha(target).catch(error => {
+      const sha = await fileBlobSha(this.disk, target).catch(error => {
         if (errnoCode(error) === 'ENOENT') return null
         throw error
       })
@@ -799,9 +817,9 @@ export class GithubSync {
       if (blobSha(original) !== file.sha) { failed = true; throw new VolumeError('GitHub blob content did not match its SHA.', 503) }
       if (failed) return
       this.checkRemoved()
-      await fs.mkdir(path.dirname(target), { recursive: true })
+      await this.fs.mkdir(path.dirname(target), { recursive: true })
       this.checkRemoved()
-      await fs.writeFile(target, original, { mode: parseInt(file.mode, 8) })
+      await this.fs.writeFile(target, original, { mode: parseInt(file.mode, 8) })
     })))
     const failure = fetched.find(result => result.status === 'rejected')
     if (failure) throw failure.reason
@@ -816,14 +834,14 @@ export class GithubSync {
     const files = await this.snapshot(oid)
     try {
       this.checkRemoved()
-      await fs.rm(this.local.config.path, { recursive: true, force: true })
+      await this.fs.rm(this.local.config.path, { recursive: true, force: true })
       await this.archive(oid, files, this.local.config.path)
       if (this.removed) return
       await this.save({ ...this.state, base: oid, files })
       await this.saveEdits()
       this.prepared = true
     } catch (error) {
-      if (!this.removed) await fs.rm(this.local.config.path, { recursive: true, force: true })
+      if (!this.removed) await this.fs.rm(this.local.config.path, { recursive: true, force: true })
       throw error
     }
   }
@@ -840,7 +858,7 @@ export class GithubSync {
   private async obstructed(name: string): Promise<boolean> {
     const parts = name.split('/')
     for (let i = 1; i <= parts.length; i++) {
-      const entry = await fs.lstat(this.target(parts.slice(0, i).join('/'))).catch(() => null)
+      const entry = await this.fs.lstat(this.target(parts.slice(0, i).join('/'))).catch(() => null)
       if (!entry) return false
       if (i === parts.length || !entry.isDirectory()) return true
     }
@@ -856,7 +874,7 @@ export class GithubSync {
     const stage = path.join(this.folder, 'pull')
     try {
       this.checkRemoved()
-      await fs.rm(stage, { recursive: true, force: true })
+      await this.fs.rm(stage, { recursive: true, force: true })
       if (Object.keys(incoming).length) await this.archive(head, incoming, stage)
       const bases = new Map<string, Buffer | null>()
       for (const name of changed) {
@@ -871,7 +889,7 @@ export class GithubSync {
         const blocked: Record<string, string> = {}
         for (const name of Object.keys(incoming)) {
           if (own(this.state.files, name) || own(this.edits.held, name) || Object.hasOwn(this.edits.unpushed, name)) continue
-          const local = await fileBlobSha(this.target(name)).catch(error => { if (missing(error)) return null; throw error })
+          const local = await fileBlobSha(this.disk, this.target(name)).catch(error => { if (missing(error)) return null; throw error })
           if (local && local !== incoming[name].sha) blocked[name] = ADDED
         }
         for (const [name, hold] of Object.entries(this.edits.held)) {
@@ -892,40 +910,40 @@ export class GithubSync {
               }
               const local = await this.bytes(name)
               if (local) await this.remember(local)
-              const remote = own(files, name) ? await fs.readFile(path.join(stage, name)) : null
+              const remote = own(files, name) ? await this.fs.readFile(path.join(stage, name)) : null
               const base = bases.has(name) ? bases.get(name)! : await this.blob(own(this.state.files, name)?.sha)
               const merged = mergePath(base, local, remote, head)
               this.label(name, merged.content, merged.label)
               if (merged.conflict) { this.edits.held[name] = { reason: merged.conflict }; await this.saveEdits() }
               if (!merged.content) {
-                if (local) { await fs.unlink(this.target(name)); removed.push(name) }
+                if (local) { await this.fs.unlink(this.target(name)); removed.push(name) }
               } else if (!local?.equals(merged.content)) {
-                await fs.mkdir(path.dirname(this.target(name)), { recursive: true })
+                await this.fs.mkdir(path.dirname(this.target(name)), { recursive: true })
                 await this.local.write(name, new Blob([new Uint8Array(merged.content)]).stream())
               }
               const sha = merged.content ? blobSha(merged.content) : null
               if (sha === (own(files, name)?.sha ?? null) && !merged.conflict && !this.writing.has(name)) delete this.edits.unpushed[name]
               else this.edits.unpushed[name].sha = sha
             } else if (own(this.state.files, name)?.mode !== own(files, name)?.mode) {
-              const entry = await fs.lstat(this.target(name)).catch(error => { if (missing(error)) return null; throw error })
-              if (entry && !entry.isDirectory()) { this.checkRemoved(); await fs.unlink(this.target(name)); removed.push(name) }
+              const entry = await this.fs.lstat(this.target(name)).catch(error => { if (missing(error)) return null; throw error })
+              if (entry && !entry.isDirectory()) { this.checkRemoved(); await this.fs.unlink(this.target(name)); removed.push(name) }
             }
           }
           const parents = new Set(removed.flatMap(name => name.split('/').slice(0, -1).map((_, i, all) => all.slice(0, i + 1).join('/'))))
           for (const parent of [...parents].sort((a, b) => b.length - a.length)) {
             this.checkRemoved()
-            await fs.rmdir(this.target(parent)).catch(error => {
+            await this.fs.rmdir(this.target(parent)).catch(error => {
               if (!['ENOENT', 'ENOTDIR', 'ENOTEMPTY'].includes(errnoCode(error) ?? '')) throw error
             })
           }
           for (const name of Object.keys(incoming)) {
             if (own(this.edits.held, name) || Object.hasOwn(this.edits.unpushed, name) || own(blocked, name)) continue
             this.checkRemoved()
-            const reason = await fs.mkdir(path.dirname(this.target(name)), { recursive: true })
-              .then(() => { this.checkRemoved(); return fs.rename(path.join(stage, name), this.target(name)) })
+            const reason = await this.fs.mkdir(path.dirname(this.target(name)), { recursive: true })
+              .then(() => { this.checkRemoved(); return this.fs.rename(path.join(stage, name), this.target(name)) })
               .then(() => null, async error => {
                 if (!['EISDIR', 'ENOTDIR', 'ENOTEMPTY', 'EEXIST'].includes(errnoCode(error) ?? '')) throw error
-                return (await fs.lstat(this.target(name)).catch(() => null))?.isDirectory() ? 'a folder here, a file on GitHub' : 'a file here, a folder on GitHub'
+                return (await this.fs.lstat(this.target(name)).catch(() => null))?.isDirectory() ? 'a folder here, a file on GitHub' : 'a file here, a folder on GitHub'
               })
             if (reason) blocked[name] = reason
           }
@@ -943,7 +961,7 @@ export class GithubSync {
           await this.save({ ...this.state, base: head, files: next })
         } finally { if (!this.removed) await this.saveEdits() }
       })
-    } finally { if (!this.removed) await fs.rm(stage, { recursive: true, force: true }) }
+    } finally { if (!this.removed) await this.fs.rm(stage, { recursive: true, force: true }) }
   }
 
   private async push(): Promise<void> {
@@ -968,7 +986,7 @@ export class GithubSync {
           : blocker ? this.edits.blocked[blocker] : undefined)
         if (hold) { changes.push({ ...change, held: hold }); continue }
         if (await this.ignored(entry.name)) { settled.push(entry); continue }
-        if (((await fs.lstat(this.target(entry.name)).catch(() => null))?.size ?? 0) > GITHUB_PUSH_BYTES) {
+        if (((await this.fs.lstat(this.target(entry.name)).catch(() => null))?.size ?? 0) > GITHUB_PUSH_BYTES) {
           changes.push({ ...change, held: 'over the size limit' })
           continue
         }
@@ -1043,7 +1061,7 @@ export class GithubSync {
       for (const sha of [...this.kept]) {
         if (named.has(sha) && !this.onGithub(sha)) continue
         this.kept.delete(sha)
-        await fs.rm(this.version(sha), { force: true })
+        await this.fs.rm(this.version(sha), { force: true })
       }
     }), { name: 'github-sync.forget' })
   }
@@ -1061,13 +1079,16 @@ export function githubSync(volume: GithubVolume): GithubSync {
   return sync
 }
 
+/** The drive's sync, if something here uses it. */
+export function heldGithubSync(id: string): GithubSync | undefined { return syncs.get(id) }
+
 export async function removeGithubSync(id: string): Promise<void> {
   syncs.get(id)?.remove()
   syncs.delete(id)
-  await removeCopy(id)
+  await removeCopy(githubDisk(id))
 }
 
-async function removeCopy(id: string): Promise<void> {
-  await fs.rm(volumeFolder(id), { recursive: true, force: true })
-    .catch(error => { console.warn(`[volumes] Cannot remove GitHub copy ${id}:`, error) })
+async function removeCopy(disk: GithubDisk): Promise<void> {
+  await disk.fs.rm(disk.folder, { recursive: true, force: true })
+    .catch(error => { console.warn(`[volumes] Cannot remove GitHub copy ${disk.folder}:`, error) })
 }

@@ -79,7 +79,7 @@ async function setup(files: Record<string, string | Buffer> = { 'notes.txt': 'ke
   const copy = (name = '') => path.join(sync.local.config.path, name)
   const write = (name: string, text: string) => volume.write(name, new Blob([text]).stream())
   const text = async (name: string) => new Response(await (await volume.read(name)).stream()).text()
-  return { row, volume, sync, copy, write, text, read: (name = 'notes.txt') => fs.readFile(copy(name)), state: () => loadSyncState(sync.folder) }
+  return { row, volume, sync, copy, write, text, read: (name = 'notes.txt') => fs.readFile(copy(name)), state: () => loadSyncState(sync.disk) }
 }
 
 it('tells the agent once what writing to a GitHub drive does', () => {

@@ -48,6 +48,7 @@ import { CloudflareAgentActor, servingAgentObject } from './objects/cloudflare-a
 import { CloudflareAgentActorDO } from './objects/cloudflare-agent-actor-do'
 import { objectActor } from './objects/object-actors'
 import type { AgentDurableObject } from './objects/cloudflare-agent'
+import { installGithubDrives } from './objects/cloudflare-github-drive'
 import { seedSettings } from './lib/seed-settings'
 import { PurgeWorkspaceTask } from './lib/purge-workspace-task'
 import type { Env } from './index'
@@ -135,6 +136,9 @@ export function startBackgroundServices(): Promise<void> {
   return initializeServices()
 }
 
+// For the drive's object, which reaches the app only through this module.
+export { githubObjectDisk, runAsDrive, runDriveOp, githubDriveWork, pushGithubDrive, removeGithubDrive } from './objects/cloudflare-github-drive'
+
 let servicesShutDown = false
 
 export async function stopBackgroundServices(): Promise<void> {
@@ -180,6 +184,7 @@ async function start(env: Env): Promise<void> {
   setImageService(new CloudflareImageService(env.IMAGES))
   // An isolate has 128 MB for the app and every object it hosts.
   limitGoogleDriveExports({ bytes: 16 * 1024 * 1024, parallel: 4 })
+  installGithubDrives(env.DRIVE, env.VERSION?.timestamp)
   // A Worker starts no child processes: proxy rules run as Dynamic Workers.
   setRuleRunner(createCloudflareRuleRunner(env.RULE_LOADER))
   // The deploy step migrated the database (prepareDeploy); a boot neither migrates nor checks it.

@@ -5,14 +5,17 @@
  * On desktop every mount of a drive runs in one process, so they share its listings, its reads in
  * flight, its limits and the order of its changes. A Worker request cannot share those: a promise
  * ends with the request that made it. The requests of one object can, so here the object is the
- * process. It keeps nothing in storage: a new instance reads the drive again.
+ * process. Its storage holds only what a GitHub drive keeps (cloudflare-github-drive.ts): for any other
+ * drive a new instance reads the source again.
  *
  * The object runs the same API as the Worker, which authorizes each request. Only the routing is here.
  */
 import { DurableObject } from 'cloudflare:workers'
 import type { Env } from '../index'
 import { nearStorage } from '../lib/object-location'
-import { reachCurrentCode, restartIfOlder } from '../lib/object-version'
+import { checkedCall, reachCurrentCode, restartIfOlder, type Checked, type Restarting } from '../lib/object-version'
+import type { GithubObjectDisk } from '../lib/github-object-disk'
+import type { DriveOp, DriveOutcome, DriveRow } from './cloudflare-github-drive'
 import { runAsOwner } from '@shared/lib/execution-scope'
 
 const MOUNT_PATH = /^\/api\/volumes\/([^/]+)(\/|$)/
@@ -57,22 +60,22 @@ export async function serveInDrive(request: Request, env: Pick<Env, 'DRIVE' | 'V
   }
 }
 
+/** Past the sync's own timer, which pushes at most 2 minutes after a change: an alarm does it only when the object restarted meanwhile. */
+const PUSH_CHECK_MS = 150_000
+const DRIVE_ID_KEY = 'drive-id'
+
 export class DriveDurableObject extends DurableObject<Env> {
   private serving = 0
+  /** Made once per instance, and only for a GitHub drive: every other drive keeps nothing here. */
+  private disk: GithubObjectDisk | undefined
+  private pushCheckSet = false
 
   constructor(ctx: ConstructorParameters<typeof DurableObject<Env>>[0], env: Env) {
     super(ctx, nearStorage(env))
   }
 
   async fetch(request: Request): Promise<Response> {
-    this.serving++
-    try {
-      const app = await import('../boot')
-      await app.boot(this.env)
-      return this.untilSent(await runAsOwner(this, () => app.serveInObject(request, this.env)))
-    } finally {
-      this.serving--
-    }
+    return this.untilSent(await this.serve(this.ctx.id.name!, app => app.serveInObject(request, this.env)))
   }
 
   /** A download runs on after its answer: the object counts as serving until the last byte left, or the caller did. */
@@ -84,8 +87,63 @@ export class DriveDurableObject extends DurableObject<Env> {
     return new Response(readable, response)
   }
 
-  /** A restart would cut off an upload or a download, so an object serving one keeps its code until its next idle moment. */
+  /** One operation on this GitHub drive, for code that runs elsewhere (cloudflare-github-drive.ts). */
+  driveCall(row: DriveRow, agentSlug: string | undefined, op: DriveOp, args: unknown[], callerVersion?: string): Promise<DriveOutcome | Restarting | Checked<DriveOutcome>> {
+    const run = () => this.serve(row.volumeId ?? row.id, app => app.runDriveOp(row, agentSlug, op, args))
+    return callerVersion ? checkedCall(this.ctx, this.env.VERSION, callerVersion, run, () => this.idle()) : run()
+  }
+
+  /** The drive was deleted: its copy, and its edits GitHub does not have, go with it. */
+  async forgetDrive(): Promise<void> {
+    const drive = this.ctx.id.name!
+    await this.serve(drive, app => app.removeGithubDrive(drive), { pushes: false })
+    await this.ctx.storage.deleteAlarm()
+    await this.ctx.storage.deleteAll()
+    this.disk = undefined
+  }
+
+  /** Pushes what still waits: the sync's timer went with an object that restarted. */
+  async alarm(): Promise<void> {
+    this.pushCheckSet = false
+    // An alarm's object has no name of its own.
+    const drive = this.ctx.storage.kv.get<string>(DRIVE_ID_KEY)
+    if (drive) await this.serve(drive, app => app.pushGithubDrive(drive))
+  }
+
+  /** A restart would cut off an upload or a push, so an object doing either keeps its code until its next idle moment. */
   checkVersion(callerVersion: string): boolean {
-    return restartIfOlder(this.ctx, this.env.VERSION, callerVersion, () => this.serving === 0)
+    return restartIfOlder(this.ctx, this.env.VERSION, callerVersion, () => this.idle())
+  }
+
+  private idle(): boolean {
+    return this.serving === 0
+  }
+
+  private async serve<T>(drive: string, work: (app: typeof import('../boot')) => Promise<T>, { pushes = true } = {}): Promise<T> {
+    this.serving++
+    try {
+      const app = await import('../boot')
+      await app.boot(this.env)
+      return await runAsOwner(this, () => app.runAsDrive(drive, () => this.disk ??= app.githubObjectDisk(this.ctx.storage.sql), async () => {
+        try { return await work(app) } finally { if (pushes && this.disk) this.follow(drive, app.githubDriveWork(drive)) }
+      }))
+    } finally {
+      this.serving--
+    }
+  }
+
+  /** Stays up for what a request left running, and wakes for what it left waiting. */
+  private follow(drive: string, { working, awaitsPush }: { working: Promise<void> | null; awaitsPush: boolean }): void {
+    if (working) {
+      this.serving++
+      this.ctx.waitUntil(working.catch(() => {}).finally(() => { this.serving-- }))
+    }
+    if (!awaitsPush || this.pushCheckSet) return
+    this.pushCheckSet = true
+    if (this.ctx.storage.kv.get(DRIVE_ID_KEY) !== drive) this.ctx.storage.kv.put(DRIVE_ID_KEY, drive)
+    this.ctx.waitUntil(this.ctx.storage.setAlarm(Date.now() + PUSH_CHECK_MS).catch((error: unknown) => {
+      this.pushCheckSet = false
+      console.error(`[DriveDurableObject ${drive}] scheduling the push check failed:`, error)
+    }))
   }
 }

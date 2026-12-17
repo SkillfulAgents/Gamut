@@ -12,10 +12,14 @@ export async function extractTarToEnd(input: AsyncIterator<Uint8Array>, options:
   }
 }
 
-export async function extractGzipTar(
-  input: ArrayBuffer | ReadableStream<Uint8Array<ArrayBuffer>>,
-  options: ArchiveOptions,
-): Promise<void> {
+type GzipInput = ArrayBuffer | ReadableStream<Uint8Array<ArrayBuffer>>
+
+export function extractGzipTar(input: GzipInput, options: ArchiveOptions): Promise<void> {
+  return gunzipTo(input, chunks => extractTarToEnd(chunks, options))
+}
+
+/** Runs `take` over the decompressed bytes, which it must read to their end. */
+export async function gunzipTo(input: GzipInput, take: (chunks: AsyncIterator<Uint8Array>) => Promise<void>): Promise<void> {
   const source = input instanceof ArrayBuffer ? new ReadableStream<Uint8Array<ArrayBuffer>>({
     start(controller) {
       controller.enqueue(new Uint8Array(input))
@@ -33,7 +37,7 @@ export async function extractGzipTar(
   })
   const reader = source.pipeThrough(countCompressedBytes).pipeThrough(new DecompressionStream('gzip')).getReader()
   try {
-    await extractTarToEnd({
+    await take({
       async next() {
         const result = await reader.read()
         if (result.done) return { done: true, value: undefined }
@@ -42,7 +46,7 @@ export async function extractGzipTar(
         if (decodedBytes > compressedBytes * 1000) throw new Error('Maximum gzip decompression ratio exceeded.')
         return { done: false, value: result.value }
       },
-    }, options)
+    })
   } finally {
     await reader.cancel().catch(() => {})
     reader.releaseLock()

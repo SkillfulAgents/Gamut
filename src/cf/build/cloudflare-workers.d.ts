@@ -62,6 +62,7 @@ declare module 'cloudflare:workers' {
     getAlarm(): Promise<number | null>
     setAlarm(scheduledTime: number): Promise<void>
     deleteAlarm(): Promise<void>
+    deleteAll(): Promise<void>
   }
 
   export interface DurableObjectId {
