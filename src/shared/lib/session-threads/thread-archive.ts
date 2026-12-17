@@ -101,6 +101,7 @@ export async function importThreadHistory(
 ) {
   if (!entries.length) return
   const { metadata, unregisteredIds } = await actor.sessions.exportMetadata()
+  if (!metadata) throw new Error('Cannot verify imported thread history')
   const parents = new Set([...Object.keys(metadata), ...unregisteredIds])
   const agentSlug = actor.slug
   let current: typeof threads.$inferInsert | undefined

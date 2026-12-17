@@ -369,9 +369,10 @@ async function walkFullExportFiles(
   onFile: (workspacePath: string) => Promise<void>,
   onUnlistable: (dir: string, error: unknown) => void,
   signal?: AbortSignal,
+  skipDir?: string,
 ): Promise<void> {
   async function walk(dir: string): Promise<void> {
-    if (signal?.aborted) return
+    if (signal?.aborted || dir === skipDir) return
 
     let entries: FileEntry[]
     try {
@@ -794,7 +795,7 @@ export async function exportAgentFull(agentSlug: string, signal?: AbortSignal): 
     const rootFiles = (await files.list('')).map((entry) => entry.path)
     // The session index is not a file of the workspace: the archive carries
     // it in its portable form. Without lineage, a thread could import as a
-    // main session, so require the snapshot even when a single file can be skipped.
+    // main session. If access is denied, omit all history as a unit.
     await sessions.ingestMetadataFile().catch((error: unknown) => problems.add(SESSION_METADATA_FILE, error))
     const { metadata, transcriptsDir, unregisteredIds } = await sessions.exportMetadata()
     const unregistered = new Set(unregisteredIds)
@@ -803,18 +804,22 @@ export async function exportAgentFull(agentSlug: string, signal?: AbortSignal): 
       files,
       problems,
       async (add, addBytes) => {
-        if (!await addBytes(SESSION_METADATA_FILE, JSON.stringify(metadata, null, 2))) return
-        await exportThreadHistory(agent, metadata, addBytes, signal)
+        if (metadata) {
+          if (!await addBytes(SESSION_METADATA_FILE, JSON.stringify(metadata, null, 2))) return
+          await exportThreadHistory(agent, metadata, addBytes, signal)
+        } else {
+          problems.add(prefix, new WorkspaceFileError('not-accessible'))
+        }
         await walkFullExportFiles(files, async (workspacePath) => {
           // A transcript created after the index snapshot could be a side chat.
           // Without its lineage an import would expose the inherited transcript.
-          if (workspacePath.startsWith(prefix) && workspacePath.endsWith('.jsonl')) {
+          if (metadata && workspacePath.startsWith(prefix) && workspacePath.endsWith('.jsonl')) {
             const id = workspacePath.slice(prefix.length, -'.jsonl'.length)
             if (!id.includes('/') && !Object.hasOwn(metadata, id) && !unregistered.has(id)) return
           }
           if (workspacePath.startsWith(THREAD_ARCHIVE_DIR + '/')) throw new Error('Reserved thread archive path in workspace')
           if (workspacePath !== SESSION_METADATA_FILE) await add(workspacePath, templatePathOf(workspacePath, rootFiles))
-        }, (dir, error) => problems.add(`${dir}/`, error), signal)
+        }, (dir, error) => problems.add(`${dir}/`, error), signal, metadata ? undefined : transcriptsDir)
       },
       signal,
       1, // large workspaces — level 9 pegs 0.5 vCPU hosts
