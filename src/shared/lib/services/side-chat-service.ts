@@ -158,6 +158,7 @@ async function openThread(actor: AgentOperations, input: NewOpening) {
     try {
       await deliverHumanMessage(actor, {
         kind: 'opening',
+        context: launch.context,
         userId: launch.metadata?.createdByUserId,
         markDispatching: async () => { await actor.sessions.updateMetadata(id, { sideChat: pending }) },
         sessionId: id,

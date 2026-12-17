@@ -81,6 +81,7 @@ function fixture() {
     userId: 'alice',
     launch: {
       name: 'Follow up',
+      context: { channel: 'ui' as const, sender: { type: 'human' as const, id: 'alice' } },
       create: { initialMessage: 'Why?', model: 'parent-model' },
       metadata: { createdByUserId: 'alice' },
     },
@@ -106,6 +107,7 @@ it('deduplicates concurrent retries while distinct requests create independent s
   expect(deliver).toHaveBeenCalledTimes(2)
   expect(deliver).toHaveBeenCalledWith(
     expect.objectContaining({
+      context: input.launch.context,
       sessionId: a.id,
       uuid: a.initialMessageUuid,
       content: expect.stringContaining('Busy progress'),

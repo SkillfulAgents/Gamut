@@ -43,7 +43,8 @@ vi.mock('@shared/lib/session-threads/thread-service', () => ({
   threadReplyPage: async () => ({ replies: [{ id: replyId, invokeAgent: true }] }),
 }))
 
-const handlers = { prepare: vi.fn(), attribute: vi.fn() }
+const context = { sender: { type: 'human', id: 'alice' }, channel: 'ui' } as const
+const handlers = { origin: () => context, prepare: vi.fn(), attribute: vi.fn() }
 const invoke = threadInvocation(handlers)
 const app = new Hono().post('/', async (c) => c.text(String(await invoke(c, key, replyId, 'check'))))
 const check = async () => (await app.request('/', { method: 'POST' })).text()
@@ -161,7 +162,7 @@ it.each(['rejected', 'unknown'] as const)('attributes a follow-up before dispatc
     expect(authorVisible).toBe(true)
     expect(writeAuthor).toHaveBeenCalledWith(expect.objectContaining({ userId: 'alice', id: deliveryUuid, sessionId: childId }))
     expect(actor.messages.deliver).toHaveBeenCalledWith(expect.objectContaining({
-      requireStoredProvider: true, cancelAwaiting: true, coalesce: true, metadataUpdates: { alertDeviceId: 'phone' },
+      context, requireStoredProvider: true, cancelAwaiting: true, coalesce: true, metadataUpdates: { alertDeviceId: 'phone' },
     }))
     expect(result).toBe(code === 'rejected' ? 'failed' : 'uncertain')
     expect(removeAuthor).toHaveBeenCalledTimes(code === 'rejected' ? 1 : 0)

@@ -5,7 +5,7 @@ import { messageAuthor } from '@shared/lib/db/schema'
 import { connectionNeedsAttachment } from '@shared/lib/llm-provider/connection-runtime'
 import { deleteMessageAuthorBestEffort } from './message-author'
 
-type HumanMessage = Required<Pick<DeliverRequest, 'sessionId' | 'uuid' | 'content' | 'options'>> & (
+type HumanMessage = Required<Pick<DeliverRequest, 'sessionId' | 'uuid' | 'content' | 'options' | 'context'>> & (
   | { kind: 'opening'; userId?: string; markDispatching(): Promise<void> }
   | { kind: 'main' | 'follow-up'; author?: { userId: string; deviceId: string | null }; echo?: DeliverRequest['echo'] }
 )
@@ -15,7 +15,7 @@ type HumanMessage = Required<Pick<DeliverRequest, 'sessionId' | 'uuid' | 'conten
 export async function deliverHumanMessage(actor: AgentOperations, message: HumanMessage) {
   const { sessionId, uuid, content, options } = message
   const userId = message.kind === 'opening' ? message.userId : message.author?.userId
-  const request: DeliverRequest = { sessionId, uuid, content, options }
+  const request: DeliverRequest = { sessionId, uuid, content, options, context: message.context }
   if (message.kind !== 'opening') {
     // An append keeps the existing provider. A new child already checked
     // the connection when resolving its launch settings.
