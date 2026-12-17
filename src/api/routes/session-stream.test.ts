@@ -7,7 +7,8 @@ import { attachLiveSessionsHarness, createStreamClient } from '@shared/lib/agent
 import { refreshSideChatActivity } from '@shared/lib/agent-actor/side-chat-activity'
 import { isAuthMode } from '@shared/lib/auth/mode'
 import { ACCESS_RECHECK_MS } from '../lib/agent-access-gate'
-import { installSideChatStreams } from './side-chat-stream'
+import { installSessionStream } from './session-stream'
+import { installSideChatRoutes } from './session-side-chats'
 
 vi.mock('@shared/lib/auth/mode', () => ({ isAuthMode: vi.fn(() => true) }))
 vi.mock('@shared/lib/services/agent-acl-role', () => ({ userHasMinRoleOnAgent: vi.fn(async () => true) }))
@@ -17,6 +18,7 @@ const live = attachLiveSessionsHarness()
 const sideChat = { discussionId: crypto.randomUUID(), parentSessionId: 'parent', anchorMessageUuid: 'answer', pending: false }
 
 afterEach(() => {
+  vi.mocked(isAuthMode).mockReturnValue(true)
   live.reset()
   vi.restoreAllMocks()
   vi.clearAllMocks()
@@ -40,19 +42,22 @@ function fixture() {
     cancel,
   })
   const metadata = vi.fn(async (id: string) =>
-    id === 'missing' ? null : { sideChat: { ...sideChat, pending: id === 'pending' } },
+    id === 'parent' || id === 'missing' ? null : { sideChat: { ...sideChat, pending: id === 'pending' } },
   )
-  const actor = createFakeAgentActor('agent', { sessions: { metadata } })
+  const actor = createFakeAgentActor('agent', { sessions: { threadBinding: async id => (await metadata(id))?.sideChat, isKnown: async id => id !== 'missing' } })
   actor.messages.follow.mockResolvedValue(frames)
-  const app = new Hono<{ Variables: { user: { id: string }; agentRecord: unknown } }>()
+  const app = new Hono<{ Variables: { user: { id: string }; agentRecord: unknown; agentId: string; resolvedAgentRole: unknown } }>()
   app.use('*', async (c, next) => {
     c.set('user', { id: 'reader' })
     c.set('agentRecord', actor)
+    c.set('agentId', 'agent')
+    c.set('resolvedAgentRole', { userId: 'reader', agentSlug: 'agent', role: 'viewer' })
     return next()
   })
-  installSideChatStreams(app)
+  installSideChatRoutes(app)
+  installSessionStream(app)
   return {
-    open: (path = 'parent/side-chats/child') =>
+    open: (path = 'child') =>
       app.request('/agent/sessions/' + path + '/stream', { headers: { 'Last-Event-ID': 'epoch:2' } }),
     revoke: (agentSlug: string) => onEvent({ type: 'agent_access_revoked', agentSlug }),
     closed: () => closed?.aborted,
@@ -67,9 +72,9 @@ function fixture() {
 
 it.each([
   'other/side-chats/child',
-  'parent/side-chats/missing',
-  'parent/side-chats/pending',
-  'parent/side-chats/a%2Fb',
+  'missing',
+  'pending',
+  'a%2Fb',
 ])('rejects %s before opening any stream', async (path) => {
   const test = fixture()
   expect((await test.open(path)).status).toBe(404)
@@ -77,15 +82,15 @@ it.each([
   expect(test.subscribe).not.toHaveBeenCalled()
 })
 
-it('replays only the requested child and closes its stream on access revocation', async () => {
+it.each(['child', 'parent'])('replays only the requested %s and closes its stream on access revocation', async id => {
   const test = fixture()
-  const response = await test.open()
+  const response = await test.open(id)
   const reader = response.body!.getReader()
   const chunk = new TextDecoder().decode((await reader.read()).value)
   expect(chunk).toContain('id: epoch:3')
   expect(chunk).toContain('"text":"hello"')
   expect(test.subscribe.mock.calls[0][0]).toEqual([userFeedChannel('reader')])
-  expect(test.actor.messages.follow).toHaveBeenCalledWith('child', { after: 'epoch:2' })
+  expect(test.actor.messages.follow).toHaveBeenCalledWith(id, { after: 'epoch:2' })
   test.revoke('other')
   expect(test.closed()).toBe(false)
   test.revoke('agent')
@@ -173,7 +178,7 @@ it('recovers from a lost revocation hint on later traffic without querying on ev
 })
 
 it('uses no membership feed or ACL query in local mode and handles a deleted child', async () => {
-  vi.mocked(isAuthMode).mockReturnValueOnce(false)
+  vi.mocked(isAuthMode).mockReturnValue(false)
   const test = fixture()
   const reader = (await test.open()).body!.getReader()
   expect((await reader.read()).done).toBe(false)

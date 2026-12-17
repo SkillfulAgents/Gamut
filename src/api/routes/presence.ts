@@ -44,7 +44,7 @@ async function checkLocation(c: Context, location: PresenceLocation): Promise<Lo
   if (location.kind === 'app') return { ok: true, location }
   const resolved = await resolveReadableAgent(c, location.agentSlug)
   if (!resolved.ok) return resolved
-  if (location.kind === 'session' && !(await resolved.agent.sessions.isKnown(location.sessionId))) {
+  if (location.kind === 'session' && !(await resolved.agent.sessions.isKnown(location.sessionId, { excludeSideChats: true }))) {
     return { ok: false, status: 404, error: 'Session not found' }
   }
   return { ok: true, location: { ...location, agentSlug: resolved.agent.slug } }

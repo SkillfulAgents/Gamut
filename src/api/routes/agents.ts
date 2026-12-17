@@ -25,7 +25,7 @@ import { directoryRefSchema } from '@shared/lib/team-directory/candidate-schema'
 import { getAgentsWaitingOnSessions, getSessionRosters } from '@shared/lib/services/session-participants-service'
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
-import { streamSSE } from 'hono/streaming'
+import { installSessionStream } from './session-stream'
 import { getConnInfo } from '@hono/node-server/conninfo'
 import { createHash, randomUUID } from 'crypto'
 import { z } from 'zod'
@@ -35,7 +35,7 @@ import { deliverHumanMessage } from '@shared/lib/services/human-message-delivery
 import { tagSessionSend } from '@shared/lib/services/session-send-identity'
 import { prepareReference } from '@shared/lib/services/side-chat-reference'
 import { isSessionIdWellFormed } from '@shared/lib/agent-actor/session-store'
-import { installSideChatRoutes, subagentPaths, type SessionActionEnv } from './session-side-chats'
+import { installSideChatRoutes, canReadChild, type SessionActionEnv } from './session-side-chats'
 import { startWithCreationSetup } from '@shared/lib/services/session-creation-setup'
 import { completeAgentCreation, reserveAgentCreation } from './agent-creation-request'
 import { getPolyfillJs } from '../speech-recognition-polyfill'
@@ -56,7 +56,6 @@ import { parsePagination } from '../pagination'
 import { streamJsonArrayResponse } from '../stream-json-array'
 import { mediaResponse, messagesListRequest, pagedMessagesResponse } from '../messages-response'
 import { readLimitedJsonBody } from '../lib/read-limited-json-body'
-import { waitForClientGone } from '../lib/wait-for-client-gone'
 import { UploadFormError, readUploadForm, type UploadForm } from '../lib/upload-form'
 import { Authenticated, AgentRead, AgentUser, AgentAdmin, IsAdmin, ResolveAgent, getAgentId, getResolvedAgent, getAuthorizedAgentRole, getMeetingParticipant, getRequestDeviceId, canUseAgent, getReadableAgentIds } from '../middleware/auth'
 import {
@@ -1959,7 +1958,7 @@ async function sessionToPreResume(c: Context): Promise<string | null> {
 // every session route makes. Any other id is dropped without a trace.
 async function preResumeSession(actor: AgentOperations, sessionId: string): Promise<void> {
   try {
-    if (!(await actor.sessions.isKnown(sessionId))) return
+    if (!(await actor.sessions.isKnown(sessionId, { excludeSideChats: true }))) return
     await actor.sessions.warm(sessionId)
   } catch (error) {
     console.debug(`[Agents] Pre-resume of session ${sessionId} skipped:`, error)
@@ -2096,106 +2095,7 @@ function interactiveRuntime(launch: SessionDefaults, resolved: ResolvedSessionRu
   }
 }
 
-// Register detail before the catch-all child guard. Its own index read
-// enforces the same restriction without a second round trip.
-// GET /api/agents/:id/sessions/:sessionId - Get a single session
-agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
-  try {
-    const agentSlug = getAgentId(c)
-    const sessionId = c.req.param('sessionId')
-    if (!isSessionIdWellFormed(sessionId)) return c.json({ error: 'Session not found' }, 404)
-    const actor = getResolvedAgent(c)
-
-    // The session's one index entry serves the session and the fields below:
-    // this runs on every session open, and an agent can have thousands of
-    // sessions.
-    const found = await actor.sessions.getWithMetadata(sessionId)
-
-    if (!found || found.metadata?.sideChat) {
-      return c.json({ error: 'Session not found' }, 404)
-    }
-    const { session, metadata } = found
-
-    const displayDefaults = async (): Promise<Awaited<ReturnType<typeof resolveConnectionRuntimeInherit>> | null> => {
-      // One read for the session's display defaults; the next view reads again.
-      const settings = await getSettings()
-      if (!settings.llmDefault) return null
-      try {
-        return await resolveConnectionRuntimeInherit(metadata ?? {}, await readAgentPreferences(agentSlug, settings), effectiveModelsFrom(settings), settings)
-      } catch (error) {
-        // History remains readable during provider/configuration outages.
-        // A new turn still resolves and validates its runtime before sending.
-        console.warn('Could not resolve session display defaults:', error)
-        return null
-      }
-    }
-    // None of these reads needs another's answer, so none waits for another.
-    const [live, effective, pendingWake, invokingAgent, forkSource, rosters, heldWaits, agentsHere] = await Promise.all([
-      actor.sessions.live(sessionId),
-      displayDefaults(),
-      getPendingWakeForSession(agentSlug, sessionId),
-      // Only its name is used, which the catalog holds: its instructions are not read.
-      metadata?.invokedByAgentSlug ? getAgentRecord(metadata.invokedByAgentSlug) : null,
-      metadata?.forkedFromSessionId ? actor.sessions.metadata(metadata.forkedFromSessionId) : null,
-      // Authors are recorded in auth mode only.
-      isAuthMode() ? sessionRostersBestEffort(agentSlug, [sessionId]) : undefined,
-      sessionWaits.heldBy({ type: 'session', agentSlug, sessionId }),
-      // Shown in the header's row, which is auth mode's only.
-      isAuthMode() ? agentsWaitingOnSessionsBestEffort(agentSlug, [sessionId]) : undefined,
-    ])
-    // A callee this session waits on may have been lost while nobody looked.
-    if (heldWaits.length > 0) background(recheckWaiter(heldWaits), { name: 'agents.recheck-session-waits' })
-    const waitingOn = heldWaits.map(waitedOn)
-
-    return c.json({
-      id: session.id,
-      agentSlug: session.agentSlug,
-      name: session.name,
-      createdAt: session.createdAt,
-      lastActivityAt: session.lastActivityAt,
-      isActive: live.isActive,
-      // Carried so single-session consumers can gate on the same live/idle
-      // condition the session lists use (the breadcrumb context menu hides
-      // "Mark as Unread" while a session is working or awaiting input, since
-      // no list renders an unread dot in that state).
-      isAwaitingInput: live.isAwaitingInput,
-      lastUsage: metadata?.lastUsage,
-      scheduledTaskId: metadata?.scheduledTaskId,
-      scheduledTaskName: metadata?.scheduledTaskName,
-      webhookTriggerId: metadata?.webhookTriggerId,
-      webhookTriggerName: metadata?.webhookTriggerName,
-      invokedByAgentSlug: metadata?.invokedByAgentSlug,
-      invokedByAgentName: metadata?.invokedByAgentSlug
-        ? invokingAgent?.name ?? metadata.invokedByAgentSlug
-        : undefined,
-      mcpInvocation: metadata?.mcpInvocation ? { clientName: metadata.mcpInvocation.clientName } : undefined,
-      isWidgetRepair: metadata?.isWidgetRepair,
-      widgetRepairSlug: metadata?.widgetRepairSlug,
-      forkedFromSessionId: metadata?.forkedFromSessionId,
-      forkedFromSessionName: forkSource?.name,
-      effort: metadata?.effort,
-      speed: metadata?.speed,
-      model: effective?.model ?? metadata?.model,
-      llmProviderId: effective?.llmProviderId ?? metadata?.llmProviderId,
-      ...(rosters ? { participants: rosters.get(sessionId)?.people ?? [], agentParticipants: rosters.get(sessionId)?.agents ?? [] } : {}),
-      ...(agentsHere ? { agentsHere: agentsHere.get(sessionId) ?? [] } : {}),
-      ...(pendingWake
-        ? {
-            pendingWakeAt: pendingWake.nextExecutionAt.toISOString(),
-            pendingWakeTaskId: pendingWake.id,
-            pendingWakeNote: pendingWake.prompt,
-            pendingWakeSummary: pendingWake.name ?? undefined,
-          }
-        : {}),
-      waitingOn,
-    })
-  } catch (error) {
-    console.error('Failed to fetch session:', error)
-    return c.json({ error: 'Failed to fetch session' }, 500)
-  }
-})
-
-installSideChatRoutes(agents, annotateAndRecoverMessages)
+installSideChatRoutes(agents)
 
 const invokeThreadAgent = threadInvocation({
   origin: appOrigin,
@@ -2367,7 +2267,7 @@ agents.get('/:id/sessions/:sessionId/llm-connections', AgentUser(), async (c) =>
   const slug = getAgentId(c)
   const actor = getResolvedAgent(c)
   const sessionId = c.req.param('sessionId')
-  if (!await actor.sessions.isKnown(sessionId)) return c.json({ error: 'Session not found' }, 404)
+  if (!await actor.sessions.isKnown(sessionId, { excludeSideChats: true })) return c.json({ error: 'Session not found' }, 404)
   const metadata = await actor.sessions.metadata(sessionId)
   // One read for the listing: the session's effective binding and the connections' state come from it.
   const settings = await getSettings()
@@ -2652,6 +2552,13 @@ agents.get('/:id/sessions/:sessionId/messages', AgentRead(), async (c) => {
     const actor = getResolvedAgent(c)
 
     const paging = messagesListRequest(c)
+    const parentSessionId = c.get('threadParentId')
+    // Never fall through to the full transcript for a child, even without a cursor.
+    if (parentSessionId) {
+      if (paging && !paging.success) return c.json({ error: 'Invalid pagination' }, 400)
+      return await pagedMessagesResponse(c, actor, sessionId, paging?.data ?? {},
+        items => annotateAndRecoverMessages(items, actor, sessionId), { parentSessionId })
+    }
 
     if (!(await actor.sessions.exists(sessionId))) {
       // A live session whose first turn has not persisted anything yet: the
@@ -2661,7 +2568,7 @@ agents.get('/:id/sessions/:sessionId/messages', AgentRead(), async (c) => {
       // transcript, not a missing one — answer the empty page so the client
       // keeps showing the running turn and picks the lines up as they land.
       // (sessionIsKnown keeps the containment guarantee for the id.)
-      if ((await actor.sessions.live(sessionId)).isActive && (await actor.sessions.isKnown(sessionId))) {
+      if ((await actor.sessions.live(sessionId)).isActive && (await actor.sessions.isKnown(sessionId, { excludeSideChats: false }))) {
         return paging ? c.json({ messages: [], nextCursor: null }) : c.json([])
       }
       // No JSONL transcript on disk — e.g. it was deleted by the CLI's
@@ -2736,13 +2643,14 @@ agents.get('/:id/sessions/:sessionId/media/:ref', AgentRead(), async (c) => {
     // a legitimately deleted transcript, whose bytes are gone and which the
     // media read answers with a 410.
     if (
-      !(await actor.sessions.isKnown(sessionId)) ||
+      !(await actor.sessions.isKnown(sessionId, { excludeSideChats: false })) ||
       !(await actor.sessions.fileRealPathWithinAgent(sessionId))
     ) {
       return c.json({ error: 'Session transcript not found' }, 404)
     }
 
-    return await mediaResponse(c, actor, sessionId)
+    const parentSessionId = c.get('threadParentId')
+    return await mediaResponse(c, actor, sessionId, parentSessionId ? { parentSessionId } : undefined)
   } catch (error) {
     if (c.req.raw.signal.aborted) {
       return new Response(null, { status: 499 })
@@ -2816,7 +2724,7 @@ agents.get('/:id/sessions/:sessionId/invocations', AgentRead(), async (c) => {
   return c.json([...legacy, ...recorded])
 })
 
-agents.on('GET', subagentPaths('subagents'), AgentRead(), async (c) => {
+agents.get('/:id/sessions/:sessionId/subagents', AgentRead(), async (c) => {
   const actor = getResolvedAgent(c)
   const sessionId = c.req.param('sessionId')
   if (!(await actor.sessions.fileRealPathWithinAgent(sessionId))) return c.json({ error: 'Session not found' }, 404)
@@ -2824,7 +2732,7 @@ agents.on('GET', subagentPaths('subagents'), AgentRead(), async (c) => {
 })
 
 // GET /api/agents/:id/sessions/:sessionId/subagent/:agentId/messages - Get subagent messages
-agents.on('GET', subagentPaths('subagent/:agentId/messages'), AgentRead(), async (c) => {
+agents.get('/:id/sessions/:sessionId/subagent/:agentId/messages', AgentRead(), async (c) => {
   try {
     const actor = getResolvedAgent(c)
     const sessionId = c.req.param('sessionId')
@@ -2882,7 +2790,7 @@ agents.on('GET', subagentPaths('subagent/:agentId/messages'), AgentRead(), async
 // GET /api/agents/:id/sessions/:sessionId/subagent/:agentId/media/:ref - Bytes
 // of one image a subagent's `media=ref` page addressed. The read checks the
 // transcript's real location, as the subagent messages route does.
-agents.on('GET', subagentPaths('subagent/:agentId/media/:ref'), AgentRead(), async (c) => {
+agents.get('/:id/sessions/:sessionId/subagent/:agentId/media/:ref', AgentRead(), async (c) => {
   try {
     const actor = getResolvedAgent(c)
     return await mediaResponse(c, actor, c.req.param('sessionId'), { subagentId: c.req.param('agentId') })
@@ -2994,7 +2902,7 @@ agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
     // The delivery below is keyed by session id alone: an unowned id would
     // cancel another agent's pending input request, re-bind its session to
     // this agent, and inject a spoofed user message into every client watching it.
-    if (!(await actor.sessions.isKnown(sessionId))) {
+    if (!(await actor.sessions.isKnown(sessionId, { excludeSideChats: true }))) {
       return c.json({ error: 'Session not found' }, 404)
     }
 
@@ -3066,7 +2974,7 @@ agents.delete('/:id/sessions/:sessionId/queued-messages/:uuid', AgentUser(), asy
     }
 
     const actor = getResolvedAgent(c)
-    if (!(await actor.sessions.isKnown(sessionId))) {
+    if (!(await actor.sessions.isKnown(sessionId, { excludeSideChats: false }))) {
       return c.json({ error: 'Session not found' }, 404)
     }
 
@@ -3111,7 +3019,7 @@ agents.post('/:id/sessions/:sessionId/typing', AgentUser(), async (c) => {
 
   // Otherwise this puts the caller's name in the typing indicator of a session
   // in someone else's agent.
-  if (!(await getResolvedAgent(c).sessions.isKnown(sessionId))) {
+  if (!(await getResolvedAgent(c).sessions.isKnown(sessionId, { excludeSideChats: true }))) {
     return c.json({ error: 'Session not found' }, 404)
   }
 
@@ -3130,6 +3038,108 @@ agents.post('/:id/sessions/:sessionId/typing', AgentUser(), async (c) => {
   return c.json({ ok: true })
 })
 
+// GET /api/agents/:id/sessions/:sessionId - Get a single session
+agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
+  try {
+    const agentSlug = getAgentId(c)
+    const sessionId = c.req.param('sessionId')
+    if (!isSessionIdWellFormed(sessionId)) return c.json({ error: 'Session not found' }, 404)
+    const actor = getResolvedAgent(c)
+
+    // The session's one index entry serves the session and the fields below:
+    // this runs on every session open, and an agent can have thousands of
+    // sessions.
+    const found = await actor.sessions.getWithMetadata(sessionId)
+
+    if (!found) {
+      return c.json({ error: 'Session not found' }, 404)
+    }
+    const { session, metadata } = found
+    if (metadata?.sideChat) {
+      if (!await canReadChild(c, metadata.sideChat)) return c.json({ error: 'Session not found' }, 404)
+      const live = await actor.sessions.live(sessionId)
+      return c.json({ ...session, isActive: live.isActive, isAwaitingInput: live.isAwaitingInput })
+    }
+
+    const displayDefaults = async (): Promise<Awaited<ReturnType<typeof resolveConnectionRuntimeInherit>> | null> => {
+      // One read for the session's display defaults; the next view reads again.
+      const settings = await getSettings()
+      if (!settings.llmDefault) return null
+      try {
+        return await resolveConnectionRuntimeInherit(metadata ?? {}, await readAgentPreferences(agentSlug, settings), effectiveModelsFrom(settings), settings)
+      } catch (error) {
+        // History remains readable during provider/configuration outages.
+        // A new turn still resolves and validates its runtime before sending.
+        console.warn('Could not resolve session display defaults:', error)
+        return null
+      }
+    }
+    // None of these reads needs another's answer, so none waits for another.
+    const [live, effective, pendingWake, invokingAgent, forkSource, rosters, heldWaits, agentsHere] = await Promise.all([
+      actor.sessions.live(sessionId),
+      displayDefaults(),
+      getPendingWakeForSession(agentSlug, sessionId),
+      // Only its name is used, which the catalog holds: its instructions are not read.
+      metadata?.invokedByAgentSlug ? getAgentRecord(metadata.invokedByAgentSlug) : null,
+      metadata?.forkedFromSessionId ? actor.sessions.metadata(metadata.forkedFromSessionId) : null,
+      // Authors are recorded in auth mode only.
+      isAuthMode() ? sessionRostersBestEffort(agentSlug, [sessionId]) : undefined,
+      sessionWaits.heldBy({ type: 'session', agentSlug, sessionId }),
+      // Shown in the header's row, which is auth mode's only.
+      isAuthMode() ? agentsWaitingOnSessionsBestEffort(agentSlug, [sessionId]) : undefined,
+    ])
+    // A callee this session waits on may have been lost while nobody looked.
+    if (heldWaits.length > 0) background(recheckWaiter(heldWaits), { name: 'agents.recheck-session-waits' })
+    const waitingOn = heldWaits.map(waitedOn)
+
+    return c.json({
+      id: session.id,
+      agentSlug: session.agentSlug,
+      name: session.name,
+      createdAt: session.createdAt,
+      lastActivityAt: session.lastActivityAt,
+      isActive: live.isActive,
+      // Carried so single-session consumers can gate on the same live/idle
+      // condition the session lists use (the breadcrumb context menu hides
+      // "Mark as Unread" while a session is working or awaiting input, since
+      // no list renders an unread dot in that state).
+      isAwaitingInput: live.isAwaitingInput,
+      lastUsage: metadata?.lastUsage,
+      scheduledTaskId: metadata?.scheduledTaskId,
+      scheduledTaskName: metadata?.scheduledTaskName,
+      webhookTriggerId: metadata?.webhookTriggerId,
+      webhookTriggerName: metadata?.webhookTriggerName,
+      invokedByAgentSlug: metadata?.invokedByAgentSlug,
+      invokedByAgentName: metadata?.invokedByAgentSlug
+        ? invokingAgent?.name ?? metadata.invokedByAgentSlug
+        : undefined,
+      mcpInvocation: metadata?.mcpInvocation ? { clientName: metadata.mcpInvocation.clientName } : undefined,
+      isWidgetRepair: metadata?.isWidgetRepair,
+      widgetRepairSlug: metadata?.widgetRepairSlug,
+      forkedFromSessionId: metadata?.forkedFromSessionId,
+      forkedFromSessionName: forkSource?.name,
+      effort: metadata?.effort,
+      speed: metadata?.speed,
+      model: effective?.model ?? metadata?.model,
+      llmProviderId: effective?.llmProviderId ?? metadata?.llmProviderId,
+      ...(rosters ? { participants: rosters.get(sessionId)?.people ?? [], agentParticipants: rosters.get(sessionId)?.agents ?? [] } : {}),
+      ...(agentsHere ? { agentsHere: agentsHere.get(sessionId) ?? [] } : {}),
+      ...(pendingWake
+        ? {
+            pendingWakeAt: pendingWake.nextExecutionAt.toISOString(),
+            pendingWakeTaskId: pendingWake.id,
+            pendingWakeNote: pendingWake.prompt,
+            pendingWakeSummary: pendingWake.name ?? undefined,
+          }
+        : {}),
+      waitingOn,
+    })
+  } catch (error) {
+    console.error('Failed to fetch session:', error)
+    return c.json({ error: 'Failed to fetch session' }, 500)
+  }
+})
+
 // PATCH /api/agents/:id/sessions/:sessionId - Update a session (e.g., rename)
 agents.patch('/:id/sessions/:sessionId', AgentUser(), async (c) => {
   try {
@@ -3140,7 +3150,7 @@ agents.patch('/:id/sessions/:sessionId', AgentUser(), async (c) => {
 
     // Guard before renaming so an unknown session never gets metadata written
     // for it — the rename below would otherwise register one.
-    if (!(await actor.sessions.isKnown(sessionId))) {
+    if (!(await actor.sessions.isKnown(sessionId, { excludeSideChats: true }))) {
       return c.json({ error: 'Session not found' }, 404)
     }
 
@@ -3189,7 +3199,7 @@ async function setUnreadFlag(c: Context, sessionId: string, markedUnread: boolea
 
     // Guard first: writing the flag registers metadata under this id, so an
     // unknown session would otherwise be conjured into the map.
-    if (!(await getResolvedAgent(c).sessions.isKnown(sessionId))) {
+    if (!(await getResolvedAgent(c).sessions.isKnown(sessionId, { excludeSideChats: true }))) {
       return c.json({ error: 'Session not found' }, 404)
     }
 
@@ -3271,35 +3281,7 @@ agents.delete('/:id/sessions/:sessionId', AgentAdmin(), async (c) => {
 })
 
 // GET /api/agents/:id/sessions/:sessionId/stream - SSE stream for real-time message updates
-agents.get('/:id/sessions/:sessionId/stream', AgentRead(), async (c) => {
-  // Taken before the first await, so a hangup during it is heard (see waitForClientGone).
-  const clientSignal = c.req.raw.signal
-  const sessionId = c.req.param('sessionId')
-  const actor = getResolvedAgent(c)
-  if (!(await actor.sessions.isKnown(sessionId))) {
-    return c.json({ error: 'Session not found' }, 404)
-  }
-
-  return streamSSE(c, async (stream) => {
-    // The client left during the awaits above: nothing to set up for it.
-    if (clientSignal.aborted) return
-    const clientGone = waitForClientGone(clientSignal, stream)
-    // The actor catches the client up (the frames it missed since the last id
-    // it got, or a snapshot), then sends every event and a keep-alive ping;
-    // each event's frame carries its id, which the browser sends back as
-    // Last-Event-ID when it reconnects. The stream ending (the client fell too
-    // far behind) ends the response, and the browser reconnects.
-    const frames = (await actor.messages.follow(sessionId, { after: c.req.header('Last-Event-ID') })).getReader()
-    background(clientGone.then(() => frames.cancel()), { name: 'agents-route.cancel-message-stream' })
-    try {
-      for (let next = await frames.read(); !next.done; next = await frames.read()) {
-        await stream.writeSSE({ id: next.value.id, data: next.value.data, event: 'message' })
-      }
-    } finally {
-      await frames.cancel()
-    }
-  })
-})
+installSessionStream(agents)
 
 // POST /api/agents/:id/sessions/:sessionId/interrupt - Interrupt an active session.
 // Body `scope`: 'turn' (default) ends the current turn and leaves background
@@ -3316,7 +3298,7 @@ agents.post('/:id/sessions/:sessionId/interrupt', AgentUser(), async (c) => {
   // Outside the try on purpose. The stop below marks the session stopped on
   // every path and is keyed by session id alone, so an unowned id reaching it
   // would wipe another agent's live session state and tell its viewers it went idle.
-  if (!(await getResolvedAgent(c).sessions.isKnown(sessionId))) {
+  if (!(await getResolvedAgent(c).sessions.isKnown(sessionId, { excludeSideChats: false }))) {
     return c.json({ error: 'Session not found' }, 404)
   }
 
@@ -3363,7 +3345,7 @@ agents.get('/:id/sessions/:sessionId/context', AgentUser(), async (c) => {
   if (getMeetingParticipant(c)) return c.json({ error: 'Forbidden' }, 403)
   const sessionId = c.req.param('sessionId')
   const actor = getResolvedAgent(c)
-  if (!(await actor.sessions.isKnown(sessionId))) {
+  if (!(await actor.sessions.isKnown(sessionId, { excludeSideChats: true }))) {
     return c.json({ error: 'Session not found' }, 404)
   }
   try {
@@ -3391,7 +3373,7 @@ agents.post('/:id/sessions/:sessionId/tasks/:taskId/stop', AgentUser(), async (c
   }
 
   const actor = getResolvedAgent(c)
-  if (!(await actor.sessions.isKnown(sessionId))) {
+  if (!(await actor.sessions.isKnown(sessionId, { excludeSideChats: false }))) {
     return c.json({ error: 'Session not found' }, 404)
   }
   try {
@@ -5211,7 +5193,7 @@ agents.post('/:id/sessions/:sessionId/computer-use', AgentUser(), async (c) => {
     if (gated) return gated
 
     const actor = getResolvedAgent(c)
-    if (!(await actor.sessions.isKnown(sessionId))) {
+    if (!(await actor.sessions.isKnown(sessionId, { excludeSideChats: false }))) {
       return c.json({ error: 'Session not found' }, 404)
     }
 
@@ -5261,7 +5243,7 @@ agents.post('/:id/sessions/:sessionId/computer-use/revoke', AgentUser(), async (
   try {
     const sessionId = c.req.param('sessionId')
 
-    if (!(await getResolvedAgent(c).sessions.isKnown(sessionId))) {
+    if (!(await getResolvedAgent(c).sessions.isKnown(sessionId, { excludeSideChats: false }))) {
       return c.json({ error: 'Session not found' }, 404)
     }
 

@@ -458,7 +458,7 @@ function createSessionOps(
         for (const [id, token] of held) state.locks.release(sessionLifecycleKey(id), token)
       }
     },
-    isSideChat: async (sessionId) => !!(await store.index.get(sessionId))?.meta?.sideChat,
+    threadBinding: async id => (await store.index.get(id))?.meta?.sideChat,
     metadata: (sessionId) => sessionService.getSessionMetadata(store, sessionId),
     readMetadata: (...args) => sessionService.readSessionMetadata(store, ...args),
     exportMetadata: () => exportSessionMetadata(store),

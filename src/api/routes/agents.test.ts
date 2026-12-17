@@ -1749,7 +1749,7 @@ describe('session stream access - GET /:id/sessions/:sessionId/stream', () => {
     const res = await getReq(app, '/api/agents/authorized-agent/sessions/foreign-session/stream')
 
     expect(res.status).toBe(404)
-    expect(sessionIsKnown).toHaveBeenCalledWith(expect.objectContaining({ slug: 'authorized-agent' }), 'foreign-session')
+    expect(sessionIsKnown).toHaveBeenCalledWith(expect.objectContaining({ slug: 'authorized-agent' }), 'foreign-session', { excludeSideChats: false })
     expect(mockStreamSSE).not.toHaveBeenCalled()
   })
 
@@ -1759,7 +1759,7 @@ describe('session stream access - GET /:id/sessions/:sessionId/stream', () => {
     const res = await getReq(app, '/api/agents/authorized-agent/sessions/new-session/stream')
 
     expect(res.status).toBe(200)
-    expect(sessionIsKnown).toHaveBeenCalledWith(expect.objectContaining({ slug: 'authorized-agent' }), 'new-session')
+    expect(sessionIsKnown).toHaveBeenCalledWith(expect.objectContaining({ slug: 'authorized-agent' }), 'new-session', { excludeSideChats: false })
     expect(mockStreamSSE).toHaveBeenCalledOnce()
   })
 
@@ -1875,7 +1875,7 @@ describe('session stream access - GET /:id/sessions/:sessionId/stream', () => {
       const { handlerPromise } = await openStream(stream)
 
       expect(await settles(handlerPromise)).toBe(true)
-      expectReleased()
+      expect(follow).not.toHaveBeenCalled()
     })
 
     it('lets it go when the client aborts during the initial connection write', async () => {
@@ -2107,7 +2107,7 @@ describe('agent startup — POST /:id/start', () => {
       expect(await response.json()).toEqual(plain)
       await vi.waitFor(() => expect(mockClientWarmSession).toHaveBeenCalledWith('session-1'))
       expect(mockClientWarmSession).toHaveBeenCalledOnce()
-      expect(sessionIsKnown).toHaveBeenCalledWith(expect.objectContaining({ slug: 'test-agent' }), 'session-1')
+      expect(sessionIsKnown).toHaveBeenCalledWith(expect.objectContaining({ slug: 'test-agent' }), 'session-1', { excludeSideChats: true })
     })
 
     it('answers without waiting for the pre-resume', async () => {
@@ -2144,7 +2144,7 @@ describe('agent startup — POST /:id/start', () => {
       expect(response.status).toBe(200)
       expect(await response.json()).toEqual(plain)
       await vi.waitFor(() =>
-        expect(sessionIsKnown).toHaveBeenCalledWith(expect.objectContaining({ slug: 'test-agent' }), 'another-agents-session'),
+        expect(sessionIsKnown).toHaveBeenCalledWith(expect.objectContaining({ slug: 'test-agent' }), 'another-agents-session', { excludeSideChats: true }),
       )
       await settle()
       expect(mockClientWarmSession).not.toHaveBeenCalled()
@@ -6499,10 +6499,7 @@ describe('GET /:id/sessions/:sessionId/subagent/:agentId/messages', () => {
   it('uses only the scoped child for subagent inventory, transcript and media', async () => {
     const actor = agentRegistry.get('test-agent')
     const spies = [
-      vi.spyOn(actor.sessions, 'isSideChat').mockImplementation(async id => id === 'child'),
-      vi.spyOn(actor.sessions, 'metadata').mockImplementation(async id => id === 'child' ? {
-        sideChat: { discussionId: crypto.randomUUID(), parentSessionId: 'main', anchorMessageUuid: crypto.randomUUID(), pending: false },
-      } : null),
+      vi.spyOn(actor.sessions, 'threadBinding').mockImplementation(async id => id === 'child' ? { discussionId: crypto.randomUUID(), parentSessionId: 'main', anchorMessageUuid: crypto.randomUUID(), pending: false } : undefined),
       vi.spyOn(actor.sessions, 'fileRealPathWithinAgent').mockResolvedValue(true),
     ]
     const inventory = vi.spyOn(actor.sessions, 'subagents').mockResolvedValue([{ id: 'sub-1' }])
@@ -6510,15 +6507,29 @@ describe('GET /:id/sessions/:sessionId/subagent/:agentId/messages', () => {
     const media = vi.spyOn(actor.messages, 'media').mockResolvedValue(undefined)
     vi.mocked(decodeMediaRef).mockReturnValue({ v: 1, u: 'u-1', o: 10, s: 100, l: 200, h: 'fp' })
     const base = '/api/agents/test-agent/sessions/'
-    const scope = base + 'main/side-chats/child'
+    const delta = vi.spyOn(actor.messages, 'delta').mockResolvedValue({ messages: [], anchor: null })
+    const scope = base + 'child'
     try {
       for (const suffix of ['/subagents', '/subagent/sub-1/messages?limit=20', '/subagent/sub-1/media/ref']) {
         expect((await getReq(app, base + 'other/side-chats/child' + suffix)).status).toBe(404)
-        expect((await getReq(app, base + 'child' + suffix)).status).toBe(404)
+        expect((await getReq(app, base + 'main/side-chats/child' + suffix)).status).toBe(404)
       }
       expect(inventory).not.toHaveBeenCalled()
       expect(page).not.toHaveBeenCalled()
       expect(media).not.toHaveBeenCalled()
+      for (const suffix of ['/messages', '/messages?limit=20', '/messages?after=last', '/media/ref']) {
+        const response = await getReq(app, scope + suffix)
+        if (suffix.includes('media')) {
+          expect(response.status).toBe(410)
+          expect(media).toHaveBeenCalledWith('child', expect.anything(), expect.anything(), { parentSessionId: 'main' })
+        } else {
+          expect(response.status).toBe(200)
+          expect(suffix.includes('after') ? delta : page).toHaveBeenCalledWith('child', expect.objectContaining({ parentSessionId: 'main' }))
+        }
+      }
+      for (const suffix of ['/raw-log', '/usage', '/threads']) {
+        expect((await getReq(app, scope + suffix)).status).toBe(404)
+      }
       expect((await getReq(app, scope + '/subagents')).status).toBe(200)
       expect(inventory).toHaveBeenCalledWith('child')
       expect((await getReq(app, scope + '/subagent/sub-1/messages?limit=20')).status).toBe(200)
@@ -6526,7 +6537,7 @@ describe('GET /:id/sessions/:sessionId/subagent/:agentId/messages', () => {
       expect((await getReq(app, scope + '/subagent/sub-1/media/ref')).status).toBe(410)
       expect(media).toHaveBeenCalledWith('child', expect.anything(), expect.anything(), { subagentId: 'sub-1' })
     } finally {
-      for (const spy of [...spies, inventory, page, media]) spy.mockRestore()
+      for (const spy of [...spies, inventory, page, media, delta]) spy.mockRestore()
     }
   })
 
@@ -8188,10 +8199,7 @@ describe('cancel queued message — DELETE /:id/sessions/:sessionId/queued-messa
     const cancel = vi.spyOn(await import('./session-threads'), 'cancelThreadQueueEntry').mockResolvedValue(null)
     const spies = [
       cancel,
-      vi.spyOn(actor.sessions, 'isSideChat').mockImplementation(async id => id === 'child'),
-      vi.spyOn(actor.sessions, 'metadata').mockImplementation(async id => id === 'child' ? {
-        sideChat: { discussionId: crypto.randomUUID(), parentSessionId: 'main', anchorMessageUuid: crypto.randomUUID(), pending: false },
-      } : null),
+      vi.spyOn(actor.sessions, 'threadBinding').mockImplementation(async id => id === 'child' ? { discussionId: crypto.randomUUID(), parentSessionId: 'main', anchorMessageUuid: crypto.randomUUID(), pending: false } : undefined),
     ]
     try {
       const url = URL.replace('sess-1', 'child')
@@ -12472,7 +12480,7 @@ describe('session existence guards read metadata, not the transcript', () => {
     const res = await postJson(app, '/api/agents/test-agent/sessions/sess-1/computer-use/revoke', {})
 
     expect(res.status).not.toBe(404)
-    expect(sessionIsKnown).toHaveBeenCalledWith(expect.objectContaining({ slug: 'test-agent' }), 'sess-1')
+    expect(sessionIsKnown).toHaveBeenCalledWith(expect.objectContaining({ slug: 'test-agent' }), 'sess-1', { excludeSideChats: false })
     expect(getSession).not.toHaveBeenCalled()
   })
 
@@ -12659,10 +12667,7 @@ describe('run-script and computer-use decisions run through the actor', () => {
     const host = machine({ output: 'ok' })
     const actor = agentRegistry.get('test-agent')
     const children = new Set(['sess-1', 'sibling', 'pending'])
-    vi.spyOn(actor.sessions, 'isSideChat').mockImplementation(async id => children.has(id))
-    vi.spyOn(actor.sessions, 'metadata').mockImplementation(async id => children.has(id) ? {
-      sideChat: { discussionId: crypto.randomUUID(), parentSessionId: 'parent', anchorMessageUuid: crypto.randomUUID(), pending: id === 'pending' },
-    } : null)
+    vi.spyOn(actor.sessions, 'threadBinding').mockImplementation(async id => children.has(id) ? { discussionId: crypto.randomUUID(), parentSessionId: 'parent', anchorMessageUuid: crypto.randomUUID(), pending: id === 'pending' } : undefined)
     const release = vi.spyOn(actor.inputs.computerUse, 'releaseApp')
     const path = (scope: string) => '/api/agents/test-agent/sessions/' + scope + '/computer-use'
     const approval = {
@@ -12848,10 +12853,7 @@ describe('cross-agent session scoping', () => {
       const spies = [
         stop,
         vi.spyOn(actor.sessions, 'isKnown').mockResolvedValue(true),
-        vi.spyOn(actor.sessions, 'isSideChat').mockImplementation(async id => id === 'child' || id === 'pending'),
-        vi.spyOn(actor.sessions, 'metadata').mockImplementation(async id => id === 'child' || id === 'pending' ? {
-          sideChat: { discussionId: crypto.randomUUID(), parentSessionId: OWN_SESSION, anchorMessageUuid: crypto.randomUUID(), pending: id === 'pending' },
-        } : null),
+        vi.spyOn(actor.sessions, 'threadBinding').mockImplementation(async id => id === 'child' || id === 'pending' ? { discussionId: crypto.randomUUID(), parentSessionId: OWN_SESSION, anchorMessageUuid: crypto.randomUUID(), pending: id === 'pending' } : undefined),
       ]
       try {
         const interrupt = (path: string) => postJson(app, url(path, '/interrupt'), { scope: 'all' })

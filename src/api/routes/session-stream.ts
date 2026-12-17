@@ -1,6 +1,5 @@
 import type { Env, Hono } from 'hono'
 import { streamSSE } from 'hono/streaming'
-import { isSessionIdWellFormed } from '@shared/lib/agent-actor/session-store'
 import { getCurrentUserId } from '@shared/lib/auth/config'
 import { isAuthMode } from '@shared/lib/auth/mode'
 import { background } from '@shared/lib/background'
@@ -9,16 +8,14 @@ import { globalFeed, userFeedChannel } from '@shared/lib/notifications/global-fe
 import { userHasMinRoleOnAgent } from '@shared/lib/services/agent-acl-role'
 import { ACCESS_RECHECK_MS } from '../lib/agent-access-gate'
 import { waitForClientGone } from '../lib/wait-for-client-gone'
-import { getResolvedAgent } from '../middleware/auth'
+import { AgentRead, getMeetingParticipant, getResolvedAgent } from '../middleware/auth'
 
-/** Install behind the same AgentRead, parent and meeting checks as the child transcript. */
-export function installSideChatStreams<E extends Env>(app: Hono<E>) {
-  app.get('/:id/sessions/:sessionId/side-chats/:childId/stream', async (c) => {
+export function installSessionStream<E extends Env>(app: Hono<E>) {
+  app.get('/:id/sessions/:sessionId/stream', AgentRead(), async (c) => {
     const signal = c.req.raw.signal
     const actor = getResolvedAgent(c)
-    const childId = c.req.param('childId')
-    const chat = isSessionIdWellFormed(childId) && (await actor.sessions.metadata(childId))?.sideChat
-    if (!chat || chat.pending || chat.parentSessionId !== c.req.param('sessionId')) {
+    const sessionId = c.req.param('sessionId')
+    if (!await actor.sessions.isKnown(sessionId, { excludeSideChats: false })) {
       return c.json({ error: 'Session not found' }, 404)
     }
 
@@ -30,7 +27,7 @@ export function installSideChatStreams<E extends Env>(app: Hono<E>) {
       try {
         let viewer: { id: string; isAdmin: boolean } | undefined
         let expires = 0
-        if (isAuthMode()) {
+        if (isAuthMode() && !getMeetingParticipant(c)) {
           const id = getCurrentUserId(c)
           // Removed members no longer follow the agent channel. Subscribe to
           // the reader's own channel before closing the race with AgentRead.
@@ -47,10 +44,10 @@ export function installSideChatStreams<E extends Env>(app: Hono<E>) {
           expires = Date.now() + ACCESS_RECHECK_MS
         }
         if (stream.aborted) return
-        const frames = (await actor.messages.follow(childId, { after: c.req.header('Last-Event-ID') })).getReader()
+        const frames = (await actor.messages.follow(sessionId, { after: c.req.header('Last-Event-ID') })).getReader()
         background(
           gone.then(() => frames.cancel()),
-          { name: 'side-chat.cancel-stream' },
+          { name: 'session.cancel-stream' },
         )
         try {
           while (!stream.aborted) {
@@ -68,7 +65,7 @@ export function installSideChatStreams<E extends Env>(app: Hono<E>) {
           await frames.cancel()
         }
       } catch (error) {
-        if (!stream.aborted) captureException(error, { tags: { service: 'side-chat', operation: 'stream' } })
+        if (!stream.aborted) captureException(error, { tags: { service: 'session', operation: 'stream' } })
       } finally {
         watching.abort()
       }

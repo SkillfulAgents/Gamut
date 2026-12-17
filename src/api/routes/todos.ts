@@ -102,7 +102,7 @@ async function toView(
   const live = actor && row.sessionId ? await actor.sessions.live(row.sessionId) : null
   // A deleted session can leave its name in metadata: use the name only while
   // the session is known, the same check the rename fallback makes.
-  const sessionName = actor && row.sessionId && (await actor.sessions.isKnown(row.sessionId))
+  const sessionName = actor && row.sessionId && (await actor.sessions.isKnown(row.sessionId, { excludeSideChats: true }))
     ? entry?.metadata[row.sessionId]?.name
     : undefined
   const session = live ? { isActive: live.isActive, isAwaitingInput: live.isAwaitingInput } : null
@@ -165,7 +165,7 @@ async function getAssignableAgent(c: Context, agentSlug: string): Promise<AgentR
 
 async function agentWithSession(agentSlug: string, sessionId: string): Promise<AgentReference | null> {
   const agent = await agents.get(agentSlug)
-  return agent && await agent.sessions.isKnown(sessionId) ? agent : null
+  return agent && await agent.sessions.isKnown(sessionId, { excludeSideChats: true }) ? agent : null
 }
 
 /**
