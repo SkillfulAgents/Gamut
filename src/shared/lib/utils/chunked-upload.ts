@@ -29,7 +29,14 @@ import {
 import { background } from '@shared/lib/background'
 import { PassTask, taskManager } from '@shared/lib/background-work'
 import { captureException } from '@shared/lib/error-reporting'
-import { LOCAL_CHUNKS_DIR, UPLOAD_BYTES_PREFIX, uploadByteStore, type UploadByteStore } from './chunked-upload-bytes'
+import {
+  LOCAL_CHUNKS_DIR,
+  UPLOAD_BYTES_PREFIX,
+  readPartsInOrder,
+  uploadByteStore,
+  type UploadByteStore,
+  type UploadBytesPart,
+} from './chunked-upload-bytes'
 import {
   MAX_UPLOAD_CHUNKS,
   uploadIdSchema,
@@ -134,6 +141,13 @@ export interface AssembledUpload {
    * go after that.
    */
   stream(): ReadableStream<Uint8Array>
+  /**
+   * Bytes `start` (inclusive) to `end` (exclusive) of the upload, read from only
+   * the chunks that hold them, so a consumer that seeks, such as a ZIP reader,
+   * never needs the whole upload in one place. Each piece must prove its size,
+   * as in `stream`. Read it before `finish` returns.
+   */
+  readRange(start: number, end: number): ReadableStream<Uint8Array>
   /**
    * The whole upload as a file on this machine, for a consumer that needs a
    * path. Written on the first call, and removed after `finish` unless the
@@ -332,11 +346,35 @@ async function changeManifest<R>(
   }
 }
 
+/** One part's bytes from `offset`: the piece of it a range of the whole upload covers. */
+interface PartRange extends UploadBytesPart {
+  offset: number
+}
+
+/** The pieces of `parts` that hold bytes `start` to `end` of the whole they make, in order. */
+function partRanges(parts: readonly UploadBytesPart[], size: number, start: number, end: number): PartRange[] {
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start > end || end > size) {
+    throw new RangeError(`Bytes ${start} to ${end} are not within the upload's ${size} bytes`)
+  }
+  const ranges: PartRange[] = []
+  let partStart = 0
+  for (const part of parts) {
+    const from = Math.max(start, partStart)
+    const to = Math.min(end, partStart + part.size)
+    if (from < to) ranges.push({ key: part.key, offset: from - partStart, size: to - from })
+    partStart += part.size
+  }
+  return ranges
+}
+
 /** What `finish` gets, and how to remove the file it may have asked for. */
 function openAssembled(store: UploadByteStore, attempt: ChunkAttempt, chunks: CommittedChunk[]) {
   const filePath = path.join(getTempUploadsDir(), ASSEMBLED_DIR, `${attempt.ownerPart}.${attempt.uploadId}.${attempt.attemptId}`)
   const size = chunks.reduce((total, chunk) => total + chunk.size, 0)
-  const stream = () => store.streamInOrder(chunks.map((chunk) => ({ key: bytesKey(attempt.ownerPart, attempt.uploadId, chunk.attemptId), size: chunk.size })))
+  const parts = chunks.map((chunk) => ({ key: bytesKey(attempt.ownerPart, attempt.uploadId, chunk.attemptId), size: chunk.size }))
+  const stream = () => store.streamInOrder(parts)
+  const readRange = (start: number, end: number) =>
+    readPartsInOrder((range: PartRange) => store.streamRange(range.key, range.offset, range.size), partRanges(parts, size, start, end))
   const spool = async (): Promise<string> => {
     await ensureDirectory(path.dirname(filePath))
     const handle = await fs.promises.open(filePath, 'w')
@@ -354,6 +392,7 @@ function openAssembled(store: UploadByteStore, attempt: ChunkAttempt, chunks: Co
   const assembled: AssembledUpload = {
     size,
     stream,
+    readRange,
     toFile: () => (spooled ??= spool()),
   }
   return {

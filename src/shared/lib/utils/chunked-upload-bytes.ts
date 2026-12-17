@@ -21,6 +21,11 @@ export interface UploadByteStore {
   put(key: string, bytes: ReadableStream<Uint8Array>, size: number): Promise<void>
   /** The bytes under `key` as a stream, or null when nothing is stored there. */
   stream(key: string): Promise<ReadableStream<Uint8Array> | null>
+  /**
+   * `length` bytes under `key` from `offset` as a stream, or null when nothing
+   * is stored there, so a reader that seeks reads only the bytes it needs.
+   */
+  streamRange(key: string, offset: number, length: number): Promise<ReadableStream<Uint8Array> | null>
   /** A missing key is a no-op. */
   delete(key: string): Promise<void>
   /** Every key that starts with `prefix`, with its size in bytes. */
@@ -64,13 +69,13 @@ function isMissing(error: unknown): boolean {
 }
 
 /**
- * `streamInOrder` from a store's `stream`, read piece by piece
+ * `streamInOrder` from a store's `stream` (or `streamRange`), read piece by piece
  * (`highWaterMark: 0`), so the next object stays closed until the one before it
  * has been read through and proved its size.
  */
-export function readPartsInOrder(
-  open: (key: string) => Promise<ReadableStream<Uint8Array> | null>,
-  parts: readonly UploadBytesPart[],
+export function readPartsInOrder<P extends UploadBytesPart>(
+  open: (part: P) => Promise<ReadableStream<Uint8Array> | null>,
+  parts: readonly P[],
 ): ReadableStream<Uint8Array> {
   let index = 0
   let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
@@ -91,7 +96,7 @@ export function readPartsInOrder(
             return
           }
           if (!reader) {
-            const source = await open(part.key)
+            const source = await open(part)
             if (cancelled) {
               await source?.cancel().catch(() => undefined)
               return
@@ -171,6 +176,16 @@ export const localDiskUploadByteStore: UploadByteStore = {
     }
   },
 
+  async streamRange(key, offset, length) {
+    try {
+      const handle = await fs.promises.open(onDisk(key))
+      return Readable.toWeb(handle.createReadStream({ start: offset, end: offset + length - 1 })) as ReadableStream<Uint8Array>
+    } catch (error) {
+      if (isMissing(error)) return null
+      throw error
+    }
+  },
+
   async delete(key) {
     const file = onDisk(key)
     try {
@@ -213,7 +228,7 @@ export const localDiskUploadByteStore: UploadByteStore = {
   },
 
   streamInOrder(parts) {
-    return readPartsInOrder((key) => this.stream(key), parts)
+    return readPartsInOrder((part) => this.stream(part.key), parts)
   },
 }
 

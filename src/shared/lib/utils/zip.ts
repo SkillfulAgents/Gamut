@@ -1,5 +1,6 @@
 import fs from 'fs'
-import { PassThrough, Transform, pipeline, type Readable } from 'stream'
+import { PassThrough, Readable, Transform, pipeline } from 'stream'
+import type { ReadableStream as NodeReadableStream } from 'stream/web'
 import yauzl from 'yauzl'
 import yazl from 'yazl'
 
@@ -66,11 +67,74 @@ export async function openZipFromFile(filePath: string): Promise<ZipReader> {
   return openZipReader((callback) => yauzl.open(filePath, { ...ZIP_OPEN_OPTIONS, autoClose: false }, callback))
 }
 
-/** A ZIP as bytes, or as a path to one on disk (read on demand; prefer it when the ZIP is a file). */
-export type ZipSource = Buffer | { filePath: string }
+/** Bytes read by range, such as an upload kept in pieces in a store. */
+export interface RangedBytes {
+  readonly size: number
+  /** Bytes `start` (inclusive) to `end` (exclusive). */
+  readRange(start: number, end: number): ReadableStream<Uint8Array>
+}
+
+/**
+ * A read this small or smaller is a header read, and fetches at least this
+ * much. yauzl reads a ZIP's headers a few dozen bytes at a time; one fetch this
+ * size also serves the headers after it and the data of a small entry, so a ZIP
+ * of many files costs few range reads.
+ */
+const HEADER_READ_AHEAD = 64 * 1024
+
+/** yauzl's reader over `RangedBytes`. It keeps only the bytes of its last header read. */
+class RangedBytesReader extends yauzl.RandomAccessReader {
+  private window: { start: number; bytes: Buffer } | null = null
+
+  constructor(private readonly source: RangedBytes) {
+    super()
+  }
+
+  override _readStreamForRange(start: number, end: number): Readable {
+    if (end - start > HEADER_READ_AHEAD && !this.held(start, end)) {
+      return Readable.fromWeb(this.source.readRange(start, end) as NodeReadableStream)
+    }
+    return Readable.from(this.readHeader(start, end), { objectMode: false })
+  }
+
+  private held(start: number, end: number): Buffer | null {
+    const window = this.window
+    if (!window || start < window.start || end > window.start + window.bytes.length) return null
+    return window.bytes.subarray(start - window.start, end - window.start)
+  }
+
+  private async *readHeader(start: number, end: number): AsyncGenerator<Buffer> {
+    const held = this.held(start, end)
+    if (held) {
+      yield held
+      return
+    }
+    const windowEnd = Math.min(this.source.size, start + HEADER_READ_AHEAD)
+    const bytes = Buffer.from(await new Response(this.source.readRange(start, windowEnd)).arrayBuffer())
+    this.window = { start, bytes }
+    yield bytes.subarray(0, end - start)
+  }
+}
+
+/**
+ * Open a ZIP whose bytes are read by range, as they are needed. Nothing holds
+ * the whole ZIP, in memory or on disk: on a host whose disk is memory, such
+ * as a Worker's /tmp, a large ZIP fits only this way.
+ */
+async function openZipFromRanges(source: RangedBytes): Promise<ZipReader> {
+  return openZipReader((callback) =>
+    yauzl.fromRandomAccessReader(new RangedBytesReader(source), source.size, { ...ZIP_OPEN_OPTIONS, autoClose: false }, callback))
+}
+
+/**
+ * A ZIP as bytes, as a path to one on disk, or as bytes read by range (both read
+ * on demand; prefer them when the ZIP is not already in memory).
+ */
+export type ZipSource = Buffer | { filePath: string } | RangedBytes
 
 export function openZipSource(zip: ZipSource): Promise<ZipReader> {
-  return Buffer.isBuffer(zip) ? openZipFromBuffer(zip) : openZipFromFile(zip.filePath)
+  if (Buffer.isBuffer(zip)) return openZipFromBuffer(zip)
+  return 'filePath' in zip ? openZipFromFile(zip.filePath) : openZipFromRanges(zip)
 }
 
 async function openZipReader(open: (callback: ZipOpenCallback) => void): Promise<ZipReader> {

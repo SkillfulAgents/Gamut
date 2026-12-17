@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { randomBytes } from 'crypto'
 import * as fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -23,6 +24,7 @@ import {
 } from './chunked-upload'
 import { localDiskUploadByteStore, readPartsInOrder, setUploadByteStore, type UploadByteStore } from './chunked-upload-bytes'
 import { uploadManifestSchema, type UploadManifest } from './chunked-upload-schema'
+import { createZipBuffer, openZipSource } from './zip'
 
 vi.mock('@shared/lib/error-reporting', () => ({
   captureException: vi.fn(),
@@ -64,8 +66,12 @@ function memoryByteStore(): UploadByteStore {
       const bytes = blobs.get(key)
       return bytes ? (new Blob([new Uint8Array(bytes)]).stream() as ReadableStream<Uint8Array>) : null
     },
+    streamRange: async (key, offset, length) => {
+      const bytes = blobs.get(key)
+      return bytes ? (new Blob([new Uint8Array(bytes.subarray(offset, offset + length))]).stream() as ReadableStream<Uint8Array>) : null
+    },
     streamInOrder(parts) {
-      return readPartsInOrder((key) => this.stream(key), parts)
+      return readPartsInOrder((part) => this.stream(part.key), parts)
     },
   }
 }
@@ -826,6 +832,41 @@ describe.each<[string, () => UploadByteStore]>([
       })
       expect(duringFinish).toBe(false)
       expect(fs.existsSync(assembledDir)).toBe(false)
+    })
+
+    it('reads a ZIP by range from its stored chunks, and writes no file', async () => {
+      // An entry larger than one header read, so its data streams across chunks.
+      const report = randomBytes(150_000)
+      const zip = await createZipBuffer({ 'CLAUDE.md': '# Sales helper', 'files/report.bin': report })
+      const third = Math.ceil(zip.length / 3)
+      const pieces = [zip.subarray(0, third), zip.subarray(third, 2 * third), zip.subarray(2 * third)]
+      const input = (index: number) => chunk(index, 3, '', {
+        chunk: { size: pieces[index].length, stream: new Blob([new Uint8Array(pieces[index])]).stream() as ReadableStream<Uint8Array> },
+        maxTotalBytes: zip.length,
+      })
+      await storeUploadChunk(input(0), neverFinishes())
+      await storeUploadChunk(input(1), neverFinishes())
+
+      const result = await storeUploadChunk(input(2), async (assembled) => {
+        const across = Buffer.from(await new Response(assembled.readRange(third - 5, 2 * third + 5)).arrayBuffer())
+        const reader = await openZipSource(assembled)
+        try {
+          return {
+            across: across.equals(zip.subarray(third - 5, 2 * third + 5)),
+            names: reader.entries.map((entry) => entry.fileName),
+            instructions: (await reader.readEntry('CLAUDE.md')).toString('utf8'),
+            report: (await reader.readEntry('files/report.bin')).equals(report),
+          }
+        } finally {
+          reader.close()
+        }
+      })
+
+      expect(result).toEqual({
+        status: 'finished',
+        result: { across: true, names: ['CLAUDE.md', 'files/report.bin'], instructions: '# Sales helper', report: true },
+      })
+      expect(fs.existsSync(path.join(tempUploadsDir, 'assembled'))).toBe(false)
     })
 
     it('writes a file only when asked, once, and removes it after `finish`', async () => {
