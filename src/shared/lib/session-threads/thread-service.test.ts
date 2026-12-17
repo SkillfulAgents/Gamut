@@ -30,6 +30,7 @@ import {
   listThreadAnchors,
   threadSummariesQuery,
 } from './thread-service'
+import { belongsToThread } from './thread-schema'
 import { appendMentions } from '../utils/mentions'
 import { batch } from '../db/batch'
 import { eq, sql } from 'drizzle-orm'
@@ -49,6 +50,15 @@ function addThreadReply(input: Omit<SavedReply, 'requestId' | 'anchorMessageUuid
 }) {
   return saveReply({ requestId: crypto.randomUUID(), anchorMessageUuid: PARENT, ...input })
 }
+
+it('only the opening request can read its own child during dispatch', () => {
+  const child = { parentSessionId: SESSION, discussionId: key.discussionId, anchorMessageUuid: PARENT, pending: true }
+  expect(belongsToThread(child, key, PARENT)).toBe(false)
+  expect(belongsToThread(child, key, PARENT, 'opening')).toBe(true)
+  expect(belongsToThread({ ...child, preparing: true }, key, PARENT, 'opening')).toBe(false)
+  expect(belongsToThread(child, key, 'another-source', 'opening')).toBe(false)
+  expect(belongsToThread({ ...child, pending: false }, key, PARENT)).toBe(true)
+})
 
 describe('session threads', () => {
   beforeEach(async () => {

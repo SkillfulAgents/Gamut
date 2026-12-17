@@ -121,7 +121,7 @@ export async function importThreadHistory(
         if (!parents.has(sessionId) || metadata[sessionId]?.sideChat) throw new Error('Missing thread parent')
         if (childId) {
           const side = metadata[childId]?.sideChat
-          if (side?.pending || !belongsToThread(side, thread, anchorMessageUuid))
+          if (!belongsToThread(side, thread, anchorMessageUuid))
             throw new Error('Invalid thread binding')
         }
         current = { ...thread, agentSlug, createdAt: new Date(thread.createdAt) }
