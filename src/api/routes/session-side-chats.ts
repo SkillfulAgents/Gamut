@@ -1,5 +1,5 @@
 import { type Context, type Env, Hono } from 'hono'
-import { routePath } from 'hono/route'
+import { matchedRoutes, routePath } from 'hono/route'
 import type { SessionMetadata } from '@shared/lib/types/agent'
 import { z } from 'zod'
 import { captureException } from '@shared/lib/error-reporting'
@@ -82,9 +82,14 @@ export function installSideChatRoutes<E extends Env>(host: Hono<E>) {
     const id = c.req.param('sessionId')
     if (!id || !sessionId.safeParse(id).success) return unavailable(c)
     const prefix = routePath(c).slice(0, -1)
-    const target = routePath(c, -1)
+    const detail = prefix.slice(0, -1)
+    // A host can mount catch-all routes after the API, as the web build does
+    // for static files and its SPA fallback. They match every request, so the
+    // handler is the last match inside this session, never simply the last.
+    const target = matchedRoutes(c).findLast(({ path }) =>
+      !path.endsWith('*') && (path === detail || path.startsWith(prefix)))?.path ?? ''
     // Detail verifies the same binding with the metadata it already fetches.
-    if (c.req.method === 'GET' && target === prefix.slice(0, -1)) return next()
+    if (c.req.method === 'GET' && target === detail) return next()
     const binding = await getResolvedAgent(c).sessions.threadBinding(id)
     if (!binding) return next()
     if (!target.startsWith(prefix) || !threadActions.has(c.req.method + ' ' + target.slice(prefix.length)) ||

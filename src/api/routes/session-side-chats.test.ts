@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { Hono } from 'hono'
-import { expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { createFakeAgentActor, createFakeRegistry } from '@shared/lib/agent-actor/testing/fake-agent-actor'
 import type { SessionMetadataMap } from '@shared/lib/types/agent'
 import { AgentUser } from '../middleware/auth'
@@ -15,7 +15,7 @@ vi.mock('@shared/lib/services/agent-members-service', async (importOriginal) => 
   listAgentMembers: vi.fn(async () => [{ id: 'teammate' }]),
 }))
 
-function fixture() {
+function fixture(options: { webBuild?: boolean } = {}) {
   const app = new Hono<{
     Variables: {
       user: { id: string; name: string }
@@ -72,6 +72,12 @@ function fixture() {
   routes.post('/:id/sessions/:sessionId/unrelated/answer-question', c => c.text('wrong path'))
   app.route('/', routes)
   app.get('/:id/sessions/:sessionId/raw-log', (c) => c.text('unfiltered'))
+  if (options.webBuild) {
+    // The production server mounts static files and the SPA fallback after
+    // the API (src/web/web-build.ts). Both match every request.
+    app.use('/*', (_c, next) => next())
+    app.get('*', c => c.text('index.html'))
+  }
   const request = (path: string, method = 'GET', data?: unknown) =>
     app.request('/scout/sessions/' + path, {
       method,
@@ -153,12 +159,25 @@ it('only shares exact action routes with committed children of an existing main 
   expect((await answer('child')).status).toBe(404)
 })
 
-it.each([...threadActions].filter(action => !action.endsWith('answer-question')))('checks binding before %s', async action => {
-  const { request, rows } = fixture()
-  const [method, pattern] = action.split(' ')
-  const suffix = pattern.replace(/:\w+/g, 'id')
-  expect(await (await request('child/' + suffix, method)).text()).toBe('parent')
-  expect((await request('pending/' + suffix, method)).status).toBe(404)
-  delete rows.parent
-  expect((await request('child/' + suffix, method)).status).toBe(404)
+describe.each([
+  ['the API alone', false],
+  ['catch-all routes mounted after the API', true],
+])('with %s', (_name, webBuild) => {
+  it.each([...threadActions].filter(action => !action.endsWith('answer-question')))('checks binding before %s', async action => {
+    const { request, rows } = fixture({ webBuild })
+    const [method, pattern] = action.split(' ')
+    const suffix = pattern.replace(/:\w+/g, 'id')
+    expect(await (await request('child/' + suffix, method)).text()).toBe('parent')
+    expect((await request('pending/' + suffix, method)).status).toBe(404)
+    delete rows.parent
+    expect((await request('child/' + suffix, method)).status).toBe(404)
+  })
+
+  it('keeps unlisted and unknown child routes closed', async () => {
+    const { request } = fixture({ webBuild })
+    expect((await request('child/raw-log')).status).toBe(404)
+    expect((await request('child/no-such-route')).status).toBe(404)
+    expect((await request('child/answer-question')).status).toBe(404)
+    expect(await (await request('parent/raw-log')).text()).toBe('unfiltered')
+  })
 })
