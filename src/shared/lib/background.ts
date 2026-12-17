@@ -12,15 +12,9 @@
  * goes no further. The work is tracked until it settles (a failure, until it
  * has been reported), so a test can wait for it with `backgroundSettled()`.
  */
-import { AsyncLocalStorage } from 'node:async_hooks'
+import { requestLifetime, runAsRequest, type RequestLifetime } from './execution-scope'
 
-/** A runtime's hold on the request it serves, e.g. a Worker's ExecutionContext. */
-export interface RequestLifetime {
-  waitUntil(work: Promise<unknown>): void
-}
-
-// The lifetime of the request whose code is running, when its runtime handed one over.
-const requestLifetime = new AsyncLocalStorage<RequestLifetime>()
+export type { RequestLifetime }
 
 interface Entry {
   name: string
@@ -61,7 +55,7 @@ export function background(work: PromiseLike<unknown> | (() => PromiseLike<unkno
   inFlight.add(entry)
   collected.register(tracked, entry, entry)
   try {
-    requestLifetime.getStore()?.waitUntil(tracked)
+    requestLifetime()?.waitUntil(tracked)
   } catch {
     // The request ended (its context refuses more work): the work runs on without it, as outside one.
   }
@@ -72,7 +66,7 @@ export function background(work: PromiseLike<unknown> | (() => PromiseLike<unkno
  * the request alive until that work settles. Work started outside it runs as before.
  */
 export function runWithBackground<T>(lifetime: RequestLifetime, fn: () => T): T {
-  return requestLifetime.run(lifetime, fn)
+  return runAsRequest(lifetime, fn)
 }
 
 /** Never rejects: reporting a failure must not become one. */

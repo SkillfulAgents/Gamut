@@ -35,6 +35,7 @@ import {
   type VolumeUploadOps,
   type WidgetOps,
 } from '@shared/lib/agent-actor/types'
+import { runAsOwner } from '@shared/lib/execution-scope'
 import { runWithSettingsMemo } from '@shared/lib/config/settings-request-memo'
 import { getRequestUserId, runWithOptionalUser } from '@shared/lib/platform-attribution/request-context'
 
@@ -455,7 +456,7 @@ const serving = new AsyncLocalStorage<{ slug: AgentSlug; object: AgentDurableObj
 
 /** Runs `work` as the agent's own object: what it starts there (background work too) stays its own. */
 export function runAsAgentObject<T>(slug: AgentSlug, object: AgentDurableObject, work: () => T): T {
-  return serving.run({ slug, object }, work)
+  return serving.run({ slug, object }, () => runAsOwner(object, work))
 }
 
 /** The agent's object when it is the one serving the current request; null otherwise. */

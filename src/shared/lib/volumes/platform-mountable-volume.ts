@@ -1,3 +1,4 @@
+import { scoped } from '@shared/lib/execution-scope'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { WorkspaceFileError } from '@shared/lib/agent-actor/workspace-path'
@@ -24,7 +25,7 @@ const errorSchema = z.object({ error: z.object({ message: z.string(), type: z.st
 // Resolving the member reads the database, and rclone makes a request per file operation, so an
 // answer is kept briefly. A connection change drops them all.
 const MEMBER_MS = 30_000
-const members = new Map<string, { member: Promise<Attribution | null>; until: number }>()
+const members = scoped(() => new Map<string, { member: Promise<Attribution | null>; until: number }>())
 
 /** The member a drive call acts as: the agent's (its owner on hosted), else the signed-in user's. */
 async function actingMember(agentSlug?: string): Promise<Attribution> {
@@ -134,8 +135,8 @@ interface Grant {
 // Volumes are built per request, so keys outlive them here, one entry per drive and acting member.
 // Members never share keys. Entries are reused until their last 5 minutes, or their second half
 // for keys that live shorter.
-const grants = new Map<string, Promise<Grant>>()
-const expiries = new Set<NodeJS.Timeout>()
+const grants = scoped(() => new Map<string, Promise<Grant>>())
+const expiries = scoped(() => new Set<NodeJS.Timeout>())
 const RENEW_MS = 5 * 60_000
 
 /** Called when the Gamut connection changes, so no key or member outlives the connection it came from. */

@@ -43,6 +43,7 @@ provider with `supportsAllDrives=true`, and listings add `includeItemsFromAllDri
 - A tree walk lists a folder soon after its parent. When one does, the parent's other
   subfolders and this folder's subfolders are listed ahead of it, 4 at a time per
   account and at most 32 per listing. A single listing reads nothing extra.
+  On Cloudflare a plain Worker request keeps its listings to itself, so it lists nothing ahead.
 - A shortcut shows as its target under the shortcut's own name, like a subfolder or
   file of the folder it sits in, wherever the target lives. Reads and writes reach the
   target. Delete and move act on the shortcut, so the target is never trashed through

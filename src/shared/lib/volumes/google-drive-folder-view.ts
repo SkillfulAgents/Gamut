@@ -24,8 +24,9 @@ export function ownId(file: DriveFile): string {
 
 /** The entries a folder shows for its raw children. Every naming rule lives here, in
  * this order: hide what cannot be served, map `/`, add export extensions, suffix an
- * export that clashes with a real entry, and keep the newest of a name used twice. */
-export function folderView(children: DriveFile[], tooLarge: (file: DriveFile) => boolean): { entries: VisibleEntry[]; warnings: string[] } {
+ * export that clashes with a real entry, and keep the newest of a name used twice.
+ * `contested`: the entries that keep a name another file wanted too. */
+export function folderView(children: DriveFile[], tooLarge: (file: DriveFile) => boolean): { entries: VisibleEntry[]; contested: VisibleEntry[]; warnings: string[] } {
   const warnings: string[] = []
   const named: VisibleEntry[] = []
   for (const file of children) {
@@ -57,8 +58,10 @@ export function folderView(children: DriveFile[], tooLarge: (file: DriveFile) =>
     if (!current || Date.parse(entry.file.modifiedTime) > Date.parse(current.file.modifiedTime)) newest.set(entry.name, entry)
   }
   const kept = new Set(newest.values())
+  const contested = new Set<VisibleEntry>()
+  for (const entry of named) if (!kept.has(entry)) contested.add(newest.get(entry.name)!)
   for (const entry of named) if (!kept.has(entry)) warnings.push(`hiding ${entry.name} (${entry.file.id}): another entry of that name was modified later`)
-  return { entries: named.filter(entry => kept.has(entry)), warnings }
+  return { entries: named.filter(entry => kept.has(entry)), contested: [...contested], warnings }
 }
 
 export type WriteTarget = { kind: 'update'; id: string; convertFrom?: string } | { kind: 'create' } | { kind: 'refused' }

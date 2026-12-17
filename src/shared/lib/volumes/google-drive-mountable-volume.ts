@@ -4,6 +4,7 @@ import type { z } from 'zod'
 import { BaseMountableVolume, type VolumeEntry, type VolumeFile } from './base-mountable-volume'
 import { WorkspaceFileError } from '@shared/lib/agent-actor/workspace-path'
 import { background } from '@shared/lib/background'
+import { requestLifetime, scoped } from '@shared/lib/execution-scope'
 import { DriveExportTooLargeError, driveRequest, driveUpload, requireGoogleDriveAccount, withGoogleDriveAccount, type DriveRequest } from './google-drive-client'
 import pLimit from 'p-limit'
 import { googleDriveBrowseSchema, googleDriveCreateFolderSchema, DRIVE_FILE_FIELDS, FOLDER_MIME_TYPE, SHORTCUT_MIME_TYPE, driveFileListSchema, driveFileSchema, driveListSchema, driveSchema, type DriveFile, type GoogleDriveVolumeConfig } from './google-drive-schema'
@@ -50,18 +51,18 @@ const WALK_MS = 10_000
 /** Folders listed ahead of a walk: at most this many per listing, this many at a time per account. */
 const PREFETCH_MAX = 32
 const PREFETCH_PARALLEL = 4
-const prefetchLimits = new Map<string, ReturnType<typeof pLimit>>()
-const prefetching = new Set<string>()
+const prefetchLimits = scoped(() => new Map<string, ReturnType<typeof pLimit>>())
+const prefetching = scoped(() => new Set<string>())
 
 /** The latest check that each volume root is alive, by account and folder ID, shared while it runs. */
-export const googleDriveRootChecks = new Map<string, { at: number; check: Promise<unknown> }>()
+export const googleDriveRootChecks = scoped(() => new Map<string, { at: number; check: Promise<unknown> }>())
 
 /** Raw children by account and folder ID, so overlapping volumes share listings. */
 // Kept a minute past expiry, so the change feed can vouch for a listing again after a slow poll.
-export const googleDriveListingCache = new RemoteListingCache<DriveFile>(60_000)
+export const googleDriveListingCache = scoped(() => new RemoteListingCache<DriveFile>(60_000))
 // Drive IDs never contain a colon, so the folder ID is everything before the first one.
 const keyOf = (accountId: string, folderId: string) => `${folderId}:${accountId}`
-export const googleDriveChangeFeed = new GoogleDriveChangeFeed(googleDriveListingCache, key => key.slice(0, key.indexOf(':')))
+export const googleDriveChangeFeed = scoped(() => new GoogleDriveChangeFeed(googleDriveListingCache, key => key.slice(0, key.indexOf(':'))))
 
 /** Every page of a Drive listing. */
 export async function drivePages<T extends { nextPageToken?: string }>(
@@ -106,7 +107,7 @@ function updateSession(target: { id: string; convertFrom?: string }) {
   return { method: 'PATCH' as const, path: `upload/drive/v3/files/${target.id}`, json: {}, ...(target.convertFrom ? { contentType: target.convertFrom } : {}) }
 }
 
-export const googleDriveHealthCache = new RemoteHealthCache()
+export const googleDriveHealthCache = scoped(() => new RemoteHealthCache())
 
 const sameVersion = (before: DriveFile, now: DriveFile) => before.id === now.id
   && (before.version && now.version ? before.version === now.version
@@ -183,6 +184,19 @@ export class GoogleDriveMountableVolume extends BaseMountableVolume<GoogleDriveV
     return folderView(children, file => (sizes?.get(file) ?? googleDriveExportCache.size(this.config.accountId, file)) === 'too-large')
   }
 
+  /** The entries by name, for finding the one a name means. A Google file too large to export is hidden, so one
+   * that keeps its name from an older file is exported first unless its size is known: without that, a delete of
+   * the older file a listing showed would reach the newer, hidden one. */
+  private async named(children: DriveFile[]): Promise<VisibleEntry[]> {
+    const sizes = new Map<DriveFile, ExportSize>()
+    for (;;) {
+      const { entries, contested } = this.view(children, sizes)
+      const unknown = contested.filter(isExport).filter(({ file }) => !sizes.has(file))
+      if (!unknown.length) return entries
+      for (const [file, size] of await this.learn(unknown)) sizes.set(file, size)
+    }
+  }
+
   private async children(folderId: string): Promise<DriveFile[]> {
     const key = keyOf(this.config.accountId, folderId)
     googleDriveChangeFeed.keepFresh(this.config.accountId)
@@ -209,14 +223,14 @@ export class GoogleDriveMountableVolume extends BaseMountableVolume<GoogleDriveV
     })))
   }
 
-  /** The entry a path names, walking raw listings from the root by shown name. Exports nothing. */
+  /** The entry a path names, walking raw listings from the root by shown name. */
   private async resolve(relative: string): Promise<Located | null> {
     let parentId = this.config.folderId
     let located: Located | null = null
     const path = new Set([parentId])
     for (const name of relative ? relative.split('/') : []) {
       if (located && !isFolder(located.entry.file)) throw new WorkspaceFileError('not-a-directory')
-      const entry = this.view(await this.children(parentId)).entries.find(entry => entry.name === name)
+      const entry = (await this.named(await this.children(parentId))).find(entry => entry.name === name)
       if (!entry) throw new WorkspaceFileError('not-found')
       // A shortcut to a folder above it would make an endless tree: it is listed but cannot be entered.
       if (isFolder(entry.file) && path.has(entry.file.id)) throw new WorkspaceFileError('not-found')
@@ -406,8 +420,10 @@ export class GoogleDriveMountableVolume extends BaseMountableVolume<GoogleDriveV
   }
 
   /** Once a folder is listed soon after its parent, list the parent's other subfolders and this folder's
-   * subfolders ahead of the walk, a few at a time. A single listing reads nothing extra. */
+   * subfolders ahead of the walk, a few at a time. A single listing reads nothing extra. A request that keeps
+   * its listings to itself reads nothing ahead: the walk's next request could not use them. */
   private prefetchWalk(parentId: string | undefined, folderId: string, children: DriveFile[]): void {
+    if (requestLifetime()) return
     const { accountId } = this.config
     const now = Date.now()
     for (const [key, at] of googleDriveRecentListings) if (at < now - WALK_MS) googleDriveRecentListings.delete(key)
@@ -481,7 +497,7 @@ export class GoogleDriveMountableVolume extends BaseMountableVolume<GoogleDriveV
     try {
       const name = this.writableName(relative)
       const parentId = await this.parentOf(relative)
-      const planned = writeTarget(this.view(await this.children(parentId)).entries, name)
+      const planned = writeTarget(await this.named(await this.children(parentId)), name)
       if (planned.kind === 'refused') throw new WorkspaceFileError('not-a-file')
       const expected = planned.kind === 'update' ? await this.file(planned.id) : undefined
       // The bytes go up outside the folder's lock. Only the last piece, which makes the change,
@@ -493,7 +509,7 @@ export class GoogleDriveMountableVolume extends BaseMountableVolume<GoogleDriveV
         publish: send => this.change([parentId, ...(expected ? [expected.id] : [])], async (fresh, settle) => {
           throwIfUploadAborted(signal)
           await this.liveParent(parentId)
-          const current = this.view(await fresh(parentId)).entries
+          const current = await this.named(await fresh(parentId))
           const target = writeTarget(current, name)
           if (target.kind !== planned.kind || (target.kind === 'update' && planned.kind === 'update' && target.id !== planned.id)) {
             throw changedDuringUpload()
@@ -534,7 +550,7 @@ export class GoogleDriveMountableVolume extends BaseMountableVolume<GoogleDriveV
     const madeAt = Date.now()
     const made = await this.change([parentId], async (fresh, settle) => {
       const children = await fresh(parentId, TRUSTED_LISTING_MS)
-      if (nameTaken(children, this.view(children).entries, name)) throw new WorkspaceFileError('already-exists', `“${name}” is already used here.`)
+      if (nameTaken(children, await this.named(children), name)) throw new WorkspaceFileError('already-exists', `“${name}” is already used here.`)
       const response = await this.request({ method: 'POST', path: 'drive/v3/files', query: { fields: DRIVE_FILE_FIELDS }, json: { name, mimeType: FOLDER_MIME_TYPE, parents: [parentId] } })
       const made = driveFileSchema.parse(await response.json())
       settle(parentId, children => [...children, made])
@@ -560,7 +576,7 @@ export class GoogleDriveMountableVolume extends BaseMountableVolume<GoogleDriveV
   /** The entry a change acts on, found by its name in a fresh listing of its folder, so a file renamed in
    * Drive since the last listing is never mistaken for it. */
   private async freshEntry(planned: Located, fresh: (folderId: string) => Promise<DriveFile[]>): Promise<VisibleEntry> {
-    const entry = this.view(await fresh(planned.parentId)).entries.find(entry => entry.name === planned.entry.name)
+    const entry = (await this.named(await fresh(planned.parentId))).find(entry => entry.name === planned.entry.name)
     if (!entry) throw new WorkspaceFileError('not-found')
     return entry
   }
@@ -598,7 +614,7 @@ export class GoogleDriveMountableVolume extends BaseMountableVolume<GoogleDriveV
       if (error instanceof WorkspaceFileError && error.code === 'not-found') throw new WorkspaceFileError('not-a-directory')
       throw error
     })
-    const target = writeTarget(this.view(await this.children(parentId)).entries, name)
+    const target = writeTarget(await this.named(await this.children(parentId)), name)
     if (target.kind === 'update' && !isFolder(planned.entry.file) && !planned.entry.format) {
       if (target.id === planned.entry.file.id) return
       return this.replaceByMove(planned, parentId, name, target)
@@ -609,7 +625,7 @@ export class GoogleDriveMountableVolume extends BaseMountableVolume<GoogleDriveV
       if (driveName === null) throw new WorkspaceFileError('invalid-path', 'A converted copy keeps its extension')
       const shownName = source.entry.format ? driveName + source.entry.format.extension : name
       const children = await fresh(parentId)
-      if (nameTaken(children, this.view(children).entries, driveName, shownName, ownId(source.entry.file))) {
+      if (nameTaken(children, await this.named(children), driveName, shownName, ownId(source.entry.file))) {
         throw new WorkspaceFileError('already-exists')
       }
       const response = await this.request({
@@ -635,7 +651,7 @@ export class GoogleDriveMountableVolume extends BaseMountableVolume<GoogleDriveV
       agentSlug: this.agentSlug,
       publish: send => this.change([...new Set([planned.parentId, parentId, sourceFile.id, target.id])], async (fresh, settle) => {
         const source = await this.freshEntry(planned, fresh)
-        const destination = writeTarget(this.view(await fresh(parentId)).entries, name)
+        const destination = writeTarget(await this.named(await fresh(parentId)), name)
         if (ownId(source.file) !== ownId(planned.entry.file) || destination.kind !== 'update' || destination.id !== target.id) throw changedDuringUpload()
         await this.liveParent(parentId)
         if (!sameVersion(sourceFile, await this.file(sourceFile.id)) || !sameVersion(expectedTarget, await this.file(target.id))) throw changedDuringUpload()
