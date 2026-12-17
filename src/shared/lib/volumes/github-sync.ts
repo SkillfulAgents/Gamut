@@ -12,7 +12,7 @@ import type { VolumeAttention } from '@shared/lib/types/mount'
 import { VolumeError, VolumePreparingError } from './volume-error'
 import { serialize } from './remote-listing-cache'
 import { throwIfUploadAborted, uploadChunks } from './remote-transfer'
-import { githubBlob, githubCommit, githubHead, githubTarball, githubTree } from './github-client'
+import { githubBlob, githubBlobStream, githubCommit, githubHead, githubTarball, githubTree } from './github-client'
 import { githubDisk, type GithubDisk, type MountRecords } from './github-disk'
 import type { GithubFile, GithubVolumeConfig, SyncState } from './github-schema'
 import { blobSha, emptyEdits, emptySyncState, loadEdits, loadSyncState, loadTrees, saveEdits, saveSyncState, saveTrees, snapshotCollisions, fileBlobSha } from './github-sync-state'
@@ -81,6 +81,7 @@ export class GithubSync {
   constructor(readonly volume: GithubVolume) {
     this.disk = githubDisk(volume.id)
     this.fs = this.disk.fs
+    if (this.disk.onDemand) this.disk.onDemand.fetch = sha => githubBlobStream(volume.config, sha)
     this.key = `github:${volume.id}`
   }
 
@@ -506,6 +507,8 @@ export class GithubSync {
   async read(mount: string, requested: string): Promise<VolumeFile> {
     await this.ready()
     const name = await this.canonical(requested)
+    // Before the drive's one queue, which a large file on its way from GitHub would hold up for everyone.
+    await this.disk.onDemand?.arrived(this.target(name))
     return serialize([this.key], async () => {
       const versions = this.seen(mount).get(name) ?? []
       const sha = this.current(name)
@@ -760,7 +763,10 @@ export class GithubSync {
     this.clash = null
     const root = this.volume.config.path
     const known = await loadTrees(this.disk)
-    const all = await githubTree(this.volume.config, oid, known)
+    const all = await githubTree(this.volume.config, oid, known, this.disk.onDemand?.maxEntries).catch((error: unknown) => {
+      if (error instanceof WorkspaceFileError && error.code === 'not-accessible') this.clash = error.message
+      throw error
+    })
     this.checkRemoved()
     await saveTrees(this.disk, known)
     const parts = root ? root.split('/') : []
@@ -771,7 +777,7 @@ export class GithubSync {
     this.edits.links = inside.filter(entry => entry.mode === '120000' || entry.type === 'commit').map(entry => this.relative(entry.path))
     const files = Object.fromEntries(inside.filter(entry => entry.type === 'blob' && entry.mode !== '120000')
       .map(entry => [this.relative(entry.path), { sha: entry.sha, mode: entry.mode, ...(entry.size === undefined ? {} : { size: entry.size }) }]))
-    const collisions = snapshotCollisions(Object.keys(files), this.caseInsensitive).flat()
+    const collisions = this.caseInsensitive ? snapshotCollisions(Object.keys(files)).flat() : []
     if (collisions.length) {
       this.clash = `Paths collide on this disk: ${collisions.join(', ')}`
       throw new WorkspaceFileError('not-accessible', this.clash)
@@ -782,8 +788,12 @@ export class GithubSync {
   private async archive(oid: string, files: Record<string, GithubFile>, destination: string): Promise<void> {
     this.checkRemoved()
     await this.fs.mkdir(destination, { recursive: true })
-    const names = Object.keys(files)
-    if (names.length > BLOB_FILES || names.reduce((bytes, name) => bytes + (files[name].size ?? Infinity), 0) > BLOB_BYTES) {
+    let names = Object.keys(files)
+    const bytes = names.reduce((bytes, name) => bytes + (files[name].size ?? Infinity), 0)
+    const few = names.length <= BLOB_FILES && bytes <= BLOB_BYTES
+    const { onDemand } = this.disk
+    if (!few && bytes < Infinity && onDemand?.defers(bytes)) return onDemand.list(destination, files)
+    const download = async () => {
       const response = await githubTarball(this.volume.config, oid)
       this.checkRemoved()
       if (!response.body) throw new VolumeError('GitHub returned an empty archive.', 503)
@@ -799,6 +809,23 @@ export class GithubSync {
           return Object.hasOwn(files, this.relative(repositoryPath)) && entry.type === 'File'
         },
       })
+    }
+    if (!few && !onDemand) await download()
+    if (!few && onDemand) {
+      // What the archive left out or rewrote comes as it is read: one such file can be larger than memory.
+      const left = await onDemand.downloading(async () => {
+        await download()
+        const left: Record<string, GithubFile> = {}
+        for (const name of names) {
+          const sha = await fileBlobSha(this.disk, path.join(destination, name)).catch(error => { if (missing(error)) return null; throw error })
+          if (sha !== files[name].sha) left[name] = files[name]
+        }
+        return left
+      })
+      this.checkRemoved()
+      const sized = Object.entries(left).filter(([, file]) => file.size !== undefined)
+      onDemand.list(destination, Object.fromEntries(sized))
+      names = Object.keys(left).filter(name => left[name].size === undefined)
     }
     // What the archive left out or rewrote (export-ignore, export-subst), or every file of a small change, comes by blob SHA.
     // Every fetch that started ends before this returns, so none writes into a folder a later attempt has staged.

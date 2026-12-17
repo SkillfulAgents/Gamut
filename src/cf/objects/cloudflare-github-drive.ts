@@ -7,17 +7,21 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { DurableObjectNamespace, SqlStorage } from 'cloudflare:workers'
 import { decodeActorError, encodeActorError, type ActorErrorData } from '@shared/lib/agent-actor/actor-error-codec'
+import { WorkspaceFileError } from '@shared/lib/agent-actor/workspace-path'
 import { background } from '@shared/lib/background'
+import { taskManager } from '@shared/lib/background-work'
 import type { StoredVolume, VolumeAttention, VolumeCacheMode } from '@shared/lib/types/mount'
 import { BaseMountableVolume, type VolumeEntry, type VolumeFile } from '@shared/lib/volumes/base-mountable-volume'
 import { setGithubDisk } from '@shared/lib/volumes/github-disk'
 import { GithubMountableVolume } from '@shared/lib/volumes/github-mountable-volume'
 import { heldGithubSync, removeGithubSync } from '@shared/lib/volumes/github-sync'
+import { existingDrive } from '@shared/lib/services/mount-service'
 import { storedDrive } from '@shared/lib/services/volume-service'
 import { setDriveHost, instantiateVolume } from '@shared/lib/volumes/volume-factory'
 import { VolumeError, VolumePreparingError } from '@shared/lib/volumes/volume-error'
 import { GithubObjectDisk } from '../lib/github-object-disk'
 import { callOnCurrentCode } from '../lib/object-version'
+import { PURGE_DRIVE_TASK } from '../lib/purge-drive-task'
 import type { DriveDurableObject } from './cloudflare-drive'
 
 /** The operations that cross to the drive's object, named as on the volume. */
@@ -52,12 +56,24 @@ export function installGithubDrives(objects: DurableObjectNamespace<DriveDurable
       return new GithubDriveStub(volume, row, agentSlug, objects, version)
     },
     async remove(type, id) {
-      if (type === 'github') await callOnCurrentCode(objects, id, version, async object => object.forgetDrive())
+      if (type !== 'github') return
+      // The drive's row is gone, so nothing else would ever ask again.
+      await forgetGithubDrive(objects, version, id).catch(async (error: unknown) => {
+        console.error(`[drive ${id}] removing the deleted drive's copy failed; a task tries again:`, error)
+        await taskManager().at(Date.now() + 60_000, `${PURGE_DRIVE_TASK}:${id}`, { taskType: PURGE_DRIVE_TASK, payload: { drive: id } })
+      })
     },
   })
 }
 
-const NO_DISK = new Proxy({ folder: '', fs: {} }, {
+export async function forgetGithubDrive(objects: DurableObjectNamespace<DriveDurableObject>, version: string | undefined, drive: string): Promise<void> {
+  await callOnCurrentCode(objects, drive, version, async object => object.forgetDrive())
+}
+
+/** What a request that reaches a deleted drive is told. */
+export const deletedDrive = () => new WorkspaceFileError('not-found', 'This drive was deleted.')
+
+const NO_DISK = new Proxy({ folder: '', fs: {}, onDemand: undefined }, {
   get(target, key) {
     if (key in target) return target[key as keyof typeof target]
     throw new Error('A GitHub drive is kept only in its own object')
@@ -115,8 +131,9 @@ class GithubDriveStub extends BaseMountableVolume<unknown> {
 
 /** One operation, in the drive's object. */
 export async function runDriveOp(row: DriveRow, agentSlug: string | undefined, op: DriveOp, args: unknown[]): Promise<DriveOutcome> {
-  const volume = instantiateVolume(row, agentSlug)
+  let volume: BaseMountableVolume<unknown> | null = null
   try {
+    volume = instantiateVolume(row, agentSlug)
     if (!(volume instanceof GithubMountableVolume)) throw new VolumeError('Drive configuration is unavailable', 400)
     if (op === 'read') {
       const file = await volume.read(args[0] as string)
@@ -136,7 +153,8 @@ export function githubDriveWork(drive: string): { working: Promise<void> | null;
 }
 
 /** Pushes the edits that wait, in the drive's object. */
-export async function pushGithubDrive(drive: string): Promise<void> {
+export async function pushGithubDrive(drive: string): Promise<'deleted' | void> {
+  if (!await existingDrive(drive)) return 'deleted'
   const row = await storedDrive(drive)
   const volume = row && instantiateVolume(row)
   if (!(volume instanceof GithubMountableVolume)) return

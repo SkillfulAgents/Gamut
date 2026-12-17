@@ -63,12 +63,15 @@ export async function serveInDrive(request: Request, env: Pick<Env, 'DRIVE' | 'V
 /** Past the sync's own timer, which pushes at most 2 minutes after a change: an alarm does it only when the object restarted meanwhile. */
 const PUSH_CHECK_MS = 150_000
 const DRIVE_ID_KEY = 'drive-id'
+/** All that is left of a deleted drive: a request that read it before the deletion must not copy it again. */
+const DELETED_KEY = 'deleted'
 
 export class DriveDurableObject extends DurableObject<Env> {
   private serving = 0
   /** Made once per instance, and only for a GitHub drive: every other drive keeps nothing here. */
   private disk: GithubObjectDisk | undefined
   private pushCheckSet = false
+  private app: typeof import('../boot') | undefined
 
   constructor(ctx: ConstructorParameters<typeof DurableObject<Env>>[0], env: Env) {
     super(ctx, nearStorage(env))
@@ -81,24 +84,35 @@ export class DriveDurableObject extends DurableObject<Env> {
   /** A download runs on after its answer: the object counts as serving until the last byte left, or the caller did. */
   private untilSent(response: Response): Response {
     if (!response.body) return response
+    return new Response(this.untilRead(response.body), response)
+  }
+
+  private untilRead(body: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
     const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>()
     this.serving++
-    this.ctx.waitUntil(response.body.pipeTo(writable).catch(() => {}).finally(() => { this.serving-- }))
-    return new Response(readable, response)
+    this.ctx.waitUntil(body.pipeTo(writable).catch(() => {}).finally(() => { this.serving-- }))
+    return readable
   }
 
   /** One operation on this GitHub drive, for code that runs elsewhere (cloudflare-github-drive.ts). */
   driveCall(row: DriveRow, agentSlug: string | undefined, op: DriveOp, args: unknown[], callerVersion?: string): Promise<DriveOutcome | Restarting | Checked<DriveOutcome>> {
-    const run = () => this.serve(row.volumeId ?? row.id, app => app.runDriveOp(row, agentSlug, op, args))
+    const run = async () => {
+      const outcome = await this.serve(row.volumeId ?? row.id, app => app.runDriveOp(row, agentSlug, op, args))
+      const file = 'value' in outcome && op === 'read' ? outcome.value as { size: number; body: ReadableStream<Uint8Array> } : null
+      return file ? { ...outcome, value: { ...file, body: this.untilRead(file.body) } } : outcome
+    }
     return callerVersion ? checkedCall(this.ctx, this.env.VERSION, callerVersion, run, () => this.idle()) : run()
   }
 
   /** The drive was deleted: its copy, and its edits GitHub does not have, go with it. */
   async forgetDrive(): Promise<void> {
-    const drive = this.ctx.id.name!
+    if (this.ctx.storage.kv.get(DELETED_KEY)) return
+    // An alarm's object can have no name of its own.
+    const drive = this.ctx.id.name ?? this.ctx.storage.kv.get<string>(DRIVE_ID_KEY)!
     await this.serve(drive, app => app.removeGithubDrive(drive), { pushes: false })
     await this.ctx.storage.deleteAlarm()
     await this.ctx.storage.deleteAll()
+    this.ctx.storage.kv.put(DELETED_KEY, true)
     this.disk = undefined
   }
 
@@ -107,7 +121,7 @@ export class DriveDurableObject extends DurableObject<Env> {
     this.pushCheckSet = false
     // An alarm's object has no name of its own.
     const drive = this.ctx.storage.kv.get<string>(DRIVE_ID_KEY)
-    if (drive) await this.serve(drive, app => app.pushGithubDrive(drive))
+    if (drive && await this.serve(drive, app => app.pushGithubDrive(drive)) === 'deleted') await this.forgetDrive()
   }
 
   /** A restart would cut off an upload or a push, so an object doing either keeps its code until its next idle moment. */
@@ -116,15 +130,20 @@ export class DriveDurableObject extends DurableObject<Env> {
   }
 
   private idle(): boolean {
-    return this.serving === 0
+    // The sync starts most pushes on its own timer, under no request.
+    return this.serving === 0 && !(this.disk && runAsOwner(this, () => this.app?.githubDriveWork(this.ctx.id.name!).working))
   }
 
   private async serve<T>(drive: string, work: (app: typeof import('../boot')) => Promise<T>, { pushes = true } = {}): Promise<T> {
     this.serving++
     try {
-      const app = await import('../boot')
+      const app = this.app ??= await import('../boot')
       await app.boot(this.env)
-      return await runAsOwner(this, () => app.runAsDrive(drive, () => this.disk ??= app.githubObjectDisk(this.ctx.storage.sql), async () => {
+      const disk = () => {
+        if (this.ctx.storage.kv.get(DELETED_KEY)) throw app.deletedDrive()
+        return this.disk ??= app.githubObjectDisk(this.ctx.storage.sql)
+      }
+      return await runAsOwner(this, () => app.runAsDrive(drive, disk, async () => {
         try { return await work(app) } finally { if (pushes && this.disk) this.follow(drive, app.githubDriveWork(drive)) }
       }))
     } finally {

@@ -14,7 +14,7 @@ async function readJson<T>(disk: GithubDisk, name: string, schema: ZodType<T>, a
 }
 
 function writeJson(disk: GithubDisk, name: string, value: unknown): Promise<void> {
-  return disk.writeText(path.join(disk.folder, name), JSON.stringify(value, null, 2))
+  return disk.writeText(path.join(disk.folder, name), JSON.stringify(value))
 }
 
 export function emptySyncState(): SyncState {
@@ -60,19 +60,22 @@ export function blobSha(bytes: Buffer): string {
 }
 
 export async function fileBlobSha(disk: GithubDisk, file: string): Promise<string> {
+  const listed = disk.onDemand?.sha(file)
+  if (listed) return listed
   const stat = await disk.fs.lstat(file)
   const hash = createHash('sha1').update(`blob ${stat.size}\0`)
   for await (const chunk of disk.content(file)) hash.update(chunk)
   return hash.digest('hex')
 }
 
-export function snapshotCollisions(paths: string[], caseInsensitive: boolean): string[][] {
+/** Paths that are one name on a disk that ignores case. */
+export function snapshotCollisions(paths: string[]): string[][] {
   const names = new Map<string, Set<string>>()
   for (const name of paths) {
     const parts = name.split('/')
     for (let i = 1; i <= parts.length; i++) {
       const path = parts.slice(0, i).join('/')
-      const key = caseInsensitive ? path.normalize('NFC').toLowerCase() : path
+      const key = path.normalize('NFC').toLowerCase()
       const aliases = names.get(key) ?? new Set<string>()
       aliases.add(path)
       names.set(key, aliases)

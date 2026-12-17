@@ -7,25 +7,36 @@
  * An entry is a row at its folder and name. A file's bytes are rows of their own, named by a number no
  * other content ever has: a rename touches no bytes, and a file replaced while it is being read keeps
  * its old bytes until the reader is done.
+ *
+ * A file of a large repository is listed before its bytes are here: its row has their blob SHA, and a
+ * negative number of its own in place of a content. The first read fetches them, and they are kept.
  */
+import { createHash } from 'node:crypto'
 import type { SqlStorage, SqlStorageValue } from 'cloudflare:workers'
 import { entries } from 'tar'
 import { WorkspaceFileError } from '@shared/lib/agent-actor/workspace-path'
 import { fromFsError } from '@shared/lib/agent-actor/local-file-ops'
 import { gunzipTo } from '@shared/lib/utils/archive-extraction'
 import { BaseMountableVolume, type VolumeEntry, type VolumeFile } from '@shared/lib/volumes/base-mountable-volume'
-import type { DiskEntry, DiskFs, DiskStat, GithubDisk, MountRecords } from '@shared/lib/volumes/github-disk'
+import type { DiskEntry, DiskFs, DiskStat, GithubDisk, MountRecords, OnDemandFiles } from '@shared/lib/volumes/github-disk'
+import type { GithubFile } from '@shared/lib/volumes/github-schema'
+import { VolumeError } from '@shared/lib/volumes/volume-error'
 
 /** A row holds at most 2 MB. */
 const CHUNK_BYTES = 1_000_000
+/** A repository folder up to this size is downloaded at once, so a search through it reads it all from here. */
+const DOWNLOAD_BYTES = 250_000_000
+/** The tree of so many entries fits the memory an object can count on. */
+const MAX_ENTRIES = 60_000
 const SCHEMA = [
-  'CREATE TABLE IF NOT EXISTS entry (folder TEXT NOT NULL, name TEXT NOT NULL, content INTEGER, size INTEGER NOT NULL, mode INTEGER NOT NULL, mtime INTEGER NOT NULL, PRIMARY KEY (folder, name)) WITHOUT ROWID',
+  'CREATE TABLE IF NOT EXISTS entry (folder TEXT NOT NULL, name TEXT NOT NULL, content INTEGER, size INTEGER NOT NULL, mode INTEGER NOT NULL, mtime INTEGER NOT NULL, sha TEXT, PRIMARY KEY (folder, name)) WITHOUT ROWID',
   'CREATE INDEX IF NOT EXISTS entry_content ON entry (content)',
   'CREATE TABLE IF NOT EXISTS content (id INTEGER NOT NULL, part INTEGER NOT NULL, bytes BLOB NOT NULL, PRIMARY KEY (id, part))',
+  'CREATE TABLE IF NOT EXISTS download (attempts INTEGER NOT NULL)',
   'CREATE TABLE IF NOT EXISTS record (kind TEXT NOT NULL, mount TEXT NOT NULL, path TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (kind, mount, path)) WITHOUT ROWID',
 ]
-/** `content` is null for a folder. */
-type Row = { folder: string; name: string; content: number | null; size: number; mode: number; mtime: number }
+/** `content` is null for a folder, and below zero for a file whose bytes are still on GitHub, under `sha`. */
+type Row = { folder: string; name: string; content: number | null; size: number; mode: number; mtime: number; sha: string | null }
 
 const failure = (code: string, path: string) => Object.assign(new Error(`${code}: ${path}`), { code })
 const join = (folder: string, name: string) => `${folder}/${name}`
@@ -37,18 +48,24 @@ function split(path: string): [folder: string, name: string] {
 export class GithubObjectDisk implements GithubDisk {
   readonly fs: DiskFs
   readonly records: MountRecords
+  readonly onDemand: OnDemandFiles
   private nextContent: number
+  private nextListed: number
+  /** Bytes on their way from GitHub, by the listed file's number: every reader of a file waits for one fetch. */
+  private readonly arriving = new Map<number, Promise<void>>()
   /** Content being read, by how many readers; and content no entry has any more that waits for them. */
   private readonly readers = new Map<number, number>()
   private readonly unowned = new Set<number>()
 
-  constructor(private readonly sql: SqlStorage, readonly folder: string) {
+  constructor(private readonly sql: SqlStorage, readonly folder: string, private readonly bounds = { downloadBytes: DOWNLOAD_BYTES, maxEntries: MAX_ENTRIES }) {
     for (const statement of SCHEMA) sql.exec(statement)
     // What an upload left when the isolate ended under it.
     sql.exec('DELETE FROM content WHERE id NOT IN (SELECT content FROM entry WHERE content IS NOT NULL)')
     this.nextContent = (sql.exec<{ last: number | null }>('SELECT max(id) AS last FROM content').one().last ?? 0) + 1
+    this.nextListed = Math.min(0, sql.exec<{ first: number | null }>('SELECT min(content) AS first FROM entry').one().first ?? 0) - 1
     this.fs = this.calls()
     this.records = recordsIn(sql)
+    this.onDemand = this.listing()
   }
 
   // --- rows ---
@@ -59,7 +76,7 @@ export class GithubObjectDisk implements GithubDisk {
 
   private find(path: string): Row | null {
     // The drive's folder stands for itself; everything else is in it.
-    if (path === this.folder) return { folder: '', name: '', content: null, size: 0, mode: 0o755, mtime: 0 }
+    if (path === this.folder) return { folder: '', name: '', content: null, size: 0, mode: 0o755, mtime: 0, sha: null }
     return this.rows<Row>('SELECT * FROM entry WHERE folder = ? AND name = ?', ...split(path))[0] ?? null
   }
 
@@ -105,12 +122,12 @@ export class GithubObjectDisk implements GithubDisk {
   }
 
   /** Puts content at `path` in place of a file there. */
-  private place(path: string, content: number, size: number, mode?: number): void {
+  private place(path: string, content: number, size: number, mode?: number, sha: string | null = null): void {
     const old = this.find(path)
     if (old && old.content === null) throw failure('EISDIR', path)
     this.parentOf(path)
-    this.sql.exec('INSERT OR REPLACE INTO entry (folder, name, content, size, mode, mtime) VALUES (?, ?, ?, ?, ?, ?)',
-      ...split(path), content, size, mode ?? old?.mode ?? 0o100644, Date.now())
+    this.sql.exec('INSERT OR REPLACE INTO entry (folder, name, content, size, mode, mtime, sha) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      ...split(path), content, size, mode ?? old?.mode ?? 0o100644, Date.now(), sha)
     if (old && old.content !== null) this.drop(old.content)
   }
 
@@ -160,6 +177,77 @@ export class GithubObjectDisk implements GithubDisk {
     }
   }
 
+  // --- files listed before their bytes are here ---
+
+  private listing(): OnDemandFiles {
+    const attempts = () => this.rows<{ attempts: number }>('SELECT attempts FROM download')[0]?.attempts ?? 0
+    return {
+      maxEntries: this.bounds.maxEntries,
+      defers: bytes => bytes > this.bounds.downloadBytes || attempts() > 1,
+      downloading: async run => {
+        const made = attempts() + 1
+        this.sql.exec('DELETE FROM download')
+        this.sql.exec('INSERT INTO download (attempts) VALUES (?)', made)
+        // Reached by every end but one: the isolate running out of memory or time under the download.
+        try { return await run() } finally { this.sql.exec('DELETE FROM download') }
+      },
+      list: (folder, files) => {
+        const made = new Set<string>()
+        for (const [name, file] of Object.entries(files)) {
+          const path = join(folder, name)
+          const parent = split(path)[0]
+          if (!made.has(parent)) { this.makeFolder(parent); made.add(parent) }
+          this.placeListed(path, file)
+        }
+        this.sql.exec('DELETE FROM download')
+      },
+      sha: path => this.find(path)?.sha ?? null,
+      arrived: async path => { if ((this.find(path)?.content ?? 0) < 0) (await this.opened(path)).release() },
+      fetch: () => Promise.reject(new Error('Nothing fetches files for this disk')),
+    }
+  }
+
+  private placeListed(path: string, file: GithubFile): void {
+    if (file.size === undefined) throw new VolumeError(`GitHub gave no size for ${path.slice(this.folder.length + 1)}.`, 503)
+    this.place(path, this.nextListed--, file.size, parseInt(file.mode, 8), file.sha)
+  }
+
+  /** The file at `path` with its bytes here, kept for the caller until it calls `release`. */
+  private async opened(path: string): Promise<{ content: number; size: number; release: () => void }> {
+    for (;;) {
+      const { content, size, sha } = this.file(path)
+      if (content > 0) return { content, size, release: this.hold(content) }
+      let arriving = this.arriving.get(content)
+      if (!arriving) {
+        arriving = this.arrive(content, sha!, size).finally(() => this.arriving.delete(content))
+        this.arriving.set(content, arriving)
+      }
+      // Looked up again after it: the path can name another file by then, or none.
+      await arriving
+    }
+  }
+
+  private async arrive(listed: number, sha: string, size: number): Promise<void> {
+    const reader = (await this.onDemand.fetch(sha)).getReader()
+    const receiving = this.receive()
+    try {
+      const hash = createHash('sha1').update(`blob ${size}\0`)
+      for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+        hash.update(chunk.value)
+        receiving.add(chunk.value)
+      }
+      const received = receiving.end()
+      if (received.size !== size || hash.digest('hex') !== sha) throw new VolumeError('GitHub blob content did not match its SHA.', 503)
+      this.sql.exec('UPDATE entry SET content = ?, sha = NULL WHERE content = ?', received.content, listed)
+      // Replaced or deleted while its bytes were on their way.
+      if (!this.rows('SELECT 1 AS found FROM entry WHERE content = ?', received.content).length) this.drop(received.content)
+    } catch (error) {
+      receiving.cancel()
+      await reader.cancel().catch(() => {})
+      throw error
+    }
+  }
+
   // --- the filesystem calls ---
 
   private calls(): DiskFs {
@@ -192,8 +280,10 @@ export class GithubObjectDisk implements GithubDisk {
       realpath: async path => { this.entry(path); return path },
       mkdir: async (path, options) => { mkdir(path, options?.recursive ?? false) },
       readFile: async path => {
-        const { content } = this.file(path)
-        return Buffer.concat(this.rows<{ bytes: ArrayBuffer }>('SELECT bytes FROM content WHERE id = ? ORDER BY part', content).map(row => new Uint8Array(row.bytes)))
+        const { content, release } = await this.opened(path)
+        try {
+          return Buffer.concat(this.rows<{ bytes: ArrayBuffer }>('SELECT bytes FROM content WHERE id = ? ORDER BY part', content).map(row => new Uint8Array(row.bytes)))
+        } finally { release() }
       },
       writeFile: async (path, data, options) => {
         const receiving = this.receive()
@@ -247,8 +337,7 @@ export class GithubObjectDisk implements GithubDisk {
   }
 
   async *content(path: string): AsyncGenerator<Uint8Array> {
-    const { content } = this.file(path)
-    const release = this.hold(content)
+    const { content, release } = await this.opened(path)
     try {
       for (let part = 0, bytes = this.part(content, part); bytes; bytes = this.part(content, ++part)) yield bytes
     } finally { release() }
@@ -287,9 +376,8 @@ export class GithubObjectDisk implements GithubDisk {
 
   // --- for the volume ---
 
-  open(path: string): VolumeFile {
-    const { content, size } = this.file(path)
-    const release = this.hold(content)
+  async open(path: string): Promise<VolumeFile> {
+    const { content, size, release } = await this.opened(path)
     return {
       size,
       stream: range => {
@@ -359,17 +447,17 @@ class ObjectCopyVolume extends BaseMountableVolume<{ path: string }> {
   }
 
   async read(path: string): Promise<VolumeFile> {
-    try { return this.disk.open(this.at(path)) } catch (error) { return fromFsError(error) }
+    try { return await this.disk.open(this.at(path)) } catch (error) { return fromFsError(error) }
   }
 
   async write(path: string, body: ReadableStream<Uint8Array>): Promise<void> {
     try {
       const target = this.changing(path)
+      if (!(await this.disk.fs.stat(split(target)[0])).isDirectory()) throw new WorkspaceFileError('not-a-directory', 'A file is in the way')
       if ((await this.disk.fs.stat(target).catch(() => null))?.isDirectory()) throw new WorkspaceFileError('not-a-file')
       await this.disk.receiveFile(target, body)
     } catch (error) {
       await body.cancel().catch(() => {})
-      if (errorCode(error) === 'ENOTDIR') throw new WorkspaceFileError('not-a-directory', 'A file is in the way')
       fromFsError(error)
     }
   }

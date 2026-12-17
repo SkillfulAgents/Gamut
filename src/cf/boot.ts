@@ -48,9 +48,10 @@ import { CloudflareAgentActor, servingAgentObject } from './objects/cloudflare-a
 import { CloudflareAgentActorDO } from './objects/cloudflare-agent-actor-do'
 import { objectActor } from './objects/object-actors'
 import type { AgentDurableObject } from './objects/cloudflare-agent'
-import { installGithubDrives } from './objects/cloudflare-github-drive'
+import { forgetGithubDrive, installGithubDrives } from './objects/cloudflare-github-drive'
 import { seedSettings } from './lib/seed-settings'
 import { PurgeWorkspaceTask } from './lib/purge-workspace-task'
+import { PurgeDriveTask } from './lib/purge-drive-task'
 import type { Env } from './index'
 
 let booted: Promise<void> | undefined
@@ -137,7 +138,7 @@ export function startBackgroundServices(): Promise<void> {
 }
 
 // For the drive's object, which reaches the app only through this module.
-export { githubObjectDisk, runAsDrive, runDriveOp, githubDriveWork, pushGithubDrive, removeGithubDrive } from './objects/cloudflare-github-drive'
+export { deletedDrive, githubObjectDisk, runAsDrive, runDriveOp, githubDriveWork, pushGithubDrive, removeGithubDrive } from './objects/cloudflare-github-drive'
 
 let servicesShutDown = false
 
@@ -200,6 +201,7 @@ async function start(env: Env): Promise<void> {
   }
   registerBackgroundWork({ localContainers: false })
   taskManager().register(new PurgeWorkspaceTask((slug) => withAgentObject(env.AGENT, slug, env.VERSION?.timestamp, (agent) => agent.purgeWorkspace())))
+  taskManager().register(new PurgeDriveTask((drive) => forgetGithubDrive(env.DRIVE, env.VERSION?.timestamp, drive)))
 }
 
 // The platform attribution interceptor wraps this fetch later.

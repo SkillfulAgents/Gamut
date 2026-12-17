@@ -2,8 +2,9 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import * as tar from 'tar'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { DiskFs } from '@shared/lib/volumes/github-disk'
+import { blobSha, fileBlobSha } from '@shared/lib/volumes/github-sync-state'
 import { memorySql } from '../testing/memory-sql'
 import { GithubObjectDisk } from './github-object-disk'
 
@@ -111,6 +112,78 @@ describe('GithubObjectDisk', () => {
     expect([...loaded].map(([mount, records]) => [mount, [...records]])).toEqual([['mount', [['a', ['1', null]]]], ['other', [['a', ['3']]]]])
     loaded.get('mount')!.clear()
     expect([...disk(sql).records.load('served').keys()]).toEqual(['other'])
+  })
+
+  describe('a file listed before its bytes are here', () => {
+    const bytes = Buffer.alloc(1_500_000, 'on demand ')
+    const files = { 'big.bin': { sha: blobSha(bytes), mode: '100644', size: bytes.length }, 'deep/copy.bin': { sha: blobSha(bytes), mode: '100755', size: bytes.length } }
+    const listed = (sql = memorySql()) => {
+      const object = disk(sql)
+      const fetch = vi.fn(async (_sha: string) => stream(bytes) as ReadableStream<Uint8Array>)
+      object.onDemand.fetch = fetch
+      if (!sql.exec('SELECT 1 FROM entry').toArray().length) object.onDemand.list(`${ROOT}/copy`, files)
+      return { object, fetch, volume: object.volume('volume', 'Drive', `${ROOT}/copy`) }
+    }
+    const text = async (volume: ReturnType<typeof listed>['volume'], path: string) => Buffer.from(await new Response(await (await volume.read(path)).stream()).arrayBuffer())
+
+    it('is listed, moved and deleted without them, then fetched once for all its readers and kept', async () => {
+      const sql = memorySql()
+      const { object, fetch, volume } = listed(sql)
+      expect(await volume.list('')).toMatchObject([{ name: 'big.bin', size: bytes.length }, { name: 'deep', kind: 'directory' }])
+      expect((await object.fs.stat(`${ROOT}/copy/deep/copy.bin`)).mode).toBe(0o100755)
+      expect(await fileBlobSha(object, `${ROOT}/copy/big.bin`)).toBe(blobSha(bytes))
+      await volume.move('deep', 'moved')
+      await volume.delete('big.bin')
+      expect(fetch).not.toHaveBeenCalled()
+      const read = await Promise.all([1, 2, 3].map(() => text(volume, 'moved/copy.bin')))
+      expect(read.every(got => got.equals(bytes))).toBe(true)
+      expect(fetch).toHaveBeenCalledExactlyOnceWith(blobSha(bytes))
+      const next = listed(sql)
+      expect((await text(next.volume, 'moved/copy.bin')).equals(bytes)).toBe(true)
+      expect(next.fetch).not.toHaveBeenCalled()
+    })
+
+    it('keeps a write or a rename made while the bytes are on their way, and nothing of bytes no file wants', async () => {
+      const sql = memorySql()
+      const { object, volume } = listed(sql)
+      let arrive = () => {}
+      object.onDemand.fetch = async () => { await new Promise<void>(resolve => { arrive = resolve }); return stream(bytes) }
+      const reading = text(volume, 'big.bin')
+      await vi.waitFor(() => expect(String(arrive)).not.toBe('() => {}'))
+      await volume.write('big.bin', stream(Buffer.from('new')))
+      arrive()
+      expect(String(await reading)).toBe('new')
+      expect(sql.exec('SELECT DISTINCT id FROM content').toArray()).toHaveLength(1)
+      const moving = object.onDemand.arrived(`${ROOT}/copy/deep/copy.bin`).catch((error: { code?: string }) => error.code)
+      await volume.move('deep/copy.bin', 'renamed.bin')
+      arrive()
+      expect(await moving).toBe('ENOENT')
+      object.onDemand.fetch = async () => { throw new Error('already here') }
+      expect((await text(volume, 'renamed.bin')).equals(bytes)).toBe(true)
+    })
+
+    it('refuses bytes that are not the file’s, and asks again on the next read', async () => {
+      const sql = memorySql()
+      const { object, fetch, volume } = listed(sql)
+      object.onDemand.fetch = async () => stream(Buffer.from('something else'))
+      await expect(volume.read('big.bin')).rejects.toMatchObject({ status: 503 })
+      expect(sql.exec('SELECT id FROM content').toArray()).toEqual([])
+      object.onDemand.fetch = fetch
+      expect((await text(volume, 'big.bin')).equals(bytes)).toBe(true)
+    })
+
+    it('defers a large download, and any download that took the isolate down twice', async () => {
+      const sql = memorySql()
+      expect([disk(sql).onDemand.defers(250_000_000), disk(sql).onDemand.defers(250_000_001)]).toEqual([false, true])
+      await expect(disk(sql).onDemand.downloading(async () => { throw new Error('offline') })).rejects.toThrow('offline')
+      for (const deferred of [false, true]) {
+        // The isolate ends under it: nothing after the download runs.
+        void disk(sql).onDemand.downloading(() => new Promise(() => {}))
+        expect(disk(sql).onDemand.defers(1)).toBe(deferred)
+      }
+      disk(sql).onDemand.list(`${ROOT}/copy`, files)
+      expect(disk(sql).onDemand.defers(1)).toBe(false)
+    })
   })
 
   it('unpacks an archive below its stripped folders, and fails on one that was cut off', async () => {

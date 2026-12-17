@@ -6,6 +6,7 @@ import { extractGzipTar } from '@shared/lib/utils/archive-extraction'
 import { writeFileAtomic } from '@shared/lib/utils/file-storage'
 import { LocalMountableVolume } from './local-mountable-volume'
 import type { BaseMountableVolume } from './base-mountable-volume'
+import type { GithubFile } from './github-schema'
 
 /** The calls of `node:fs/promises` a GitHub drive makes, with Node's meaning and error codes. */
 export interface DiskFs {
@@ -32,6 +33,24 @@ export interface MountRecords {
   open<T>(kind: string, mount: string): Map<string, T>
 }
 
+/** Files a copy lists before it has their bytes: each comes from GitHub when something first reads it, and is kept. */
+export interface OnDemandFiles {
+  /** The most files and folders this disk's runtime has the memory to track. */
+  readonly maxEntries: number
+  /** Whether a change of this many bytes is listed now and downloaded as it is read. */
+  defers(bytes: number): boolean
+  /** Runs a download of the whole archive. One that takes the process down with it twice makes the next one deferred. */
+  downloading<T>(run: () => Promise<T>): Promise<T>
+  /** Lists `files`, by their path under `folder`, in place of what is there. */
+  list(folder: string, files: Record<string, GithubFile>): void
+  /** The blob SHA of a file whose bytes have not come yet. */
+  sha(path: string): string | null
+  /** Waits for the bytes of the file at `path`, if it is one that lacks them. */
+  arrived(path: string): Promise<void>
+  /** How a file's bytes are fetched. */
+  fetch: (sha: string) => Promise<ReadableStream<Uint8Array>>
+}
+
 /** Where one GitHub drive keeps its copy of the repository and what it has not pushed. */
 export interface GithubDisk {
   readonly folder: string
@@ -43,6 +62,8 @@ export interface GithubDisk {
   volume(id: string, name: string, path: string): BaseMountableVolume<{ path: string }>
   /** Only a disk whose process ends while its mounts live on keeps them. Without it they last as long as the process. */
   readonly records?: MountRecords
+  /** Only a disk whose runtime cannot take in any repository whole has this. */
+  readonly onDemand?: OnDemandFiles
 }
 
 /** A folder of the data dir on this machine. */
