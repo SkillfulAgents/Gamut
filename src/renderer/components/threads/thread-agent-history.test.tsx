@@ -14,13 +14,13 @@ vi.mock('@renderer/components/messages/tool-call-item', () => ({ ToolCallItem: (
 vi.mock('@renderer/context/session-background-tasks-context', () => ({
   SessionBackgroundTasksProvider: ({ children }: { children: ReactNode }) => children,
 }))
-vi.mock('@renderer/hooks/use-message-stream', () => ({
-  useMessageStream: () => ({
-    isActive: false,
-    isWaitingBackground: true,
-    backgroundTasks: [{ taskId: 'task', startedAt: 1 }],
-  }),
+const stream = vi.hoisted(() => ({
+  streamingMessage: null as string | null,
+  isActive: false,
+  isWaitingBackground: true,
+  backgroundTasks: [{ taskId: 'task', startedAt: 1 }],
 }))
+vi.mock('@renderer/hooks/use-message-stream', () => ({ useMessageStream: () => stream }))
 vi.mock('@renderer/hooks/use-messages', () => ({
   useMessages: transcript,
   useInterruptSession: () => ({ mutateAsync: interrupt, mutate: interrupt }),
@@ -33,7 +33,10 @@ vi.mock('./thread-entry', () => ({ ThreadEntry: ({ text }: { text: string }) => 
 vi.mock('@renderer/context/session-tray-context', () => ({
   WithoutSessionTray: ({ children }: { children: ReactNode }) => children,
 }))
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  stream.streamingMessage = null
+})
 
 it('asks before stopping background work and sends the confirmed scope to the child', () => {
   transcript.mockReturnValue({ data: [] })
@@ -107,4 +110,18 @@ it('does not walk unrelated history for a missing target but fills the gap once 
   transcript.mockReturnValue({ data: [answer(5), answer(9)], fetchOlder, hasOlder: false })
   view.rerender(<ThreadHistory {...props} />)
   expect(props.page.fetchPreviousPage).toHaveBeenCalledOnce()
+})
+
+it('shows an answer once when a reply lands after it and before the next answer starts', () => {
+  // The stream holds an answer's text until the next answer starts, and a
+  // reply sent meanwhile is already the transcript's last row by then.
+  stream.streamingMessage = 'First answer'
+  const saved = { ...answer(1), content: { text: 'First answer' } }
+  const reply = { id: 'u2', type: 'user' as const, createdAt: new Date(2), content: { text: 'And then?' }, toolCalls: [] }
+  transcript.mockReturnValue({ data: [saved, reply] })
+  const view = render(<ThreadHistory {...historyProps()} />)
+  expect(view.getAllByText('First answer')).toHaveLength(1)
+  stream.streamingMessage = 'Second answer'
+  view.rerender(<ThreadHistory {...historyProps()} />)
+  expect(view.getByText('Second answer')).toBeTruthy()
 })

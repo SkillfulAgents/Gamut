@@ -11,6 +11,7 @@ import {
   consumeThinkingBlocks,
 } from '@renderer/hooks/use-message-stream'
 import { isTurnStartingUserMessage, type PendingMessage } from './pending-message'
+import { isStreamedTextAlreadyPersisted } from './streamed-text-persisted'
 import { classifyUserMessage, classifyUserText } from './user-message-kinds'
 import { MessageItem, hasWorkflowCall } from './message-item'
 import { GhostMessageItem } from './ghost-message-item'
@@ -468,32 +469,10 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
   }, [messages])
 
   // Check if streaming message is already in persisted messages (prevents double-render)
-  const isStreamingMessagePersisted = useMemo(() => {
-    if (!streamingMessage || !messages?.length) return false
-
-    // Find the last assistant message (backward scan; avoids copying and
-    // reversing the whole array on every streaming delta).
-    let lastAssistantMessage: ApiMessage | undefined
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].type === 'assistant') {
-        lastAssistantMessage = messages[i] as ApiMessage
-        break
-      }
-    }
-    if (!lastAssistantMessage) return false
-
-    // Check if the persisted message text contains the streaming content
-    const content = lastAssistantMessage.content as { text?: string } | undefined
-    const persistedText = content?.text?.trim() || ''
-    const streamingText = streamingMessage.trim()
-
-    // Both texts must be non-empty for comparison
-    if (!persistedText || !streamingText) return false
-
-    // If streaming text is a prefix of (or equal to) persisted text, it's already persisted
-    // Also check if persisted text starts with streaming text (streaming may be slightly behind)
-    return persistedText.startsWith(streamingText) || streamingText.startsWith(persistedText)
-  }, [messages, streamingMessage])
+  const isStreamingMessagePersisted = useMemo(
+    () => isStreamedTextAlreadyPersisted(messages, streamingMessage),
+    [messages, streamingMessage],
+  )
 
   // Filter live thinking blocks to only those NOT yet carried by a persisted
   // message (mirrors unpersistedStreamingToolUses). Once the refetched assistant

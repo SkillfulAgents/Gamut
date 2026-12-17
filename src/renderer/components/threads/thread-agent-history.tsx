@@ -15,6 +15,7 @@ import { useMarkThreadRead, type useThreadReplies } from '@renderer/hooks/use-se
 import type { useStickToBottom } from '../messages/use-stick-to-bottom'
 import { MessageErrorBoundary } from '../messages/message-error-boundary'
 import { selectSource } from '../messages/citation-selection'
+import { isStreamedTextAlreadyPersisted } from '../messages/streamed-text-persisted'
 import { WithoutSessionTray } from '@renderer/context/session-tray-context'
 import { threadHistoryPage } from '@shared/lib/session-threads/thread-history'
 import type { ApiMessage, ApiMessageOrBoundary } from '@shared/lib/types/api'
@@ -185,8 +186,6 @@ function ThreadAgentHistory({ discussionId, childId, model, data, rows, delivere
   )
   const agent = { id: agentSlug, name: agentName || 'Agent' }
 
-  const latest = data?.at(-1)
-  const saved = latest?.type === 'assistant' && latest.content.text.trim()
   const streaming = streamingMessage?.trim()
   return (
     <SessionBackgroundTasksProvider {...session}>
@@ -253,7 +252,7 @@ function ThreadAgentHistory({ discussionId, childId, model, data, rows, delivere
           </div>
         )
       })}
-      {streaming && !(saved && (saved.startsWith(streaming) || streaming.startsWith(saved))) && (
+      {streaming && !isStreamedTextAlreadyPersisted(data, streaming) && (
         <ThreadEntry
           agent
           agentSlug={agentSlug}
