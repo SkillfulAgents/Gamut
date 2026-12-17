@@ -93,6 +93,8 @@ test('a quote survives the clipboard, a send and a reload, then selects its sour
   await input.press('Enter')
   const sent = await recorder.waitFor(r => r.type === 'sendMessage' && !!r.content?.includes(prompt))
   expect(sent.content).toContain('[Assistant citations v2]')
+  expect(sent.content).toContain('〔quote-2〕 current {')
+  expect(sent.content).not.toContain('read-session.py')
   expect(sent.content).toContain(JSON.stringify(text))
   expect(sent.content).toContain(messageId)
   expect(sent.content).toContain(sessionId)

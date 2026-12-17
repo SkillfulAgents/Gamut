@@ -19,6 +19,7 @@ import { useComposerChips } from './use-composer-chips'
 
 interface UseMessageComposerOptions {
   agentSlug: string
+  sessionId?: string
   /** Upload a single file. Caller provides the right endpoint (session-level or agent-level). */
   uploadFile: (args: { file: File; onProgress?: (p: UploadProgress) => void; signal?: AbortSignal; stallMs?: number }) => Promise<{ path: string }>
   /** Upload a folder via Electron fs.cp. Caller provides the right endpoint. */
@@ -383,6 +384,7 @@ export function useMessageComposer(options: UseMessageComposerOptions) {
     const dictated = dictatedRef.current
     const draft = UserMessage.fromDraft(content, {
       silent, dictated,
+      sessionId: options.sessionId,
       mountedFolders: mountResults,
       attachedFiles: [...references.map(r => r.path), ...paths],
       messageSuffix: options.messageSuffix,

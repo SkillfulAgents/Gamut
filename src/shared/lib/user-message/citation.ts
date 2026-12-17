@@ -31,7 +31,7 @@ export const citationKind: ChipKind = {
       citations?.forEach((quote, token) => refs.tokens.set(token, citationChipFor(quote)))
       return cleanText
     },
-    writer({ agents, agentSlug, authoredText }) {
+    writer({ agents, agentSlug, sessionId, authoredText }) {
       const citations = new Map<string, Citation>()
       let next = 1
       let reserved: string | undefined
@@ -48,7 +48,12 @@ export const citationKind: ChipKind = {
           if (!citations.size) return body
           const id = (slug: string) => agentForSlug(agents, slug)?.slug ?? slug
           const recipient = agentSlug && id(agentSlug)
-          return appendCitations(body, citations, recipient ? slug => id(slug) === recipient : undefined)
+          return appendCitations(body, citations, quote => {
+            if (!recipient) return ''
+            if (id(quote.agentSlug) !== recipient) return 'other'
+            // A side thread can share its parent's session ID but has its own context.
+            return quote.sessionId === sessionId && !quote.threadId ? 'current' : 'own'
+          })
         },
       }
     },

@@ -8,6 +8,8 @@ import { CHIP_MARKER, chipFromMatch, type Chip, type ChipContext } from './chip-
 
 export interface DraftOptions {
   silent?: boolean
+  /** The session the draft is sent into, so a kind can tell its own conversation from another. */
+  sessionId?: string
   dictated?: boolean
   computerUse?: { screenshotName?: string }
   attachedFiles?: string[]
@@ -66,9 +68,9 @@ export class MessageDraft {
   }
 
   toAgentText(context: ChipContext) {
-    const { messageSuffix, silent } = this.options
+    const { messageSuffix, silent, sessionId } = this.options
     const authoredText = () => this.editableText + (messageSuffix ?? '')
-    const writers = new Map(chipFormats.map(format => [format, format.writer({ ...context, silent, authoredText })]))
+    const writers = new Map(chipFormats.map(format => [format, format.writer({ ...context, silent, sessionId, authoredText })]))
     const text = this.mapChips((kind, chip, marker) => {
       if (kind.isBacked?.(chip, context) === false) return marker
       return writers.get(kind.format)!.write(chip)
