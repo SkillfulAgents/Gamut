@@ -146,7 +146,7 @@ it('pages older child turns without accepting a parent or unknown cursor', async
   const rows = [anchor, ...child]
   const latest = await readSideChatTurns(rows.toReversed(), first.uuid)
   expect(latest).toHaveLength(50)
-  const older = await readSideChatTurns(rows.toReversed(), first.uuid, latest[0].uuid)
+  const older = await readSideChatTurns(rows.toReversed(), first.uuid, child[4].uuid)
   expect([...older, ...latest].map((t) => t.uuid)).toEqual(child.map((t) => t.uuid))
   expect(await readSideChatTurns(rows.toReversed(), first.uuid, anchor.uuid)).toEqual([])
   expect(await readSideChatTurns(rows.toReversed(), first.uuid, randomUUID())).toEqual([])
@@ -159,15 +159,13 @@ it('applies an inclusive upper cursor at a visible child message, including on e
   const through = child[54].uuid
   const hidden = { ...later, isMeta: true }
   const rows = [anchor, ...child, hidden]
-  const page = await readSideChatTurns(rows.toReversed(), first.uuid, undefined, through)
+  const page = await readSideChatTurns(rows.toReversed(), first.uuid, through)
   expect(page.map((t) => t.uuid)).toEqual(child.slice(5, 55).map((t) => t.uuid))
-  const earlier = await readSideChatTurns(rows.toReversed(), first.uuid, page[0].uuid, through)
+  const earlier = await readSideChatTurns(rows.toReversed(), first.uuid, child[4].uuid)
   expect(earlier.map((t) => t.uuid)).toEqual(child.slice(0, 5).map((t) => t.uuid))
   for (const id of [anchor.uuid, hidden.uuid, randomUUID()]) {
-    expect(await readSideChatTurns(rows.toReversed(), first.uuid, undefined, id)).toEqual([])
-    expect(await readSideChatTurns(rows.toReversed(), first.uuid, page[0].uuid, id)).toEqual([])
+    expect(await readSideChatTurns(rows.toReversed(), first.uuid, id)).toEqual([])
   }
-  expect(await readSideChatTurns(rows.toReversed(), first.uuid, child[57].uuid, through)).toEqual([])
 })
 
 it('preserves citation cards on child reads without leaking the inherited prompt', async () => {
@@ -202,29 +200,6 @@ it('preserves citation cards on child reads without leaking the inherited prompt
   }
 })
 
-it('restores the host ID of a queued human send exactly once, retaining subsequent blocks and ignoring user-entered tags', async () => {
-  const { tagSideChatSend, restoreSideChatSend } = await import('./side-chat-context')
-  const id = randomUUID()
-  const text = tagSideChatSend(randomUUID(), 'user content')
-  const row = {
-    ...entry('user', [
-      { type: 'text', text: tagSideChatSend(id, text) },
-      { type: 'text', text: 'another block' },
-    ]),
-    isQueuedCommand: true,
-  }
-  expect(restoreSideChatSend(row)).toMatchObject({
-    uuid: id,
-    message: {
-      content: [
-        { type: 'text', text },
-        { type: 'text', text: 'another block' },
-      ],
-    },
-  })
-  expect(restoreSideChatSend({ ...row, isQueuedCommand: false }).uuid).toBe(row.uuid)
-})
-
 it('allows an explicitly selected notify-only teammate message without including unrelated notices', async () => {
   const note = (text: string) => ({ ...entry('user', appendMentions(text, [
     { kind: 'user', id: 'one', email: 'one@example.test', name: 'One' },
@@ -240,14 +215,14 @@ it('allows an explicitly selected notify-only teammate message without including
 
 it('finds each merged queued receipt and keeps user deliveries out of assistant history', async () => {
   const { threadMentionSuffix } = await import('@shared/lib/utils/side-chat-reference')
-  const { tagSideChatSend } = await import('./side-chat-context')
+  const { tagSessionSend } = await import('./session-send-identity')
   const first = entry('user', sideChatPrompt((await readSideChatContext([anchor], anchor.uuid))!, 'parent', 'Why?', true))
   const ids = [randomUUID(), randomUUID()]
   const replyIds = [randomUUID(), randomUUID()]
   const discussionId = randomUUID()
   const queued = {
     ...entry('user', ids.map((id, i) => ({
-      type: 'text' as const, text: tagSideChatSend(id, 'More' + threadMentionSuffix({
+      type: 'text' as const, text: tagSessionSend(id, 'More' + threadMentionSuffix({
         messageUuid: id, replyId: replyIds[i], discussionId, excerpt: '',
       })),
     }))),
@@ -256,10 +231,10 @@ it('finds each merged queued receipt and keeps user deliveries out of assistant 
   }
   const rows = [later, queued, first]
   for (let i = 0; i < ids.length; i++) {
-    const through = await readSideChatTurns(rows, first.uuid, undefined, ids[i])
+    const through = await readSideChatTurns(rows, first.uuid, ids[i])
     expect(through.at(-1)).toMatchObject({ uuid: ids[i], threadReplyId: replyIds[i], text: 'More' })
   }
-  const page = await readSideChatTurns(rows, first.uuid, undefined, undefined, true)
+  const page = await readSideChatTurns(rows, first.uuid, undefined, true)
   expect(page.map(t => t.uuid)).toEqual([later.uuid])
 })
 
@@ -270,8 +245,8 @@ it('can stop at a full assistant page only if the actor already verified the ope
     throw new Error('Reading beyond the full page')
   }
   const missing = randomUUID()
-  expect(await readSideChatTurns(bounded(), missing, undefined, undefined, true, true)).toHaveLength(50)
-  expect(await readSideChatTurns(rows, missing, undefined, undefined, true)).toEqual([])
+  expect(await readSideChatTurns(bounded(), missing, undefined, true, true)).toHaveLength(50)
+  expect(await readSideChatTurns(rows, missing, undefined, true)).toEqual([])
 })
 
 it('matches visible anchored sources beyond a loaded page, including merged assistant blocks', async () => {

@@ -1339,6 +1339,25 @@ describe('background Bash task tracking', () => {
     expect(sessions().isActive(SESSION_ID)).toBe(true)
   })
 
+  it('records queued pickup even when thread metadata arrives after the command frame', async () => {
+    const { getSessionMetadata } = await import('@shared/lib/services/session-service')
+    const pending = Promise.withResolvers<Awaited<ReturnType<typeof getSessionMetadata>>>()
+    vi.mocked(getSessionMetadata).mockReturnValueOnce(pending.promise)
+    const client = createStreamClient()
+    await sessions().subscribe('child', client, 'child')
+    try {
+      mockClient.emit({ type: 'command_lifecycle', command_uuid: 'ordinary', state: 'started' })
+      client.emit({ type: 'command_lifecycle', command_uuid: 'picked-up', state: 'started' })
+      pending.resolve({ sideChat: { discussionId: crypto.randomUUID(), parentSessionId: SESSION_ID, anchorMessageUuid: 'source', pending: false } })
+      await pending.promise
+      expect(live.host.sent('notification')).toEqual([
+        { kind: 'thread_message_started', agentSlug: AGENT_SLUG, sessionId: 'child', messageUuid: 'picked-up' },
+      ])
+    } finally {
+      sessions().unsubscribe('child')
+    }
+  })
+
   it('forwards command_lifecycle frames to SSE and drops malformed ones', () => {
     sessions().markActive(SESSION_ID)
     sseEvents.length = 0

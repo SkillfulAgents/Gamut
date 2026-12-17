@@ -18,7 +18,7 @@ vi.mock('@shared/lib/db', () => ({
 
 import {
   addThreadReply as saveReply,
-  findQueuedReply, settleQueuedReply, discardThreadRequest,
+  findQueuedReply, settleQueuedReply, recordThreadCommand,
   getThread, getThreadReply, bindThreadChild, finishThreadInvocation, failInterruptedJoin,
   deleteAgentThreadsStatements,
   deleteSessionThreads,
@@ -27,6 +27,7 @@ import {
   threadReplyPage,
   markThreadRead,
   listThreadSummaries,
+  listThreadAnchors,
   threadSummariesQuery,
 } from './thread-service'
 import { appendMentions } from '../utils/mentions'
@@ -91,6 +92,39 @@ describe('session threads', () => {
     const text = appendMentions(visible, [{ kind: 'user', id: GRAHAM, name: 'Graham' }], { silent: true })
     await addThreadReply({ ...key, userId: WEST, text, taggedUserIds: [] })
     expect((await listThreadSummaries(AGENT, SESSION, GRAHAM))[0].lastReplyText).toBe(visible)
+  })
+
+  it('advances the two positions independently and rejects a delayed write for an old child', async () => {
+    const first = await addThreadReply({ ...key, userId: WEST, text: 'hello', taggedUserIds: [] })
+    await bindThreadChild(key, 'child')
+    const mark = (viewer: string, count: number, childId = 'child') => markThreadRead(key, viewer, { childId, count })
+    const badge = async (viewer: string, discussionId = key.discussionId) =>
+      (await listThreadAnchors(AGENT, SESSION, viewer)).find(row => row.discussionId === discussionId)!
+    expect(await mark(GRAHAM, 5)).toBe(true)
+    expect(await badge(GRAHAM)).toMatchObject({ agentReadCount: 5, unreadCount: 1 })
+    await markThreadRead(key, GRAHAM, first.id)
+    await mark(GRAHAM, 4)
+    expect(await badge(GRAHAM)).toMatchObject({ agentReadCount: 5, unreadCount: 0 })
+    expect(await listThreadSummaries(AGENT, SESSION, GRAHAM)).toMatchObject([{ agentReadCount: 5 }])
+    expect(await badge(IDDO)).toMatchObject({ agentReadCount: 0, unreadCount: 1 })
+    expect(await mark('local', 2)).toBe(true)
+    expect((await badge('local')).agentReadCount).toBe(2)
+    expect(await testDb.select().from(sessionThreadReads)).toHaveLength(2)
+
+    const sibling = { ...key, discussionId: 'other' }
+    await addThreadReply({ ...sibling, userId: WEST, text: 'other', taggedUserIds: [] })
+    await bindThreadChild(sibling, 'other-child')
+    await markThreadRead(sibling, GRAHAM, { childId: 'other-child', count: 3 })
+    await deleteSessionThreads(AGENT, ['child'])
+    expect((await badge(GRAHAM, sibling.discussionId)).agentReadCount).toBe(3)
+    await bindThreadChild(key, 'new-child')
+    expect(await mark(GRAHAM, 6)).toBe(false)
+    expect(await badge(GRAHAM)).toMatchObject({ agentReadCount: 0, unreadCount: 0 })
+    expect(await mark(GRAHAM, 1, 'new-child')).toBe(true)
+    expect((await badge(GRAHAM)).agentReadCount).toBe(1)
+    await deleteSessionThreads(AGENT, [SESSION])
+    expect(await mark(GRAHAM, 2, 'new-child')).toBe(false)
+    expect(await testDb.select().from(sessionThreadReads)).toEqual([])
   })
 
   it('detaches only the deleted child and retains the discussion until parent deletion', async () => {
@@ -321,6 +355,23 @@ describe('session threads', () => {
     expect(await testDb.select().from(sessionThreads).all()).toEqual([])
   })
 
+  it.each(['pending', 'queued'])('pickup while %s permanently removes the cancellation handle', async phase => {
+    const child = crypto.randomUUID()
+    const requestId = crypto.randomUUID()
+    await addThreadReply({ ...key, requestId, userId: WEST, text: 'Follow up', taggedUserIds: [], invokeAgent: true, followUp: true })
+    await bindThreadChild(key, child)
+    const uuid = (await getThreadReply(key, requestId))!.deliveryUuid!
+    if (phase === 'queued') await finishThreadInvocation(key, requestId, 'delivered', uuid)
+    expect(await recordThreadCommand(AGENT, 'other', uuid, 'started')).toBeUndefined()
+    expect(await recordThreadCommand(AGENT, child, uuid, 'started')).toMatchObject({ discussionId: key.discussionId })
+    await finishThreadInvocation(key, requestId, 'delivered', uuid)
+    expect(await recordThreadCommand(AGENT, child, uuid, 'started')).toBeUndefined()
+    const receipt = await getThreadReply(key, requestId)
+    expect(receipt?.invocationStatus).toBe('delivered')
+    expect(receipt?.queuedUuid).toBeUndefined()
+    expect(await findQueuedReply(AGENT, key.sessionId, child, uuid, WEST)).toBeNull()
+  })
+
   it.each(['pending', 'queued'])('persists Stop discards while delivery is %s, scoped to the connected child', async (phase) => {
     const childId = crypto.randomUUID()
     const requestId = crypto.randomUUID()
@@ -330,13 +381,13 @@ describe('session threads', () => {
     await bindThreadChild(key, childId)
     const uuid = (await getThreadReply(key, requestId))!.deliveryUuid!
     if (phase === 'queued') await finishThreadInvocation(key, requestId, 'delivered', uuid)
-    expect(await discardThreadRequest(AGENT, 'other', uuid)).toBeUndefined()
-    expect(await discardThreadRequest('other', childId, uuid)).toBeUndefined()
-    expect(await discardThreadRequest(AGENT, childId, uuid)).toMatchObject({
+    expect(await recordThreadCommand(AGENT, 'other', uuid, 'discarded')).toBeUndefined()
+    expect(await recordThreadCommand('other', childId, uuid, 'discarded')).toBeUndefined()
+    expect(await recordThreadCommand(AGENT, childId, uuid, 'discarded')).toMatchObject({
       sessionId: SESSION, discussionId: key.discussionId, userId: WEST,
     })
     await finishThreadInvocation(key, requestId, 'delivered', uuid)
-    expect(await discardThreadRequest(AGENT, childId, uuid)).toBeUndefined()
+    expect(await recordThreadCommand(AGENT, childId, uuid, 'discarded')).toBeUndefined()
     expect(await getThreadReply(key, requestId)).toMatchObject({ invocationStatus: 'cancelled', text: 'Stop this run' })
   })
 

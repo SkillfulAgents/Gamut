@@ -50,7 +50,8 @@ import {
   sortSessionsByActivity,
   type SessionActivityFields,
 } from '@shared/lib/session-ordering'
-import { childMessage, restoreSideChatSend } from './side-chat-context'
+import { childMessage } from './side-chat-context'
+import { restoreSessionSend } from './session-send-identity'
 import { replaceInlineMediaWithRefs } from './session-media'
 import { formatPageCursor, parsePageCursor } from './session-page-cursor'
 import { sessionMetadataHolds } from './session-metadata-holds'
@@ -288,6 +289,7 @@ function isMessageEntry(entry: JsonlEntry): entry is JsonlMessageEntry {
 }
 
 /**
+ * Restore delivery IDs on marked thread and shared-thread messages.
  * Convert a `queued_command` attachment entry into a synthetic user message
  * entry. The CLI records user messages that arrive mid-turn (queued/steering
  * input) this way instead of as regular `user` entries, so without this
@@ -296,9 +298,9 @@ function isMessageEntry(entry: JsonlEntry): entry is JsonlMessageEntry {
  * user-typed queued command (task notifications, meta/system injections).
  */
 export function normalizeQueuedCommandEntry(entry: JsonlEntry): JsonlEntry {
-  if (!isQueuedUserPrompt(entry)) return entry.type === 'user' ? restoreSideChatSend(entry) : entry
+  if (!isQueuedUserPrompt(entry)) return entry.type === 'user' ? restoreSessionSend(entry) : entry
   const { attachment, forkedFrom } = entry
-  return restoreSideChatSend({
+  return restoreSessionSend({
     type: 'user',
     // source_uuid is the CLI's queue-entry id; prefer it since it's also the
     // uuid the SDK uses when replaying this message on session resume.

@@ -3,6 +3,7 @@ import { sqliteTable, text, integer, real, uniqueIndex, index, check, primaryKey
 import { AGENT_INTEGRATION_PROVIDERS } from '@shared/lib/agent-integrations/provider-types'
 import { NOTIFICATION_TYPES } from '@shared/lib/notifications/notification-filters'
 import { DEFAULT_PERSON_COLOR, PERSON_COLORS } from '@shared/lib/person-color'
+import { THREAD_INVOCATION_STATUSES } from '@shared/lib/session-threads/thread-schema'
 import type { ThreadTarget } from '@shared/lib/notifications/notification-destination'
 import type { SlackThreadEntry } from '@shared/lib/chat-integrations/slack-thread-state-schema'
 
@@ -698,8 +699,10 @@ export const sessionThreadReads = sqliteTable('session_thread_reads', {
   agentSlug: text('agent_slug').notNull(),
   sessionId: text('session_id').notNull(),
   discussionId: text('discussion_id').notNull(),
-  userId: text('user_id').notNull().references(() => user.id, { onDelete: 'cascade' }),
+  // As in sessionUnreadMarks, standalone uses 'local' without a user row.
+  userId: text('user_id').notNull(),
   throughPosition: integer('through_position').notNull(),
+  agentReadCount: integer('agent_read_count').notNull().default(0),
 }, (table) => ({
   pk: primaryKey({ columns: [table.agentSlug, table.sessionId, table.discussionId, table.userId] }),
 }))
@@ -718,7 +721,7 @@ export const sessionThreadReplies = sqliteTable('session_thread_replies', {
   importedAuthor: text('imported_author'),
   text: text('text').notNull(),
   // NULL for ordinary replies. A pending invocation owns its delivery claim.
-  invocationStatus: text('invocation_status', { enum: ['pending', 'uncertain', 'delivered', 'queued', 'failed', 'cancelled'] }),
+  invocationStatus: text('invocation_status', { enum: THREAD_INVOCATION_STATUSES }),
   // Follow-ups have a host-assigned ID before delivery. The first request
   // uses the creation receipt instead, so it cannot be confused with a retry.
   deliveryUuid: text('delivery_uuid'),

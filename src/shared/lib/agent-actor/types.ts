@@ -412,8 +412,6 @@ export interface SessionOps {
   isSideChat(sessionId: string): Promise<boolean>
   /** `getSessionMetadata` */
   metadata(sessionId: string): Promise<SessionMetadata | null>
-  /** Advance this reader only when the latest visible child turn still matches. */
-  markSideChatRead(sessionId: string, parentSessionId: string, userId: string, throughMessageUuid: string): Promise<boolean>
   /** `readSessionMetadata` — optionally restricted to the side chats of one parent. */
   readMetadata(sideChatsOf?: string): Promise<SessionMetadataMap>
   /** `exportSessionMetadata` — the index in its portable form, as a full export carries it. */
@@ -646,7 +644,7 @@ export interface MessageOps {
   // Transcript reads and edits — session-service.
 
   /** One page of visible turns. Shared references additionally pin the inclusive upper bound. */
-  sideChatTurns(sessionId: string, parentSessionId: string, before?: string, through?: import('@shared/lib/services/side-chat-context').ThreadThrough, assistantOnly?: boolean): Promise<import('@shared/lib/services/side-chat-context').SideChatTurn[]>
+  sideChatTurns(sessionId: string, parentSessionId: string, through?: import('@shared/lib/services/side-chat-context').ThreadThrough, assistantOnly?: boolean): Promise<import('@shared/lib/services/side-chat-context').SideChatTurn[]>
   matchThreadSources(sessionId: string, anchors: string[], search: string): Promise<string[]>
   /** One bounded handoff for a new side chat, or null for a non-visible anchor. */
   sideChatContext(sessionId: string, anchorMessageUuid: string): Promise<import('@shared/lib/services/side-chat-context').SideChatContext | null>

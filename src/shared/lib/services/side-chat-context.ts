@@ -1,3 +1,4 @@
+import { hasSendMarker, restoreSessionSend, tagSessionSend } from './session-send-identity'
 import { messageTextContent } from '@shared/lib/utils/message-transform'
 import { z } from 'zod'
 import type { JsonlMessageEntry, JsonlSystemEntry } from '@shared/lib/types/agent'
@@ -208,8 +209,8 @@ function mergedChildMessage(row: JsonlMessageEntry, opening?: string) {
       const question = firstRequest(text)
       if (!question?.trim()) return
       text = question
-    } else if (text.startsWith('<!-- gamut-send ')) {
-      const prefix = tagSideChatSend(mention.messageUuid, '')
+    } else if (hasSendMarker(text)) {
+      const prefix = tagSessionSend(mention.messageUuid, '')
       if (!text.startsWith(prefix)) return
       text = text.slice(prefix.length)
     }
@@ -295,7 +296,7 @@ function deliveryTurn(row: Entry, first: string, through?: string) {
       if (block.type !== 'text') continue
       const text = block.text.trimEnd()
       if (parseThreadMention(text)?.mention.messageUuid !== through) continue
-      const send = restoreSideChatSend({ ...row, uuid: through, mergedSendUuids: undefined, message: { ...row.message, content: text } })
+      const send = restoreSessionSend({ ...row, uuid: through, mergedSendUuids: undefined, message: { ...row.message, content: text } })
       return sideChatTurn(send, first)
     }
     return
@@ -312,7 +313,6 @@ function splitsPair(text: string, index: number) {
 export async function readSideChatTurns(
   newestFirst: AsyncIterable<Entry> | Iterable<Entry>,
   initialMessageUuid: string,
-  before?: string,
   through?: ThreadThrough,
   assistantOnly = false,
   verifiedOpening = false,
@@ -320,7 +320,6 @@ export async function readSideChatTurns(
   const turns: SideChatTurn[] = []
   const throughMessageUuid = typeof through === 'string' ? through : through?.uuid
   let withinReference = throughMessageUuid === undefined
-  let withinPage = before === undefined
   let chars = 0
   let full = false
   for await (const row of groupedChildRows(newestFirst, initialMessageUuid)) {
@@ -331,10 +330,7 @@ export async function readSideChatTurns(
     const turn = assistantOnly && row.type !== 'assistant' ? undefined : deliveryTurn(row, initialMessageUuid, throughMessageUuid)
     if (turn) {
       if (turn.uuid === throughMessageUuid) withinReference = true
-      if (turn.uuid === before) {
-        if (!withinReference) return []
-        withinPage = true
-      } else if (withinReference && withinPage && !full) {
+      if (withinReference && !full) {
         const until = typeof through === 'object' && turn.uuid === through.uuid ? through.textEnd : undefined
         if (until !== undefined && (until <= 0 || until >= turn.text.length || splitsPair(turn.text, until))) return []
         if (until !== undefined || turn.text.length > THREAD_PAGE_CHARACTERS) {
@@ -353,36 +349,8 @@ export async function readSideChatTurns(
       }
     }
     if (opening) {
-      return withinReference && withinPage && childMessage(row, initialMessageUuid) ? turns.reverse() : []
+      return withinReference && childMessage(row, initialMessageUuid) ? turns.reverse() : []
     }
   }
   return []
-}
-
-// The SDK assigns a fresh source_uuid when it picks up steering. Preserve
-// the original host correlation ID so a queued send still joins its author
-// row. The ID never selects a person directly. The lookup is session-scoped.
-export function tagSideChatSend(id: string, text: string, track = true) {
-  // Wrap a literal leading marker too. The reader consumes exactly one
-  // server-issued id, even when someone pastes a whole previous prompt.
-  if (!track && !text.startsWith('<!-- gamut-send ')) return text
-  return '<!-- gamut-send ' + id + ' -->\n' + text
-}
-
-export function restoreSideChatSend(row: JsonlMessageEntry): JsonlMessageEntry {
-  if (row.type !== 'user' || row.forkedFrom) return row
-  const content = row.message?.content
-  const text = typeof content === 'string' ? content : content?.[0]?.type === 'text' ? content[0].text : undefined
-  const match = text?.match(/^<!-- gamut-send ([\da-f-]{36}) -->\n/)
-  if (!match || !text || !uuid.safeParse(match[1]).success) return row
-  if (!row.isQueuedCommand && match[1] !== row.uuid) return row
-  const clean = text.slice(match[0].length)
-  return {
-    ...row,
-    uuid: match[1],
-    message: {
-      ...row.message,
-      content: typeof content === 'string' ? clean : [{ type: 'text', text: clean }, ...content.slice(1)],
-    },
-  }
 }

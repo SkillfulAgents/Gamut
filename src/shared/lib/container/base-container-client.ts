@@ -1905,9 +1905,6 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
     }
     if (!response.ok) {
       const text = await response.text().catch(() => '')
-      // Earlier fork-through images required a non-null boundary and rejected
-      // the host's current defaults. They need the same restart as a plain 404.
-      if (response.status === 400 && bounded?.defaults && text.includes('Invalid fork boundary')) return null
       throw new Error(`Failed to fork session: ${response.status} ${text}`)
     }
     return z.object({ id: z.string().min(1) }).parse(await response.json())

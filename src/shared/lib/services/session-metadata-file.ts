@@ -31,8 +31,7 @@ function setAsideName(bytes: Uint8Array): string {
 // Preserve the opening proof, but a copied thread cannot claim a device,
 // a provider connection or a user in another installation.
 function clearThreadOwnership(meta: SessionMetadata) {
-  delete meta.sideChatReadCounts
-  if (!meta.sideChat?.discussionId) return
+  if (!meta.sideChat) return
   delete meta.createdByUserId
   delete meta.createdByDeviceId
   delete meta.alertDeviceId
@@ -50,7 +49,7 @@ export async function exportSessionMetadata(store: SessionStore) {
       continue
     }
     // An unfinished reservation is not a runnable child in a copied workspace.
-    if (meta.sideChat?.discussionId && (meta.sideChat.pending || meta.sideChat.preparing)) continue
+    if (meta.sideChat && (meta.sideChat.pending || meta.sideChat.preparing)) continue
     const portable = { ...meta }
     clearThreadOwnership(portable)
     metadata[sessionId] = transcript ? { ...portable, lastActivityAt: new Date(transcript.mtimeMs).toISOString() } : portable

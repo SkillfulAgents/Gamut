@@ -4,8 +4,8 @@ CREATE TABLE `session_thread_reads` (
 	`discussion_id` text NOT NULL,
 	`user_id` text NOT NULL,
 	`through_position` integer NOT NULL,
-	PRIMARY KEY(`agent_slug`, `session_id`, `discussion_id`, `user_id`),
-	FOREIGN KEY (`user_id`) REFERENCES `user`(`id`) ON UPDATE no action ON DELETE cascade
+	`agent_read_count` integer DEFAULT 0 NOT NULL,
+	PRIMARY KEY(`agent_slug`, `session_id`, `discussion_id`, `user_id`)
 );
 --> statement-breakpoint
 CREATE TABLE `session_thread_replies` (

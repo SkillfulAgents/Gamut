@@ -22,7 +22,7 @@ export async function exportThreadHistory(
   const key = (session: string, thread: string) => JSON.stringify([session, thread])
   const children = new Map<string, string>()
   for (const [id, { sideChat }] of Object.entries(metadata)) {
-    if (!sideChat?.discussionId || sideChat.pending || sideChat.preparing) continue
+    if (!sideChat || sideChat.pending || sideChat.preparing) continue
     const thread = key(sideChat.parentSessionId, sideChat.discussionId)
     if (children.has(thread)) throw new Error('Ambiguous thread binding')
     children.set(thread, id)

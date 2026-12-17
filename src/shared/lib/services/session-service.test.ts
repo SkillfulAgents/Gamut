@@ -406,7 +406,7 @@ describe('session-service', () => {
 
     it('lets tools include automation without listing or opening side chats', async () => {
       for (const id of ['parent', 'child', 'job']) await createSessionFile('test-agent', id, SAMPLE_JSONL_ENTRIES)
-      const sideChat = { parentSessionId: 'parent', anchorMessageUuid: crypto.randomUUID(), pending: false }
+      const sideChat = { discussionId: crypto.randomUUID(), parentSessionId: 'parent', anchorMessageUuid: crypto.randomUUID(), pending: false }
       await createSessionMetadata('test-agent', {
         parent: { name: 'Main' },
         child: { name: 'Follow-up', sideChat },
@@ -417,6 +417,10 @@ describe('session-service', () => {
       const options = { excludeSideChats: true }
       expect((await listSessions(store, options)).map(s => s.id).sort()).toEqual(['job', 'parent'])
       expect((await getSessionSummary(store)).sessionIds.sort()).toEqual(['job', 'parent'])
+      // Main navigation and its badge projection also hide automation.
+      const main = { excludeAutomated: true }
+      expect((await listSessions(store, main)).map(s => s.id)).toEqual(['parent'])
+      expect((await listSessionsByIds(store, ['child', 'pending', 'parent', 'job'], main)).map(s => s.id)).toEqual(['parent'])
       expect(await sessionIsKnown(store, 'parent', options)).toBe(true)
       expect(await sessionIsKnown(store, 'child')).toBe(true)
       expect(await sessionIsKnown(store, 'child', options)).toBe(false)
