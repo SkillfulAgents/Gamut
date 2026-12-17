@@ -84,7 +84,10 @@ test('concurrent siblings, a retried send, scoped history and parent deletion', 
     await expect.poll(async () => (await seen(last)).status()).toBe(200)
     expect((await seen(cutoff)).status()).toBe(409)
     expect((await summaries()).find(thread => thread.discussionId === one)?.agentUnreadCount).toBe(0)
-    expect((await request.patch(chat, { data: { name: 'Metrics' } })).ok()).toBeTruthy()
+    // A direct rename would bypass the parent check and drawer invalidation.
+    const rename = { data: { name: 'Metrics' } }
+    expect((await request.patch(chat, rename)).status()).toBe(404)
+    expect((await request.patch(path + '/side-chats/' + id, rename)).ok()).toBeTruthy()
     const list = await summaries()
     expect(list).toHaveLength(2)
     expect(list).toContainEqual(expect.objectContaining({ discussionId: one, childId: id, name: 'Metrics' }))
