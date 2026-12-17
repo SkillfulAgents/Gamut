@@ -6,9 +6,8 @@ import { defineFixedWindow } from '@shared/lib/app-state/fixed-window'
 import { getConfiguredLlmClientAndModel, helperSetupFrom } from '@shared/lib/llm-provider/helpers'
 import { getSettings } from '@shared/lib/config/settings'
 
-const llm = new Hono()
-
-llm.use('*', Authenticated())
+/** The routes without sign-in, for callers that authenticate another way (dashboard passes). */
+export const llmHandlers = new Hono()
 
 /** Dashboard and helper LLM calls: 100 per client in a one-minute window. */
 const llmRequests = defineFixedWindow({ name: 'rate:llm', limit: 100, windowMs: 60_000 })
@@ -23,7 +22,7 @@ const llmRequests = defineFixedWindow({ name: 'rate:llm', limit: 100, windowMs: 
 const DEFAULT_MODEL_PURPOSE = 'browser'
 
 // GET /api/llm/config — one settings read.
-llm.get('/config', async (c) => {
+llmHandlers.get('/config', async (c) => {
   try {
     const helper = await helperSetupFrom(await getSettings(), DEFAULT_MODEL_PURPOSE)
     return c.json({
@@ -38,7 +37,7 @@ llm.get('/config', async (c) => {
 })
 
 // POST /api/llm/v1/messages — matches the path the Anthropic SDK sends
-llm.post('/v1/messages', async (c) => {
+llmHandlers.post('/v1/messages', async (c) => {
   // An AppState failure is thrown: the call fails rather than going through uncounted.
   const hit = await llmRequests.hit(llmRequests.key(rateLimitClient(c)))
   if (!hit.admitted) {
@@ -129,5 +128,9 @@ llm.post('/v1/messages', async (c) => {
     return c.json({ error: message }, status)
   }
 })
+
+const llm = new Hono()
+llm.use('*', Authenticated())
+llm.route('/', llmHandlers)
 
 export default llm

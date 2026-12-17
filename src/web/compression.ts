@@ -7,7 +7,7 @@ import { isContainerFacingPath } from '../api/middleware/local-mode-auth'
  * (`/api/agents/:id/artifacts/:slug/*`, `proxyArtifactRequest`). What it sends
  * is the dashboard's business and can be a live stream of any type.
  */
-const DASHBOARD_PROXY_PATH = /^\/api\/agents\/[^/]+\/artifacts\/[^/]+(?:\/|$)/
+const DASHBOARD_PROXY_PATH = /^(?:\/api\/d\/[^/]+)?\/api\/agents\/[^/]+\/artifacts\/[^/]+(?:\/|$)/
 
 /**
  * Paths whose bodies are relayed from somewhere else as they arrive: the

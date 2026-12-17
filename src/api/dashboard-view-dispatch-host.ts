@@ -79,8 +79,8 @@ function buildSource(): string {
     };
   }
 
+  // options.iframe is read at each use: the wrapper swaps in a new frame on remount and keeps this host.
   function attach(options) {
-    var iframe = options.iframe;
     var agentSlug = options.agentSlug;
     var agentName = options.agentName || agentSlug;
     var artifactSlug = options.artifactSlug;
@@ -93,8 +93,9 @@ function buildSource(): string {
     document.head.appendChild(style);
 
     function post(message) {
-      if (!iframe.contentWindow) return;
-      iframe.contentWindow.postMessage(message, window.location.origin);
+      if (!options.iframe.contentWindow) return;
+      // A dashboard under its pass has no origin a target could name.
+      options.iframe.contentWindow.postMessage(message, "*");
     }
 
     function postResult(id, result) {
@@ -201,7 +202,7 @@ function buildSource(): string {
     }
 
     window.addEventListener("message", function (event) {
-      if (!iframe.contentWindow || event.source !== iframe.contentWindow) return;
+      if (!options.iframe.contentWindow || event.source !== options.iframe.contentWindow) return;
       var data = event.data;
       if (!data || typeof data !== "object" || data.type !== REQUEST_TYPE) return;
       var request = validRequest(data);

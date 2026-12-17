@@ -2,6 +2,7 @@ import {
   DASHBOARD_DISPATCH_ACK_TYPE,
   DASHBOARD_DISPATCH_REQUEST_TYPE,
   DASHBOARD_DISPATCH_RESULT_TYPE,
+  DASHBOARD_PASS_EXPIRING_TYPE,
 } from '@shared/lib/dashboard-dispatch-schema'
 
 export interface DashboardRuntimeInjectionOptions {
@@ -155,6 +156,38 @@ export function getDashboardRuntimeJs(basePath: string, slug: string): string {
 `
   runtimeJsCache.set(cacheKey, source)
   return source
+}
+
+/**
+ * Injected ahead of everything else into a dashboard served under its pass.
+ * The sandboxed document has no origin, so the browser refuses it storage: an
+ * in-memory stand-in keeps dashboards that use it from failing on load. A
+ * minute before the pass expires, the dashboard asks its host frame to reload
+ * it, which mints a new one. The delay is counted on the server, so a viewer's
+ * clock does not move it.
+ */
+export function getDashboardPassRuntimeJs(remainingMs: number): string {
+  return /* js */ `
+(function () {
+  function memoryStorage() {
+    var items = Object.create(null);
+    return {
+      get length() { return Object.keys(items).length; },
+      key: function (i) { var keys = Object.keys(items); return i < keys.length ? keys[i] : null; },
+      getItem: function (k) { k = String(k); return k in items ? items[k] : null; },
+      setItem: function (k, v) { items[String(k)] = String(v); },
+      removeItem: function (k) { delete items[String(k)]; },
+      clear: function () { items = Object.create(null); }
+    };
+  }
+  ["localStorage", "sessionStorage"].forEach(function (name) {
+    try { window[name]; } catch (e) { Object.defineProperty(window, name, { value: memoryStorage(), configurable: true }); }
+  });
+  setTimeout(function () {
+    window.parent.postMessage({ type: ${scriptString(DASHBOARD_PASS_EXPIRING_TYPE)} }, "*");
+  }, ${Math.max(remainingMs - 60_000, 0)});
+})();
+`
 }
 
 /** Inject the dashboard runtime and a stable document base before app assets. */
