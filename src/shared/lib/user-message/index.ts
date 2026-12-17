@@ -5,7 +5,7 @@ import { InlineParts } from './inline-parts'
 
 function readSend(raw: string, index: number) {
   const { parts, editable, title } = parseUserSend(raw, index === 0)
-  return { ...parts, editable, title, inline: new InlineParts(parts.mentions, parts.text) }
+  return { ...parts, editable, title, inline: new InlineParts(parts.mentions, parts.text, parts.citations) }
 }
 
 // The SDK can merge queued sends into one user turn. Each has a separate set

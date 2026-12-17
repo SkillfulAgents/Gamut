@@ -1,6 +1,7 @@
 import type { Element, ElementContent, Root, RootContent } from 'hast'
 import type { ReactNode } from 'react'
 import type { InlinePart, InlineParts } from '@shared/lib/user-message/inline-parts'
+import { QuotePreview } from './citation-chip'
 import { MentionChip } from './mention-chip'
 import { SentSecretChip } from './sent-secret-chip'
 
@@ -16,6 +17,7 @@ export function MessagePart({ node, children }: { node?: Element; children?: Rea
   const agentSlug = node?.data?.agentSlug
   if (!part) return <>{children}</>
   switch (part.kind) {
+    case 'citation': return <QuotePreview quote={part.citation} sent />
     case 'mention': return <MentionChip mention={part.mention} agentSlug={agentSlug} />
     case 'secret': return <SentSecretChip data-env-var={part.envVar} data-agent-slug={agentSlug} />
   }
@@ -34,7 +36,7 @@ export function rehypeMessageParts({ inline, agentSlug }: { inline: InlineParts;
       return inline.split(node.value).map((part): ElementContent => {
         if (typeof part === 'string') return { type: 'text', value: part }
         const text = { type: 'text' as const, value: part.presentationString }
-        if (!prose && part.kind === 'mention') return text
+        if (!prose && part.kind !== 'secret') return text
         return {
           type: 'element', tagName: 'message-part', properties: {},
           data: { messagePart: part, agentSlug },

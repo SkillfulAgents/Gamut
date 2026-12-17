@@ -5,6 +5,8 @@ import { MessageItem } from './message-item'
 import { parsePlatformErrorResponse } from '@shared/lib/llm-provider/platform-error-presentation'
 import { createUserMessage, createAssistantMessage, createToolCall } from '@renderer/test/factories'
 import type { ApiMessage } from '@shared/lib/types/api'
+import { appendCitations } from '@shared/lib/utils/citations'
+import { captureExcerpt } from './citation'
 import { appendMentions } from '@shared/lib/utils/mentions'
 import * as orbVisibility from '@renderer/components/agents/agent-avatar/orb-visibility'
 
@@ -150,6 +152,50 @@ describe('MessageItem', () => {
       render(<MessageItem message={createUserMessage({ content })} />)
       expect(screen.getByTestId('user-mention').closest('strong')).toHaveTextContent('with @Mike Smith today')
       expect(screen.getByTestId('message-user')).toHaveTextContent('Plain @Mike Smith')
+    })
+
+    it('renders a quote inside a bold command argument and leaves the excerpt literal', () => {
+      const excerpt = '**@Mike Smith** [text](https://example.org)'
+      const quote = captureExcerpt({ agentSlug: 'piper', sessionId: 's', messageId: 'm' }, excerpt, 0, excerpt.length)
+      const text = appendMentions(appendCitations('/summarize **Ask @Mike Smith about 〔quote-1〕 today**',
+        new Map([['〔quote-1〕', quote]])), [mike])
+      render(<MessageItem message={createUserMessage({ content: { text } })} />)
+      const bubble = screen.getByTestId('message-user')
+      expect(bubble.querySelector('strong [data-citation]')).toHaveTextContent(excerpt)
+      expect(bubble.querySelector('strong')).toHaveTextContent('today')
+      expect(bubble.querySelector('a')).toBeNull()
+      expect(screen.getAllByTestId('user-mention')).toHaveLength(1)
+    })
+
+    it('draws chips in table cells and leaves a readable quote inside code and link labels', () => {
+      const quote = captureExcerpt({ agentSlug: 'piper', sessionId: 's', messageId: 'm' }, 'Monday', 0, 6)
+      const text = appendCitations('| Day |\n| --- |\n| 〔quote-1〕 |\n\n`〔quote-2〕` [〔quote-3〕](https://example.org)',
+        new Map([['〔quote-1〕', quote], ['〔quote-2〕', quote], ['〔quote-3〕', quote]]))
+      render(<MessageItem message={createUserMessage({ content: { text } })} />)
+      const bubble = screen.getByTestId('message-user')
+      expect(bubble.querySelectorAll('[data-citation]')).toHaveLength(1)
+      expect(bubble.querySelector('td [data-citation]')).toHaveTextContent('Monday')
+      expect(bubble.querySelector('code')).toHaveTextContent('“Monday”')
+      expect(bubble.querySelector('a')).toHaveTextContent('“Monday”')
+    })
+
+    it('renders each queued send with its own quote and only the names tagged in that send', () => {
+      const send = (day: string) => appendCitations('@Mike Smith 〔quote-1〕', new Map([
+        ['〔quote-1〕', captureExcerpt({ agentSlug: 'piper', sessionId: 's', messageId: day }, day, 0, day.length)],
+      ]))
+      const first = appendMentions(send('Monday'), [mike]) + '\n'
+      const second = 'Literal 〔quote-1〕\n'
+      const content = {
+        text: first + second + send('Tuesday'),
+        sendOffsets: [first.length, first.length + second.length],
+      }
+      render(<MessageItem message={createUserMessage({ content })} agentSlug="support01x" />)
+
+      const bubble = screen.getByTestId('message-user')
+      expect(Array.from(bubble.querySelectorAll('[data-citation]'), chip => chip.textContent)).toEqual(['Monday', 'Tuesday'])
+      expect(bubble).toHaveTextContent('Literal 〔quote-1〕')
+      expect(bubble).not.toHaveTextContent('Assistant citations')
+      expect(screen.getAllByTestId('user-mention')).toHaveLength(1)
     })
 
     it('draws each mention as a chip where its name stands, without the list the agent reads', () => {

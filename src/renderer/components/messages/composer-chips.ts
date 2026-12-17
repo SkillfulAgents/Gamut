@@ -3,7 +3,9 @@ import type { DOMOutputSpec } from 'prosemirror-model'
 import type { QueryClient } from '@tanstack/react-query'
 import { CHIP_MARKER, CHIP_MARKER_STICKY, type Chip, type ChipContext } from '@renderer/lib/chip-marker'
 import { UserMessage } from '@shared/lib/user-message'
-import { draftPart, type DraftKind, type DraftOptions } from '@shared/lib/user-message/draft'
+import { citationKind, draftPart, type DraftKind, type DraftOptions } from '@shared/lib/user-message/draft'
+import { findPotentialSecrets } from '@renderer/lib/secret-detection'
+import { CitationChip } from './citation-chip'
 import { secretChip } from './secret-chip'
 import { agentChip, mentionTrigger, userChip } from './mention-chips'
 
@@ -39,13 +41,11 @@ export interface ChipSend {
 
 // Editor behavior lives here. The shared draft kind owns its message format.
 export interface ComposerChipKind extends DraftKind {
-  /**
-   * The chip's contents in the composer. An element carrying `data-chip-icon`
-   * is where the editor draws the kind's `Icon`.
-   */
+  /** The editor draws Content into the data-chip-content element. */
   render: (chip: Chip) => DOMOutputSpec
-  /** Drawn into the chip's `data-chip-icon` element: React, so it can be an avatar. */
-  Icon?: ComponentType<{ chip: Chip; context: ChipContext }>
+  Content?: ComponentType<{ chip: Chip; context: ChipContext }>
+  /** Opt into keyboard selection and activation with Enter. */
+  activate?: (element: HTMLElement) => void
   /** The chip's right-click menu, built on `ChipMenuAt`. Omitted, the browser's own. */
   Menu?: ComponentType<ChipMenuProps>
   /**
@@ -56,7 +56,14 @@ export interface ComposerChipKind extends DraftKind {
   beforeSend?: (chips: Chip[], send: ChipSend) => Promise<ChipContext | null>
 }
 
-export const COMPOSER_CHIP_KINDS: readonly ComposerChipKind[] = [secretChip, userChip, agentChip]
+const citationChip: ComposerChipKind = {
+  ...citationKind,
+  Content: CitationChip,
+  activate: element => element.querySelector<HTMLButtonElement>('[data-citation]')?.click(),
+  render: chip => ['span', { 'data-chip-content': '', class: 'select-none' }, chip.label],
+}
+
+export const COMPOSER_CHIP_KINDS: readonly ComposerChipKind[] = [secretChip, userChip, agentChip, citationChip]
 
 /** What a trigger's picker receives. It shows at the caret while the query is typed. */
 export interface ChipPickerProps {
@@ -112,6 +119,18 @@ export function getChipKind(chip: Chip): ComposerChipKind | undefined {
 
 export function isChipBacked(chip: Chip, context: ChipContext): boolean {
   return getChipKind(chip)?.isBacked?.(chip, context) ?? true
+}
+
+export function inspectComposerDraft(text: string) {
+  const potentialSecrets = findPotentialSecrets(text)
+  const plainText = UserMessage.fromDraft(text).present((excerpt, marker, start) => {
+    for (const match of findPotentialSecrets(excerpt, { literal: true })) {
+      const end = start + marker.length
+      potentialSecrets.push({ id: start + ':' + end + ':' + match.start, start, end, value: match.value, chipMarker: marker })
+    }
+  })
+  potentialSecrets.sort((a, b) => a.start - b.start)
+  return { plainText, potentialSecrets }
 }
 
 /** The registered chips in a draft, in order. */

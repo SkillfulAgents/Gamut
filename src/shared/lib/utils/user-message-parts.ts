@@ -1,4 +1,5 @@
 import { parseAttachedFiles, parseMountedFolders } from './attached-files'
+import { parseCitations, type Citations } from './citations'
 import { parseComputerUseNote } from './computer-use-note'
 import { parseDashboardCommentContext } from './dashboard-comment'
 import { parseDictationNote } from './dictation-note'
@@ -10,6 +11,7 @@ export interface UserMessageParts {
   sender: string | null
   /** The people and agents the message @-mentions, drawn as chips where their names stand. */
   mentions: Mention[]
+  citations?: Citations
   /** The message only notified the teammates it tags; the agent did not run. */
   silent: boolean
   attachedFiles: string[]
@@ -27,11 +29,15 @@ export function parseUserSend(rawText: string, liftSender: boolean) {
   const prefix = rawText.slice(0, rawText.length - body.length)
   const { cleanText: afterComputerUse } = parseComputerUseNote(body)
   const { cleanText: afterNote } = parseDictationNote(afterComputerUse)
-  const { cleanText: authored, mentions, silent } = parseMentions(afterNote)
+  const { cleanText: afterMentions, mentions, silent } = parseMentions(afterNote)
+  const { cleanText: authored, citations } = parseCitations(afterMentions)
   const { cleanText: afterFiles, attachedFiles } = parseAttachedFiles(authored)
   const { cleanText: afterFolders, mountedFolders } = parseMountedFolders(afterFiles)
   const { cleanText: text, context: dashboardContext } = parseDashboardCommentContext(afterFolders)
-  const parts: UserMessageParts = { sender, mentions, silent, attachedFiles, mountedFolders, dashboardContext, text }
+  const parts: UserMessageParts = {
+    sender, mentions, silent, attachedFiles, mountedFolders, dashboardContext, text,
+    ...(citations && { citations }),
+  }
   return { parts, editable: prefix + authored, title: prefix + (text === afterFolders ? authored : text) }
 }
 

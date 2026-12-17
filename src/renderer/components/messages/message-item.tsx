@@ -443,7 +443,8 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
 
                 {/* Text content */}
                 {hasText && !user && !isProviderErrorMessage && (
-                  <div ref={proseRef} dir="auto" className={cn(PROSE_CLASS, isBeingRead && 'read-aloud-prose')}>
+                  <div ref={proseRef} data-quote-source={isAssistant && !isStreaming ? message.id : undefined}
+                    data-session={sessionId} data-agent={agentSlug} dir="auto" className={cn(PROSE_CLASS, isBeingRead && 'read-aloud-prose')}>
                     {streamingSplit ? (
                       [...streamingSplit.settled, streamingSplit.tail].map((block, i) => (
                         <MarkdownBlock

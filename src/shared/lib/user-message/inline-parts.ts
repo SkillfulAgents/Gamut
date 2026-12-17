@@ -1,3 +1,5 @@
+import type { Citation, Citations } from '../utils/citations'
+import { citationChipFor, quoteText } from './citation'
 import type { Mention } from '../utils/mentions'
 import { formatChipMarker } from './chip-marker'
 
@@ -29,7 +31,20 @@ export class SavedKeyPart {
   }
 }
 
-export type InlinePart = MentionPart | SavedKeyPart
+export class CitationPart {
+  readonly kind = 'citation'
+  constructor(readonly citation: Citation) {}
+
+  get presentationString() {
+    return quoteText(this.citation.text)
+  }
+
+  toDraft() {
+    return formatChipMarker(citationChipFor(this.citation))
+  }
+}
+
+export type InlinePart = MentionPart | SavedKeyPart | CitationPart
 
 const savedKey = /\[Key saved to \.env - ([A-Z0-9_]+)\]/
 export const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -40,7 +55,8 @@ export class InlineParts {
   private readonly tokens = new Map<string, InlinePart>()
   private readonly pattern?: RegExp
 
-  constructor(mentions: readonly Mention[], userText?: string) {
+  constructor(mentions: readonly Mention[], userText?: string, citations?: Citations) {
+    for (const [token, quote] of citations ?? []) this.tokens.set(token, new CitationPart(quote))
     for (const mention of mentions) {
       const part = new MentionPart(mention)
       this.tokens.set(part.presentationString, part)

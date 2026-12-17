@@ -10,7 +10,7 @@ import { MentionMenu } from './mention-menu'
 /** A teammate's chip is just their name; an agent's leads with its icon, drawn into the empty span. */
 function renderMention(testId: string, { icon }: { icon: boolean }) {
   return (chip: Chip): DOMOutputSpec => ['span', { 'data-testid': testId, class: MENTION_CHIP_CLASS },
-    ...(icon ? [['span', { 'data-chip-icon': '' }] as DOMOutputSpec] : []),
+    ...(icon ? [['span', { 'data-chip-icon': '', 'data-chip-content': '' }] as DOMOutputSpec] : []),
     // One span for the @ and the name, so the chip's gap stays between icon and text.
     ['span', ['span', { class: MENTION_AT_CLASS }, '@'], mentionName(chip.label)],
   ]
@@ -27,7 +27,7 @@ export const userChip: ComposerChipKind = {
 export const agentChip: ComposerChipKind = {
   ...agentKind,
   render: renderMention('agent-mention', { icon: true }),
-  Icon: AgentMentionIcon,
+  Content: AgentMentionIcon,
   beforeSend: offerReach,
 }
 

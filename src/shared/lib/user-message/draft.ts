@@ -1,4 +1,6 @@
 import { appendAttachedFiles, appendMountedFolders } from '../utils/attached-files'
+import { appendCitations, type Citation } from '../utils/citations'
+import { quoteText, readCitation } from './citation'
 import { appendComputerUseNote } from '../utils/computer-use-note'
 import { appendDashboardCommentContext } from '../utils/dashboard-comment'
 import { appendDictationNote } from '../utils/dictation-note'
@@ -18,7 +20,30 @@ export interface DraftOptions {
 // Each send gets its own collector. A kind can contribute both inline text and
 // metadata that has to be written once, after all the inline parts are known.
 class SendWriter {
-  readonly mentions = new Map<string, Mention>()
+  private readonly mentions = new Map<string, Mention>()
+  private readonly citations = new Map<string, Citation>()
+  private nextQuote = 1
+
+  private reserved?: string
+
+  constructor(private readonly context: ChipContext = {}, private readonly authoredText?: () => string) {}
+
+  cite(quote: Citation) {
+    // Literal tokens typed by the author or in an attachment path stay literal.
+    this.reserved ??= this.authoredText?.() ?? ''
+    let token: string
+    do { token = '〔quote-' + this.nextQuote++ + '〕' } while (this.reserved.includes(token))
+    this.citations.set(token, quote)
+    return token
+  }
+
+  private withCitations(body: string) {
+    if (!this.citations.size) return body
+    const { agents, agentSlug } = this.context
+    const id = (slug: string) => agentForSlug(agents, slug)?.slug ?? slug
+    const recipient = agentSlug && id(agentSlug)
+    return appendCitations(body, this.citations, recipient ? slug => id(slug) === recipient : undefined)
+  }
 
   mention(chip: Chip, mention: Mention) {
     this.mentions.set(chip.kind + ':' + chip.referent, mention)
@@ -26,7 +51,7 @@ class SendWriter {
   }
 
   finish(body: string, options: DraftOptions) {
-    const message = appendMentions(body, [...this.mentions.values()], options)
+    const message = appendMentions(this.withCitations(body), [...this.mentions.values()], options)
     const dictated = options.dictated ? appendDictationNote(message) : message
     return options.computerUse ? appendComputerUseNote(dictated, options.computerUse.screenshotName) : dictated
   }
@@ -36,6 +61,9 @@ export interface DraftKind {
   kind: string
   referent: RegExp
   opensSilently?: boolean
+  validate?: (chip: Chip) => boolean
+  /** A literal excerpt needs the same secret checks as typed prose. */
+  carriesText?: boolean
   isBacked?: (chip: Chip, context: ChipContext) => boolean
   presentationString: (chip: Chip) => string
   toAgentText: (chip: Chip, context: ChipContext, writer: SendWriter) => string
@@ -74,13 +102,22 @@ export const agentKind: DraftKind = {
   },
 }
 
-const kinds = new Map([secretKind, userKind, agentKind].map(kind => [kind.kind, kind]))
+export const citationKind: DraftKind = {
+  kind: 'citation',
+  referent: /^%7B.+%7D$/,
+  validate: chip => !!readCitation(chip),
+  carriesText: true,
+  presentationString: chip => quoteText(chip.label),
+  toAgentText: (chip, _context, writer) => writer.cite(readCitation(chip)!),
+}
+
+const kinds = new Map([secretKind, userKind, agentKind, citationKind].map(kind => [kind.kind, kind]))
 
 export function draftPart(match: readonly string[]) {
   const chip = chipFromMatch(match)
   if (!chip) return null
   const kind = kinds.get(chip.kind)
-  if (!kind?.referent.test(chip.referent)) return null
+  if (!kind?.referent.test(chip.referent) || kind.validate?.(chip) === false) return null
   return { chip, kind }
 }
 
@@ -111,11 +148,19 @@ export class MessageDraft {
   }
 
   get presentationString() {
-    return this.mapChips((kind, chip) => kind.presentationString(chip))
+    return this.present()
+  }
+
+  present(onLiteral?: (text: string, marker: string, start: number) => void) {
+    return this.mapChips((kind, chip, marker, start) => {
+      const text = kind.presentationString(chip)
+      if (kind.carriesText) onLiteral?.(text, marker, start)
+      return text
+    })
   }
 
   toAgentText(context: ChipContext) {
-    const writer = new SendWriter()
+    const writer = new SendWriter(context, () => this.editableText + (this.options.messageSuffix ?? ''))
     const text = this.mapChips((kind, chip, marker) => {
       if (kind.isBacked?.(chip, context) === false) return marker
       return kind.toAgentText(chip, context, writer)
