@@ -2,7 +2,8 @@ import { useMemo } from 'react'
 import { Bot } from 'lucide-react'
 import type { ApiAgent } from '@shared/lib/types/api'
 import type { Mention } from '@shared/lib/utils/mentions'
-import type { Chip } from '@renderer/lib/chip-marker'
+import { agentForSlug, type Chip } from '@renderer/lib/chip-marker'
+export { agentForSlug } from '@renderer/lib/chip-marker'
 import { useAgents } from '@renderer/hooks/use-agents'
 import { useAgentMembers } from '@renderer/hooks/use-agent-members'
 import { AgentAvatar } from '@renderer/components/agents/agent-avatar/agent-avatar'
@@ -36,11 +37,6 @@ export function useMentionDirectory(agentSlug: string | undefined): Pick<ChipCon
   )
   const agents = useMemo(() => agentList && new Map(agentList.map((agent) => [agent.slug, agent])), [agentList])
   return useMemo(() => ({ members, agents }), [members, agents])
-}
-
-/** An agent by any slug the agents tools accept: its id, or a display slug ending in it. */
-export function agentForSlug(agents: ReadonlyMap<string, ChipAgent> | undefined, slug: string): ChipAgent | undefined {
-  return agents?.get(slug) ?? agents?.get(slug.slice(slug.lastIndexOf('-') + 1))
 }
 
 function AgentIcon({ agent }: { agent: ChipAgent | undefined }) {

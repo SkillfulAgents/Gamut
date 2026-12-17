@@ -1,6 +1,6 @@
 import type { ApiMessageOrBoundary } from '@shared/lib/types/api'
 import { collectDeliveries } from '@renderer/components/messages/delivered-files'
-import { parseUserMessageParts } from '@shared/lib/utils/user-message-parts'
+import { UserMessage } from '@shared/lib/user-message'
 
 export interface SessionFile {
   filePath: string
@@ -35,7 +35,7 @@ export function collectSessionFiles(messages: ApiMessageOrBoundary[] | undefined
   }
   for (const message of messages) {
     if (message.type === 'user') {
-      for (const path of parseUserMessageParts(message.content.text).attachedFiles) {
+      for (const path of UserMessage.fromContent(message.content).attachments) {
         uploaded.add(path)
         touch(path)
       }

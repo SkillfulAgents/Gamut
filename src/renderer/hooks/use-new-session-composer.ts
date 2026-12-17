@@ -4,7 +4,7 @@ import { agentDefaultRuntimeOptions } from '@shared/lib/container/runtime-option
 import type { Attachment, ReferenceAttachment } from '@renderer/components/messages/attachment-preview'
 import { useInheritedOptions } from '@renderer/context/drafts-context'
 import { apiFetch } from '@renderer/lib/api'
-import { appendComputerUseNote } from '@shared/lib/utils/computer-use-note'
+import { formatUserMessage } from '@shared/lib/user-message/draft'
 import { uploadFileChunked, type UploadProgress } from '@renderer/lib/upload'
 import { useAgentPreferences } from './use-agent-preferences'
 import { strongerTier } from '@shared/lib/llm-provider/auto-model'
@@ -122,7 +122,7 @@ export function useNewSessionComposer({
         const runtimeOptions = options.toRuntimeOptions(tier)
         const session = await createSession.mutateAsync({
           agentSlug,
-          message: computerUse ? appendComputerUseNote(content, computerUse.screenshotName) : content,
+          message: computerUse ? formatUserMessage(content, { computerUse }) : content,
           ...runtimeOptions,
           ...(computerUse ? { computerUse: true } : {}),
           ...(surface ? { surface } : {}),

@@ -5,15 +5,14 @@ import { useUploadQueue } from './use-upload-queue'
 import { useVoiceInput } from './use-voice-input'
 import { useAddMount } from './use-mounts'
 import { useDraftText, useDraftsStore, type ComposerDraft } from '@renderer/context/drafts-context'
-import { appendAttachedFiles, appendMountedFolders } from '@shared/lib/utils/attached-files'
-import { appendDictationNote } from '@shared/lib/utils/dictation-note'
+import { UserMessage } from '@shared/lib/user-message'
 import { mountPathOf } from '@shared/lib/volumes/base-mountable-volume'
 import { filesFromClipboard, folderChoice, type FolderGroup } from '@renderer/lib/file-utils'
 import { usesHostFolderPaths } from '@renderer/lib/capabilities'
 import { attachmentStatus, type Attachment, type MountAttachment, type ReferenceAttachment } from '@renderer/components/messages/attachment-preview'
 import type { UploadProgress } from '@renderer/lib/upload'
 import { usePendingAttachmentDrop } from '@renderer/lib/pending-attachment-drop'
-import { chipsToAgentText, silentOpener, type ChipContext } from '@renderer/components/messages/composer-chips'
+import { silentOpener, type ChipContext } from '@renderer/components/messages/composer-chips'
 import { secretMarker } from '@renderer/components/messages/secret-chip'
 import {
   findPotentialSecrets,
@@ -318,7 +317,7 @@ export function useMessageComposer(options: UseMessageComposerOptions) {
     const hasContent = effectiveMessage.trim() || attachments.length > 0 || references.length > 0
     if (!hasContent) return false
 
-    let content = effectiveMessage.trim()
+    const content = effectiveMessage.trim()
 
     // The chips' checks may ask first (access for someone it tags). The draft
     // stays in the composer meanwhile, so a second Enter is not a second send.
@@ -341,11 +340,11 @@ export function useMessageComposer(options: UseMessageComposerOptions) {
     }
 
     const mounts = attachmentsRef.current.filter((a): a is MountAttachment => a.type === 'mount')
+    const mountResults: { containerPath: string; hostPath: string }[] = []
     if (mounts.length > 0) {
       setIsUploading(true)
       setUploadError(null)
       for (const a of mounts) if (a.error) setAttachmentError(a.id, undefined)
-      const mountResults: { containerPath: string; hostPath: string }[] = []
       try {
         for (const a of mounts) {
           try {
@@ -365,7 +364,6 @@ export function useMessageComposer(options: UseMessageComposerOptions) {
         return false
       }
       setIsUploading(false)
-      content = appendMountedFolders(content, mountResults)
     }
 
     const paths = attachmentsRef.current.flatMap((a) => {
@@ -376,7 +374,6 @@ export function useMessageComposer(options: UseMessageComposerOptions) {
       if (!done?.path || done.agentSlug !== agentSlug) return []
       return [done.path]
     })
-    content = appendAttachedFiles(content, [...references.map((r) => r.path), ...paths])
     const sentIds = new Set(attachmentsRef.current.map((a) => a.id))
 
     if (!keepMessageUntilComplete) {
@@ -384,11 +381,14 @@ export function useMessageComposer(options: UseMessageComposerOptions) {
       clearSent(message, sentIds)
     }
 
-    const editableContent = content
     const dictated = dictatedRef.current
-    const text = options.messageSuffix ? `${content}\n\n${options.messageSuffix}` : content
-    const agentText = chipsToAgentText(text, sendContext, { silent })
-    const submittedContent = dictated ? appendDictationNote(agentText) : agentText
+    const draft = UserMessage.fromDraft(content, {
+      silent, dictated,
+      mountedFolders: mountResults,
+      attachedFiles: [...references.map(r => r.path), ...paths],
+      messageSuffix: options.messageSuffix,
+    })
+    const submittedContent = draft.toAgentText(sendContext)
 
     try {
       await onSubmit(submittedContent, { silent, text: effectiveMessage })
@@ -396,7 +396,7 @@ export function useMessageComposer(options: UseMessageComposerOptions) {
       console.error('Failed to submit:', error)
       if (!keepMessageUntilComplete) {
         // Restore message so the user doesn't lose their text
-        setMessage(editableContent)
+        setMessage(draft.editableText)
         dictatedRef.current = dictated
       }
       return false

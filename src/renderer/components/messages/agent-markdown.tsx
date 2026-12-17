@@ -6,12 +6,10 @@ import { Markdown, MarkdownLink, type MarkdownProps } from '@renderer/components
 import { ErrorBoundary } from '@renderer/components/ui/error-boundary'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import type { EmbeddedImageAliases } from '@renderer/lib/parse-tool-result'
-import { MENTION_TAG, mentionOf, rehypeMentions } from '@renderer/lib/rehype-mentions'
-import { SENT_SECRET_TAG } from '@renderer/lib/rehype-sent-secrets'
+import { InlineParts } from '@shared/lib/user-message/inline-parts'
+import { MessagePart, rehypeMessageParts } from './message-parts'
 import { parseUserTags, plainUserTags, type Mention } from '@shared/lib/utils/mentions'
 import { CodeCopyButton } from './code-copy-button'
-import { MentionChip } from './mention-chip'
-import { SentSecretChip } from './sent-secret-chip'
 import { HtmlBlock } from './html-block'
 import { useBlockBreakout } from './use-block-breakout'
 
@@ -63,15 +61,8 @@ function ExpandingTable({ children }: { children: ReactNode }) {
   )
 }
 
-/** A `@Name` that rehypeMentions lifted out of the text. */
-function MentionElement({ node, children }: { node?: Element; children?: ReactNode }) {
-  const lifted = mentionOf(node)
-  return lifted ? <MentionChip mention={lifted.mention} agentSlug={lifted.agentSlug} /> : <>{children}</>
-}
-
 const COMPONENTS: Components = {
-  // Element names react-markdown does not know are drawn by name too.
-  ...({ [MENTION_TAG]: MentionElement, [SENT_SECRET_TAG]: SentSecretChip } as Components),
+  ...({ 'message-part': MessagePart } as Components),
   // Style code blocks
   pre: MarkdownPre,
   code: ({ children, className }) => {
@@ -196,6 +187,7 @@ export type AgentMarkdownProps = {
   rehypePlugins?: MarkdownProps['rehypePlugins']
   /** The people the text tags, when the caller has read them already (chat). Otherwise read from an agent's `[@Name](user:<id>)` tags. */
   mentions?: readonly Mention[]
+  inlineParts?: InlineParts
   /** Only the agent's own replies preview HTML. The temporary row can show static markup. */
   htmlPreview?: FenceOptions['htmlPreview']
   /** The agent's own replies draw their pictures with loading and failure states, and open their files. */
@@ -210,10 +202,15 @@ export type AgentMarkdownProps = {
 )
 
 // Memoized so a settled block parses once while later text streams in.
-export const AgentMarkdown = memo(function AgentMarkdown({ text, mode, agentSlug, folder, imageAliases, link, rehypePlugins, htmlPreview, imageFrame, mentions }: AgentMarkdownProps) {
+export const AgentMarkdown = memo(function AgentMarkdown({ text, mode, agentSlug, folder, imageAliases, link, rehypePlugins, htmlPreview, imageFrame, mentions, inlineParts }: AgentMarkdownProps) {
   // A tag draws as a person's chip. Text still streaming in holds back a tag it has not finished.
-  const tagged = mentions ? { text, mentions } : mode === 'streaming' ? { text: plainUserTags(text, { streaming: true }), mentions: [] } : parseUserTags(text)
-  const plugins: MarkdownProps['rehypePlugins'] = tagged.mentions.length === 0 ? rehypePlugins : [[rehypeMentions, { mentions: tagged.mentions, agentSlug }], ...(rehypePlugins ?? [])]
+  const tagged = inlineParts || mentions
+    ? { text, mentions }
+    : mode === 'streaming' ? { text: plainUserTags(text, { streaming: true }), mentions: [] } : parseUserTags(text)
+  const inline = inlineParts ?? (tagged.mentions?.length ? new InlineParts(tagged.mentions) : undefined)
+  const plugins: MarkdownProps['rehypePlugins'] = inline && !inline.empty
+    ? [[rehypeMessageParts, { inline, agentSlug }], ...(rehypePlugins ?? [])]
+    : rehypePlugins
   const fenceOptions = useMemo(() => ({ mode, htmlPreview, agentSlug }), [mode, htmlPreview, agentSlug])
   const components = link
     ? { ...COMPONENTS, a: (props: Parameters<typeof MarkdownLink>[0]) => link(props.href, props.children) ?? <MarkdownLink {...props} /> }
