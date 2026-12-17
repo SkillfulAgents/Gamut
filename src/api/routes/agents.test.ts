@@ -6536,6 +6536,14 @@ describe('GET /:id/sessions/:sessionId/subagent/:agentId/messages', () => {
       expect(page).toHaveBeenCalledWith('child', expect.objectContaining({ subagent: { subagentId: 'sub-1' } }))
       expect((await getReq(app, scope + '/subagent/sub-1/media/ref')).status).toBe(410)
       expect(media).toHaveBeenCalledWith('child', expect.anything(), expect.anything(), { subagentId: 'sub-1' })
+      // The production server mounts static files and the SPA fallback after
+      // the API. Those catch-alls must not change which child routes open.
+      const served = createApp()
+      served.use('/*', (_c, next) => next())
+      served.get('*', c => c.text('index.html'))
+      expect((await getReq(served, scope + '/messages')).status).toBe(200)
+      expect((await getReq(served, scope + '/subagents')).status).toBe(200)
+      expect((await getReq(served, scope + '/raw-log')).status).toBe(404)
     } finally {
       for (const spy of [...spies, inventory, page, media, delta]) spy.mockRestore()
     }
