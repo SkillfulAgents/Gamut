@@ -8,13 +8,16 @@ export interface HealthChecker {
   check(agentId: string, stats: ContainerStats): HealthCheckResult
 }
 
+export const MEMORY_WARNING_PERCENT = 85
+export const MEMORY_CRITICAL_PERCENT = 95
+
 /**
  * Memory health checker - warns when container memory usage is high.
  */
 const memoryHealthChecker: HealthChecker = {
   name: 'memory',
   check(_agentId, stats) {
-    if (stats.memoryPercent >= 95) {
+    if (stats.memoryPercent >= MEMORY_CRITICAL_PERCENT) {
       return {
         checkName: 'memory',
         status: 'critical',
@@ -26,7 +29,7 @@ const memoryHealthChecker: HealthChecker = {
         },
       }
     }
-    if (stats.memoryPercent >= 85) {
+    if (stats.memoryPercent >= MEMORY_WARNING_PERCENT) {
       return {
         checkName: 'memory',
         status: 'warning',

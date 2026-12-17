@@ -332,6 +332,10 @@ function createContainerOps(slug: AgentSlug, runtime: () => ContainerRuntime): C
     holdsDrives: async (options) => runtime().holdsDrives() || (!!options?.orStarting && runtime().isStarting()),
     noteDriveHealth: async (driveId, reason) => runtime().noteDriveHealth(driveId, reason),
     info: async () => (await client()).getInfo(),
+    resourceUsage: async () => {
+      if (runtime().getCachedInfo().status !== 'running') return null
+      return (await client()).getResourceUsage()
+    },
     syncConnectionEnvironment: (kind, options) => syncAgentConnectionEnvironment(slug, kind, runtime(), options),
     fetch: async (...args) => (await client()).fetch(...args),
     webSocketTarget: async (path, init) => {
@@ -471,6 +475,7 @@ function createSessionOps(
       streamAttached: live.isSubscribed(sessionId),
       openRequests: state.inputRequests.getOpenRequestsForSession(sessionId),
       runtime: live.runtime(sessionId) ?? null,
+      backgroundTasks: live.backgroundTasks(sessionId),
     }),
     markActive: async (sessionId) => live.markActive(sessionId),
     markIdle: async (sessionId) => {

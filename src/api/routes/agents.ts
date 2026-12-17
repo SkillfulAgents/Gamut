@@ -208,6 +208,7 @@ import {
   getSecretEnvVars,
 } from '@shared/lib/services/secrets-service'
 import { isReservedEnvVar } from '@shared/lib/container/reserved-env-vars'
+import type { AgentResourceUsageResponse } from '@shared/lib/container/resource-usage-schema'
 import { keyToEnvVar } from '@shared/lib/utils/secrets'
 import {
   listScheduledTasks,
@@ -3406,6 +3407,30 @@ agents.get('/:id/sessions/:sessionId/context', AgentUser(), async (c) => {
   } catch (error) {
     console.error('Failed to read context breakdown:', error)
     return c.json({ error: 'Failed to read context' }, 500)
+  }
+})
+
+// GET /api/agents/:id/resource-usage - The agent's memory in use and its
+// limit, and what each running session (with its background tasks), each
+// dashboard and the browser holds. `usage` is null while the container is
+// stopped or predates the measurement.
+agents.get('/:id/resource-usage', AgentUser(), async (c) => {
+  if (getMeetingParticipant(c)) return c.json({ error: 'Forbidden' }, 403)
+  const actor = getResolvedAgent(c)
+  try {
+    const usage = await actor.container.resourceUsage()
+    if (!usage) return c.json({ usage: null })
+    const infos = await actor.sessions.listByIds(usage.sessions.map((row) => row.sessionId))
+    const names = new Map(infos.map((info) => [info.id, info.name]))
+    const sessions = await Promise.all(usage.sessions.map(async (row) => ({
+      ...row,
+      name: names.get(row.sessionId) ?? null,
+      backgroundTasks: (await actor.sessions.live(row.sessionId)).backgroundTasks,
+    })))
+    return c.json({ usage: { ...usage, sessions } } satisfies AgentResourceUsageResponse)
+  } catch (error) {
+    console.error('Failed to read resource usage:', error)
+    return c.json({ error: 'Failed to read resource usage' }, 500)
   }
 })
 

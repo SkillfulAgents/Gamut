@@ -78,6 +78,9 @@ vi.mock('@renderer/context/user-context', () => ({
   useUser: () => ({ isAuthMode: false, isAdmin: false, canAdminAgent: () => true }),
 }))
 
+vi.mock('@renderer/hooks/use-agents', () => ({ useAgent: () => ({ data: { status: 'stopped' } }) }))
+vi.mock('@renderer/hooks/use-mounts', () => ({ useRestartAgent: () => ({ mutate: vi.fn(), isPending: false, isError: false }) }))
+
 // The rows sit behind the "Show more" toggle; open it first.
 async function renderOpen(user = userEvent.setup()) {
   render(<HomeExtras agentSlug="test-agent" />)

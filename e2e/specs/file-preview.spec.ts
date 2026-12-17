@@ -1036,9 +1036,9 @@ test.describe('File Preview', () => {
         // The banner keeps when it resumes, instead of truncating the message down to its icon.
         expect(rows.deadlineInsideBanner).toBe(true)
         expect(rows.deadlineWidth).toBeGreaterThan(0)
-        // The summary and the footer wrap between their pieces, never inside one.
+        // The summary and the footer (Context Usage, Resource Usage, Send, New line) wrap between their pieces, never inside one.
         expect(rows.summaryPieceLines).toEqual([1, 1, 1])
-        expect(rows.footerTextLines).toEqual([1, 1, 1])
+        expect(rows.footerTextLines).toEqual([1, 1, 1, 1])
         expect(rows.footerOverflow).toBeLessThanOrEqual(0)
         expect(rows.hint.wrapped).toBe(true)
         expect(rows.hint.leftOffset).toBeLessThanOrEqual(1)

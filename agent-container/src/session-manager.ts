@@ -1261,6 +1261,11 @@ export class SessionManager extends EventEmitter {
     return this.sessions.get(sessionId)?.processInstanceId;
   }
 
+  /** Each live session's resource tag (`ClaudeCodeProcess.resourceTag`) → its session id. */
+  resourceTags(): Map<string, string> {
+    return new Map([...this.sessions].map(([sessionId, data]) => [data.process.resourceTag, sessionId]));
+  }
+
   private handleMessage(sessionId: string, message: SDKMessage): void {
     const sessionData = this.sessions.get(sessionId);
     if (!sessionData) return;
