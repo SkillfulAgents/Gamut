@@ -79,7 +79,7 @@ export abstract class S3StorageVolume<C> extends BaseMountableVolume<C> {
   }
   private prefix(relative: string): string { return relative ? `${this.key(relative)}/` : this.key('') }
   private cacheKey(relative: string): string { return JSON.stringify([this.client.cacheKey, this.key(relative)]) }
-  private uploadKey(relative: string): string { return JSON.stringify([this.type, this.id, relative]) }
+  override uploadKey(relative: string): string { return JSON.stringify([this.type, this.id, relative]) }
   private async head(key: string): Promise<HeadObjectCommandOutput | null> {
     try { return await this.client.send(new HeadObjectCommand({ Bucket: this.Bucket, Key: key }), { read: true }) }
     catch (error) { if (missing(error)) return null; throw error }

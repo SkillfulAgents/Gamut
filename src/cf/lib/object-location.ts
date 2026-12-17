@@ -39,6 +39,7 @@ export function nearStorage(env: Env): Env {
     ...env,
     AGENT: hinted(env.AGENT, location),
     APP_STATE: hinted(env.APP_STATE, location),
+    DRIVE: hinted(env.DRIVE, location),
     TASK_MANAGER: hinted(env.TASK_MANAGER, location),
   }
 }

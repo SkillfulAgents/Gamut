@@ -44,6 +44,7 @@ provider with `supportsAllDrives=true`, and listings add `includeItemsFromAllDri
   subfolders and this folder's subfolders are listed ahead of it, 4 at a time per
   account and at most 32 per listing. A single listing reads nothing extra.
   On Cloudflare a plain Worker request keeps its listings to itself, so it lists nothing ahead.
+  The drive's own object, which serves its mounts and its pages, does (`src/cf/objects/cloudflare-drive.ts`).
 - A shortcut shows as its target under the shortcut's own name, like a subfolder or
   file of the folder it sits in, wherever the target lives. Reads and writes reach the
   target. Delete and move act on the shortcut, so the target is never trashed through

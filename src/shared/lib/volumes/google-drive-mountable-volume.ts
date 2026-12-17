@@ -489,7 +489,7 @@ export class GoogleDriveMountableVolume extends BaseMountableVolume<GoogleDriveV
   }
 
   async write(relative: string, body: ReadableStream<Uint8Array>, signal?: AbortSignal): Promise<void> {
-    return guardedUpload(this.agentSlug, JSON.stringify([this.id, relative]), body, signal, () =>
+    return guardedUpload(this.agentSlug, this.uploadKey(relative), body, signal, () =>
       withGoogleDriveAccount(this.config.accountId, () => this.writeImpl(relative, body, signal)))
   }
 
@@ -587,7 +587,7 @@ export class GoogleDriveMountableVolume extends BaseMountableVolume<GoogleDriveV
 
   private async deleteImpl(relative: string): Promise<void> {
     this.writableName(relative)
-    await guardDelete(this.agentSlug, JSON.stringify([this.id, relative]))
+    await guardDelete(this.agentSlug, this.uploadKey(relative))
     const planned = await this.planned(relative)
     // A folder is held too, so nothing is written into it while it is checked empty and trashed.
     await this.change([planned.parentId, planned.entry.file.id], async (fresh, settle) => {

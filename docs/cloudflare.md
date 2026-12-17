@@ -80,6 +80,10 @@ and set `APP_ORIGIN`.
 
 The Worker uses Smart Placement (`placement` in `wrangler.jsonc`): once Cloudflare has seen enough of its traffic, it runs the Worker near the database, not near each visitor.
 
+## Drives
+
+Each drive has a Durable Object (`src/cf/objects/cloudflare-drive.ts`) that serves the requests for its files: every agent's mount of it and its pages in the app. They share its listings, its limits and the order of its changes there, as they do in one process on desktop. The MCP drive tools, signed file links and health checks still run where they are asked for, and share nothing with it.
+
 ## Cost
 
 - The org's task manager object stays awake, because it holds the chat and webhook connections.

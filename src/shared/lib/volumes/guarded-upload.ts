@@ -50,6 +50,11 @@ export async function guardedUpload<T>(
   }
 }
 
+/** Record that an upload of `key` ended with the host that ran it, before or after `guardedUpload` saw it. */
+export async function uploadInterrupted(agentSlug: string, key: string): Promise<void> {
+  await (await uploadsOf(agentSlug)).interrupted(key)
+}
+
 /** Refuse a delete that may be rclone cleaning up after an unfinished upload of `key`. */
 export async function guardDelete(agentSlug: string | undefined, key: string): Promise<void> {
   if (agentSlug === undefined) return

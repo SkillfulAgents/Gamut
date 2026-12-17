@@ -130,6 +130,9 @@ export function restartIfOlder(ctx: DurableObjectState, own: VersionMetadata | u
   if (!isOlder(own, callerVersion)) return false
   if (mayRestart && !mayRestart()) return false
   console.warn(`[${ctx.id.name ?? ctx.id.toString()}] running code from ${own?.timestamp}, a caller runs newer code: restarting`)
-  setTimeout(() => ctx.abort('newer code deployed'), 0)
+  setTimeout(() => {
+    // Work that arrived since the answer keeps the object on its code; a later caller asks again.
+    if (!mayRestart || mayRestart()) ctx.abort('newer code deployed')
+  }, 0)
   return true
 }

@@ -728,6 +728,7 @@ function createVolumeUploadOps(state: AgentState): VolumeUploadOps {
   return {
     begin: async (key) => uploads.begin(key),
     end: async (key, upload, outcome) => uploads.end(key, upload, outcome),
+    interrupted: async (key) => uploads.interrupted(key),
     allowDelete: async (key) => uploads.allowDelete(key),
   }
 }
