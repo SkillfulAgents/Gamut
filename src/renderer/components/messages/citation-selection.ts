@@ -86,6 +86,9 @@ export function selectSource(quote: Citation) {
   const selection = window.getSelection()
   selection?.removeAllRanges()
   selection?.addRange(range)
+  // The transcript scrolls vertically, but a wide Markdown table has its own
+  // horizontal viewport. Reveal the first quoted cell in that viewport too.
+  first.node.parentElement?.closest('td, th')?.scrollIntoView?.({ inline: 'nearest', block: 'nearest' })
   const scroller = root.closest('[data-testid="message-list"]')
   if (scroller) {
     const rect = range.getBoundingClientRect()

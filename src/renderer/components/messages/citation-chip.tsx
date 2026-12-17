@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { cn } from '@shared/lib/utils'
 import { useNavigate } from '@tanstack/react-router'
 import { toast } from 'sonner'
@@ -73,10 +73,12 @@ export function CitationChip({ chip }: { chip: Chip }) {
 
 export function QuotePreview({ quote, sent }: { quote: Citation; sent?: boolean }) {
   const [open, setOpen] = useState(false)
+  const trigger = useRef<HTMLButtonElement>(null)
+  const returnToEditor = useRef(false)
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <button type="button" tabIndex={sent ? 0 : -1} data-citation="" data-chip={sent ? formatChipMarker(citationChipFor(quote)) : undefined}
+        <button ref={trigger} type="button" tabIndex={sent ? 0 : -1} data-citation="" data-chip={sent ? formatChipMarker(citationChipFor(quote)) : undefined}
           className={cn(
             'not-prose mx-0.5 inline-flex h-[18px] max-w-[min(224px,100%_-_4px)] cursor-pointer select-none items-center gap-1 rounded-[6px] border border-foreground/10 bg-muted px-1.5 align-middle text-xs font-medium text-foreground hover:bg-accent data-[state=open]:border-foreground/40',
             '[[data-chip-selected]_&]:bg-foreground [[data-chip-selected]_&]:text-background',
@@ -87,8 +89,15 @@ export function QuotePreview({ quote, sent }: { quote: Citation; sent?: boolean 
         </button>
       </PopoverTrigger>
       <PopoverContent side="top" sideOffset={8} collisionPadding={12} className="w-[min(360px,90vw)] p-3"
-        onOpenAutoFocus={event => { if (!sent) event.preventDefault() }}
-        onCloseAutoFocus={event => event.preventDefault()}>
+        onEscapeKeyDown={() => { returnToEditor.current = !sent }}
+        onCloseAutoFocus={event => {
+          // A draft chip is an editor atom. Escape resumes the current selection.
+          // An outside click keeps the focus wherever the user moved it.
+          if (sent) return
+          event.preventDefault()
+          if (returnToEditor.current) trigger.current?.closest<HTMLElement>('[contenteditable="true"]')?.focus({ preventScroll: true })
+          returnToEditor.current = false
+        }}>
         <Preview quote={quote} close={() => setOpen(false)} />
       </PopoverContent>
     </Popover>
