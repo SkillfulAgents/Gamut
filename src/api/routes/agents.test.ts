@@ -1,5 +1,9 @@
 vi.mock('@shared/lib/agent-actor/db-session-index-storage', async () =>
   (await import('@shared/lib/agent-actor/testing/in-memory-session-index-storage')).inMemorySessionIndexModule())
+vi.mock('@shared/lib/analytics/server-analytics', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@shared/lib/analytics/server-analytics')>()),
+  trackServerEvent: vi.fn(),
+}))
 vi.mock('@shared/lib/services/agent-members-service', () => ({
   notifyAgentMembersChanged: (...args: unknown[]) => mockNotifyAgentMembersChanged(...args),
   listAgentMembers: vi.fn(() => []),
@@ -9,6 +13,7 @@ vi.mock('@shared/lib/services/agent-members-service', () => ({
   removeMember: (...args: unknown[]) => mockRemoveMember(...args),
 }))
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished, type MockInstance } from 'vitest'
+import { trackServerEvent } from '@shared/lib/analytics/server-analytics'
 
 // The last-owner guards live in agent-members-service (real-database tests
 // there); the routes only map its outcome to a status and a message.
@@ -5166,6 +5171,9 @@ describe('folder upload — POST /:id/upload-folder', () => {
 // Message Author Attribution Tests
 // ============================================================================
 
+/** The context an app message carries to the container. */
+const fromApp = expect.objectContaining({ channel: 'ui', session_trigger: 'user', sender: expect.objectContaining({ type: 'human' }) })
+
 describe('message author attribution — POST /:id/sessions/:sessionId/messages', () => {
   let app: ReturnType<typeof createApp>
   const URL = '/api/agents/test-agent/sessions/sess-1/messages'
@@ -5182,7 +5190,7 @@ describe('message author attribution — POST /:id/sessions/:sessionId/messages'
   // What the route hands the container client besides the runtime options:
   // the metadata it read (none here) and the fields it is about to store.
   const sent = (options: Record<string, unknown> = {}, metadataUpdates: Record<string, unknown> = {}) =>
-    ({ ...options, sessionMetadata: null, metadataUpdates })
+    ({ ...options, messageContext: fromApp, sessionMetadata: null, metadataUpdates })
 
   it('generates a server uuid, returns it, and skips messageAuthor in non-auth mode', async () => {
     mockIsAuthMode.mockReturnValue(false)
@@ -5236,7 +5244,11 @@ describe('message author attribution — POST /:id/sessions/:sessionId/messages'
     expect(typeof insertedValues.id).toBe('string')
 
     // sendMessage and the response both carry the same server uuid
-    expect(mockSendMessage).toHaveBeenCalledWith('sess-1', 'hello from user', insertedValues.id, sent({}, { alertDeviceId: null }))
+    // The container is told who sent it, with their role on the agent, and where.
+    expect(mockSendMessage).toHaveBeenCalledWith('sess-1', 'hello from user', insertedValues.id, {
+      ...sent({}, { alertDeviceId: null }),
+      messageContext: { channel: 'ui', session_trigger: 'user', sender: { type: 'human', id: 'test-user-id', name: 'Test User', role: 'owner' } },
+    })
     const body = await res.json()
     expect(body.uuid).toBe(insertedValues.id)
   })
@@ -5268,7 +5280,11 @@ describe('message author attribution — POST /:id/sessions/:sessionId/messages'
     try {
       const res = await postJson(app, URL, { content: 'what is the launch status' })
       expect(res.status).toBe(201)
-      expect(mockSendMessage).toHaveBeenLastCalledWith('sess-1', 'what is the launch status', (await res.json()).uuid, sent({}, { alertDeviceId: null }))
+      // A meeting bot relays whoever spoke: the context names no person and the meeting as the channel.
+      expect(mockSendMessage).toHaveBeenLastCalledWith('sess-1', 'what is the launch status', (await res.json()).uuid, {
+        ...sent({}, { alertDeviceId: null }),
+        messageContext: { channel: 'recall', session_trigger: 'user', sender: { type: 'human' } },
+      })
     } finally {
       mockAuthUser = SIGNED_IN_USER
       mockMeetingParticipant.value = null
@@ -5350,7 +5366,7 @@ describe('message author attribution — POST /:id/sessions/:sessionId/messages'
     expect(res.status).toBe(201)
     const body = await res.json()
     expect(body).toMatchObject({ success: true, queued: false })
-    expect(mockSendMessage).toHaveBeenCalledWith('sess-1', '[SYSTEM] note', body.uuid, { shouldQuery: false, preserveRuntime: true })
+    expect(mockSendMessage).toHaveBeenCalledWith('sess-1', '[SYSTEM] note', body.uuid, { shouldQuery: false, preserveRuntime: true, messageContext: fromApp })
     // No turn starts, so the session must not be left looking busy, and an
     // append is never "queued" behind one: the agent reads it with its next turn.
     expect(mockLiveSessions.isActive).not.toHaveBeenCalled()
@@ -5518,6 +5534,7 @@ describe('message author attribution — POST /:id/sessions/:sessionId/messages'
       expect(mockLiveSessions.promoteAutomated).toHaveBeenCalledWith('test-agent', 'sess-1', stored)
       expect(mockSendMessage).toHaveBeenCalledWith('sess-1', 'again', expect.any(String), {
         effort: 'low',
+        messageContext: fromApp,
         sessionMetadata: stored,
         metadataUpdates: { effort: 'low' },
       })
@@ -7302,6 +7319,24 @@ describe('decision routes refuse to re-run side effects — the already-settled 
     expect(mockContainerFetch).toHaveBeenCalled()
   })
 
+  it.each([
+    [{ scope: 'session', alwaysForAgent: true }, 'agent'],
+    [{ scope: 'session' }, 'session'],
+    [{ scope: 'once', alwaysForAgent: true }, 'once'],
+    [{}, 'once'],
+  ])('counts a capability-review approval %j with scope %s', async (extra, scope) => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    vi.mocked(getSession).mockResolvedValue({ id: 'sess-1' } as any)
+    parkOpen('tool-gate-scope', 'capability_review')
+    const res = await postJson(app, '/api/agents/test-agent/sessions/sess-1/capability-review', {
+      toolUseId: 'tool-gate-scope',
+      capability: 'workflows',
+      ...extra,
+    })
+    expect(res.status).toBe(200)
+    expect(trackServerEvent).toHaveBeenCalledWith('capability_launch_approved', { capability: 'workflows', scope })
+  })
+
   it('echoes the settled outcome when the resolution is still on record', async () => {
     parkOpen('tool-gate-out', 'secret')
     userInputRequestManager.resolve('test-agent', 'tool-gate-out', 'declined')
@@ -7904,6 +7939,7 @@ describe('user message SSE broadcast — POST /:id/sessions/:sessionId/messages'
     expect(mockLiveSessions.coalesceIfRecovering).toHaveBeenCalledWith('test-agent', 'sess-1', {
       uuid: expect.any(String),
       text: '\\[Test User]: keep going',
+      messageContext: fromApp,
     })
     expect(mockSendMessage).not.toHaveBeenCalled()
   })
@@ -7919,6 +7955,7 @@ describe('user message SSE broadcast — POST /:id/sessions/:sessionId/messages'
       uuid: expect.any(String),
       text: '\\[Test User]: note',
       shouldQuery: false,
+      messageContext: fromApp,
     })
     expect(mockSendMessage).not.toHaveBeenCalled()
   })
@@ -7929,7 +7966,7 @@ describe('user message SSE broadcast — POST /:id/sessions/:sessionId/messages'
 
     const res = await postJson(app, URL, { content: 'note', shouldQuery: false })
     expect(res.status).toBe(201)
-    expect(mockSendMessage).toHaveBeenCalledWith('sess-1', '\\[Test User]: note', (await res.json()).uuid, { shouldQuery: false, preserveRuntime: true })
+    expect(mockSendMessage).toHaveBeenCalledWith('sess-1', '\\[Test User]: note', (await res.json()).uuid, { shouldQuery: false, preserveRuntime: true, messageContext: fromApp })
   })
 
   it('does not broadcast user_message in non-auth mode', async () => {
@@ -7967,7 +8004,7 @@ describe('mentions — POST /:id/sessions/:sessionId/messages and POST /:id/sess
     expect(res.status).toBe(201)
     const { uuid } = await res.json()
 
-    expect(mockSendMessage).toHaveBeenCalledWith('sess-1', content, uuid, { shouldQuery: false, preserveRuntime: true })
+    expect(mockSendMessage).toHaveBeenCalledWith('sess-1', content, uuid, { shouldQuery: false, preserveRuntime: true, messageContext: fromApp })
     expect(mockLiveSessions.markActive).not.toHaveBeenCalled()
     expect(triggerSessionMention).toHaveBeenCalledWith({
       sessionId: 'sess-1',
@@ -9509,8 +9546,37 @@ describe('GET /api/agents (enriched summary)', () => {
 })
 
 // ============================================================================
-// Artifact proxy — container subPath construction
+// Container proxies — only the named target reaches the container
 // ============================================================================
+
+describe('container proxies — only the named target reaches the container', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockIsAuthMode.mockReturnValue(false)
+    mockAgentExists.mockResolvedValue(true)
+  })
+
+  it('answers a name that decodes to ../sessions with 404 and never reaches the container', async () => {
+    const res = await createApp().request('http://localhost/api/agents/abc1234567/artifacts/..%2Fsessions%23')
+
+    expect(res.status).toBe(404)
+    expect(mockContainerFetch).not.toHaveBeenCalled()
+  })
+
+  it('answers a browser action that decodes to ../env with 404 and never reaches the container', async () => {
+    const res = await createApp().request('http://localhost/api/agents/abc1234567/browser/..%2Fenv', { method: 'POST', body: '{}' })
+
+    expect(res.status).toBe(404)
+    expect(mockContainerFetch).not.toHaveBeenCalled()
+  })
+
+  it('forwards a hyphenated browser action to /browser/', async () => {
+    mockContainerFetch.mockResolvedValue(new Response('{}', { headers: { 'content-type': 'application/json' } }))
+    await createApp().request('http://localhost/api/agents/abc1234567/browser/capture-traffic', { method: 'POST', body: '{}' })
+
+    expect(mockContainerFetch).toHaveBeenCalledWith('/browser/capture-traffic', expect.anything())
+  })
+})
 
 describe('artifact proxy — subPath uses the raw display-slug URL', () => {
   let app: ReturnType<typeof createApp>
@@ -9536,14 +9602,14 @@ describe('artifact proxy — subPath uses the raw display-slug URL', () => {
     )
 
     const res = await app.request(
-      'http://localhost/api/agents/my-dash-abc1234567/artifacts/dash/static/app.js',
+      'http://localhost/api/agents/my-dash-abc1234567/artifacts/dash/static/app.js?v=1',
       { headers: { 'if-none-match': '"asset-v1"' } },
     )
 
     expect(res.status).toBe(200)
     expect(mockContainerFetch).toHaveBeenCalledTimes(1)
     // Bug repro: an id-based prefix yields indexOf(prefix) === -1, corrupting this path.
-    expect(mockContainerFetch.mock.calls[0]?.[0]).toBe('/artifacts/dash/static/app.js')
+    expect(mockContainerFetch.mock.calls[0]?.[0]).toBe('/artifacts/dash/static/app.js?v=1')
     expect(mockContainerFetch.mock.calls[0]?.[1]).toMatchObject({
       redirect: 'manual',
       headers: expect.objectContaining({
@@ -9554,6 +9620,18 @@ describe('artifact proxy — subPath uses the raw display-slug URL', () => {
         'if-none-match': '"asset-v1"',
       }),
     })
+  })
+
+  it('forwards the dashboard\'s own cookies but not the viewer\'s sign-in', async () => {
+    mockContainerFetch.mockResolvedValue(new Response('ok'))
+
+    await app.request('http://localhost/api/agents/abc1234567/artifacts/dash/api/data', {
+      headers: { cookie: 'better-auth.session_token=viewer; dash_own=keep', authorization: 'Bearer viewer' },
+    })
+
+    const forwarded = mockContainerFetch.mock.calls[0]?.[1]?.headers
+    expect(forwarded.cookie).toBe('dash_own=keep')
+    expect(forwarded).not.toHaveProperty('authorization')
   })
 
   it('removes upstream validators only for transformed HTML documents', async () => {
