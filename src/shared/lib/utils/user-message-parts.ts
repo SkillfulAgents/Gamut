@@ -2,7 +2,9 @@ import { parseAttachedFiles, parseMountedFolders } from './attached-files'
 import { parseComputerUseNote } from './computer-use-note'
 import { parseDashboardCommentContext } from './dashboard-comment'
 import { parseDictationNote } from './dictation-note'
-import { parseMentions, type Mention } from './mentions'
+import type { Mention } from './mentions'
+import type { References } from '../user-message/chip-kind'
+import { chipFormats } from '../user-message/registry'
 import { parseSenderPrefix } from './sender-prefix'
 
 export interface UserMessageParts {
@@ -27,12 +29,14 @@ export function parseUserSend(rawText: string, liftSender: boolean) {
   const prefix = rawText.slice(0, rawText.length - body.length)
   const { cleanText: afterComputerUse } = parseComputerUseNote(body)
   const { cleanText: afterNote } = parseDictationNote(afterComputerUse)
-  const { cleanText: authored, mentions, silent } = parseMentions(afterNote)
+  const refs: References = { tokens: new Map(), mentions: [], silent: false }
+  const authored = chipFormats.reduce((text, format) => format.read(text, refs), afterNote)
+  const { tokens, mentions, silent } = refs
   const { cleanText: afterFiles, attachedFiles } = parseAttachedFiles(authored)
   const { cleanText: afterFolders, mountedFolders } = parseMountedFolders(afterFiles)
   const { cleanText: text, context: dashboardContext } = parseDashboardCommentContext(afterFolders)
   const parts: UserMessageParts = { sender, mentions, silent, attachedFiles, mountedFolders, dashboardContext, text }
-  return { parts, editable: prefix + authored, title: prefix + (text === afterFolders ? authored : text) }
+  return { parts, tokens, editable: prefix + authored, title: prefix + (text === afterFolders ? authored : text) }
 }
 
 export function parseUserMessageParts(rawText: string): UserMessageParts {

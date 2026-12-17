@@ -12,12 +12,9 @@ import { usesHostFolderPaths } from '@renderer/lib/capabilities'
 import { attachmentStatus, type Attachment, type MountAttachment, type ReferenceAttachment } from '@renderer/components/messages/attachment-preview'
 import type { UploadProgress } from '@renderer/lib/upload'
 import { usePendingAttachmentDrop } from '@renderer/lib/pending-attachment-drop'
-import { silentOpener, type ChipContext } from '@renderer/components/messages/composer-chips'
+import { inspectComposerDraft, silentOpener, type ChipContext } from '@renderer/components/messages/composer-chips'
 import { secretMarker } from '@renderer/components/messages/secret-chip'
-import {
-  findPotentialSecrets,
-  type PotentialSecret,
-} from '@renderer/lib/secret-detection'
+import type { PotentialSecret } from '@renderer/lib/secret-detection'
 import { useComposerChips } from './use-composer-chips'
 
 interface UseMessageComposerOptions {
@@ -109,19 +106,21 @@ export function useMessageComposer(options: UseMessageComposerOptions) {
   // eslint-disable-next-line react-hooks/exhaustive-deps -- only react to external draft changes
   }, [draft])
 
+  const { plainText, potentialSecrets: detected } = useMemo(() => inspectComposerDraft(message), [message])
+
   // A dismissal lasts while that exact value remains in the draft. Removing it
   // and pasting/typing it again is treated as a fresh safety signal.
   useEffect(() => {
     setDismissedSecretValues((current) => {
-      const next = new Set([...current].filter((value) => message.includes(value)))
+      const next = new Set([...current].filter((value) => detected.some(candidate => candidate.value === value)))
       if (next.size === current.size) return current
       return next
     })
-  }, [message])
+  }, [detected])
 
   const potentialSecrets = useMemo(
-    () => findPotentialSecrets(message).filter((candidate) => !dismissedSecretValues.has(candidate.value)),
-    [message, dismissedSecretValues]
+    () => detected.filter((candidate) => !dismissedSecretValues.has(candidate.value)),
+    [detected, dismissedSecretValues]
   )
 
   const dismissPotentialSecret = useCallback((candidate: PotentialSecret) => {
@@ -137,7 +136,7 @@ export function useMessageComposer(options: UseMessageComposerOptions) {
     savedSecret: { key: string; envVar: string }
   ) => {
     setMessage((current) => {
-      if (current.slice(candidate.start, candidate.end) !== candidate.value) return current
+      if (current.slice(candidate.start, candidate.end) !== (candidate.chip?.marker ?? candidate.value)) return current
       return `${current.slice(0, candidate.start)}${secretMarker(savedSecret)}${current.slice(candidate.end)}`
     })
   }, [])
@@ -412,6 +411,7 @@ export function useMessageComposer(options: UseMessageComposerOptions) {
   return {
     // Message state
     message,
+    plainText,
     setMessage,
     potentialSecrets,
     chipContext,

@@ -6,6 +6,7 @@ import { Markdown, MarkdownLink, type MarkdownProps } from '@renderer/components
 import { ErrorBoundary } from '@renderer/components/ui/error-boundary'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import type { EmbeddedImageAliases } from '@renderer/lib/parse-tool-result'
+import { mentionTokens } from '@shared/lib/user-message/mentions'
 import { InlineParts } from '@shared/lib/user-message/inline-parts'
 import { MessagePart, rehypeMessageParts } from './message-parts'
 import { parseUserTags, plainUserTags, type Mention } from '@shared/lib/utils/mentions'
@@ -207,7 +208,7 @@ export const AgentMarkdown = memo(function AgentMarkdown({ text, mode, agentSlug
   const tagged = inlineParts || mentions
     ? { text, mentions }
     : mode === 'streaming' ? { text: plainUserTags(text, { streaming: true }), mentions: [] } : parseUserTags(text)
-  const inline = inlineParts ?? (tagged.mentions?.length ? new InlineParts(tagged.mentions) : undefined)
+  const inline = inlineParts ?? (tagged.mentions?.length ? new InlineParts(mentionTokens(tagged.mentions)) : undefined)
   const plugins: MarkdownProps['rehypePlugins'] = inline && !inline.empty
     ? [[rehypeMessageParts, { inline, agentSlug }], ...(rehypePlugins ?? [])]
     : rehypePlugins

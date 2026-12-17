@@ -3,9 +3,11 @@ import type { DOMOutputSpec } from 'prosemirror-model'
 import type { QueryClient } from '@tanstack/react-query'
 import { CHIP_MARKER, CHIP_MARKER_STICKY, type Chip, type ChipContext } from '@renderer/lib/chip-marker'
 import { UserMessage } from '@shared/lib/user-message'
-import { draftPart, type DraftKind, type DraftOptions } from '@shared/lib/user-message/draft'
-import { secretChip } from './secret-chip'
-import { agentChip, mentionTrigger, userChip } from './mention-chips'
+import { draftPart, type DraftOptions } from '@shared/lib/user-message/draft'
+import { chipKinds } from '@shared/lib/user-message/registry'
+import { findPotentialSecrets } from '@renderer/lib/secret-detection'
+import { chipViews } from './chip-views'
+import { mentionTrigger } from './mention-chips'
 
 export type { ChipAgent, ChipContext, ChipPerson } from '@renderer/lib/chip-marker'
 
@@ -38,14 +40,15 @@ export interface ChipSend {
 }
 
 // Editor behavior lives here. The shared draft kind owns its message format.
-export interface ComposerChipKind extends DraftKind {
-  /**
-   * The chip's contents in the composer. An element carrying `data-chip-icon`
-   * is where the editor draws the kind's `Icon`.
-   */
+export interface ComposerChipKind {
+  Sent: ComponentType<{ chip: Chip; agentSlug?: string }>
+  /** Most chips become plain text in code and link labels. */
+  renderInCodeAndLinks?: boolean
+  /** The editor draws Content into the data-chip-content element. */
   render: (chip: Chip) => DOMOutputSpec
-  /** Drawn into the chip's `data-chip-icon` element: React, so it can be an avatar. */
-  Icon?: ComponentType<{ chip: Chip; context: ChipContext }>
+  Content?: ComponentType<{ chip: Chip; context: ChipContext }>
+  /** Opt into keyboard selection and activation with Enter. */
+  activate?: (element: HTMLElement) => void
   /** The chip's right-click menu, built on `ChipMenuAt`. Omitted, the browser's own. */
   Menu?: ComponentType<ChipMenuProps>
   /**
@@ -55,8 +58,6 @@ export interface ComposerChipKind extends DraftKind {
    */
   beforeSend?: (chips: Chip[], send: ChipSend) => Promise<ChipContext | null>
 }
-
-export const COMPOSER_CHIP_KINDS: readonly ComposerChipKind[] = [secretChip, userChip, agentChip]
 
 /** What a trigger's picker receives. It shows at the caret while the query is typed. */
 export interface ChipPickerProps {
@@ -91,8 +92,6 @@ export interface ComposerChipTrigger {
 
 export const COMPOSER_CHIP_TRIGGERS: readonly ComposerChipTrigger[] = [mentionTrigger]
 
-const kindsByName = new Map(COMPOSER_CHIP_KINDS.map((kind) => [kind.kind, kind]))
-
 /** The chip a marker match stands for, or null when no registered kind accepts it. */
 export function registeredChip(match: readonly string[]): Chip | null {
   return draftPart(match)?.chip ?? null
@@ -106,12 +105,20 @@ export function chipAt(text: string, pos = 0): { chip: Chip; length: number } | 
   return chip ? { chip, length: match[0].length } : null
 }
 
-export function getChipKind(chip: Chip): ComposerChipKind | undefined {
-  return kindsByName.get(chip.kind)
+export function isChipBacked(chip: Chip, context: ChipContext): boolean {
+  return chipKinds.get(chip.kind)?.isBacked?.(chip, context) ?? true
 }
 
-export function isChipBacked(chip: Chip, context: ChipContext): boolean {
-  return getChipKind(chip)?.isBacked?.(chip, context) ?? true
+export function inspectComposerDraft(text: string) {
+  const potentialSecrets = findPotentialSecrets(text)
+  const plainText = UserMessage.fromDraft(text).present((excerpt, name, marker, start) => {
+    for (const match of findPotentialSecrets(excerpt, { literal: true })) {
+      const end = start + marker.length
+      potentialSecrets.push({ id: start + ':' + end + ':' + match.start, start, end, value: match.value, chip: { marker, name } })
+    }
+  })
+  potentialSecrets.sort((a, b) => a.start - b.start)
+  return { plainText, potentialSecrets }
 }
 
 /** The registered chips in a draft, in order. */
@@ -122,19 +129,19 @@ export function chipsIn(text: string): Chip[] {
 /** The chip a draft opens on, when its kind makes the draft only notify (`opensSilently`). */
 export function silentOpener(text: string): Chip | null {
   const opening = chipAt(text.trimStart())?.chip
-  return opening && getChipKind(opening)?.opensSilently ? opening : null
+  return opening && chipKinds.get(opening.kind)?.opensSilently ? opening : null
 }
 
 /**
  * Runs each kind's `beforeSend` on the draft's chips of that kind, in
- * `COMPOSER_CHIP_KINDS` order, each with the context the one before resolved
+ * registration order, each with the context the one before resolved
  * to. Null when one of them kept the draft.
  */
 export async function checkBeforeSend(text: string, send: ChipSend): Promise<ChipContext | null> {
   const chips = [...new Map(chipsIn(text).map((chip) => [`${chip.kind}:${chip.referent}`, chip])).values()]
   let context: ChipContext | null = send.context
-  for (const kind of COMPOSER_CHIP_KINDS) {
-    const own = chips.filter((chip) => chip.kind === kind.kind)
+  for (const [name, kind] of chipViews) {
+    const own = chips.filter((chip) => chip.kind === name)
     if (!kind.beforeSend || own.length === 0) continue
     context = await kind.beforeSend(own, { ...send, context })
     if (!context) return null

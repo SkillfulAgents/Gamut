@@ -160,7 +160,7 @@ export function QuickDispatch() {
 
   const decisionModelConfigured = useModelSettings().data?.decisionModelConfigured !== false
   const suggestion = useDispatchSuggestion(dispatchAgent, {
-    message: composer.message,
+    message: composer.plainText,
     enabled: useExperiment('dispatch-auto-agent') && decisionModelConfigured
       // Not under the pointer of someone choosing one, nor while a message is on its way.
       && openMenu !== 'agent' && !isDisabled
@@ -183,14 +183,14 @@ export function QuickDispatch() {
   // only fires on the first mount; the window is hidden, not destroyed). An
   // experiment switched in the main window since is not known here: read again.
   const refreshUserSettings = useRefreshUserSettings()
-  const messageRef = useRef(composer.message)
-  messageRef.current = composer.message
+  const composerRef = useRef(composer)
+  composerRef.current = composer
   const agentShown = dispatchAgent.shown
   useEffect(() => {
     const unsub = window.electronAPI?.onQuickDispatchShown?.(() => {
       setOpenMenu(null)
       refreshUserSettings()
-      agentShown(messageRef.current)
+      agentShown(composerRef.current.plainText)
       const el = editorRef.current
       if (el) {
         selectAllMarkdownComposer(el)
@@ -203,17 +203,15 @@ export function QuickDispatch() {
   // dictation (main sends `toggle-dictation` instead of hiding). Refs keep the
   // one-time listener reading the latest voice state + message.
   const voiceConfigured = useIsVoiceConfigured()
-  const voiceRef = useRef(composer.voiceInput)
-  voiceRef.current = composer.voiceInput
   const voiceConfiguredRef = useRef(voiceConfigured)
   voiceConfiguredRef.current = voiceConfigured
   useEffect(() => {
     const unsub = window.electronAPI?.onQuickDispatchToggleDictation?.(() => {
-      const vi = voiceRef.current
+      const vi = composerRef.current.voiceInput
       if (vi.isRecording || vi.isConnecting) {
         vi.stopRecording()
       } else if (voiceConfiguredRef.current && !vi.isFinalizing) {
-        void vi.startRecording(messageRef.current)
+        void vi.startRecording(composerRef.current.message)
       }
     })
     return () => unsub?.()
@@ -259,7 +257,7 @@ export function QuickDispatch() {
       setScreenshotName(null)
       setLanding(null)
       setCaptureError(null)
-      const vi = voiceRef.current
+      const vi = composerRef.current.voiceInput
       if (vi.isRecording || vi.isConnecting) void vi.stopRecording()
       vi.clearError()
     })
@@ -495,6 +493,7 @@ export function QuickDispatch() {
             onChange={composer.setMessage}
             onKeyDown={handleKeyDown}
             chipContext={composer.chipContext}
+            potentialSecrets={composer.potentialSecrets}
             // The launcher grows its own inline menus; a picker would open outside the window.
             pickers={false}
             placeholder={computerUseOn

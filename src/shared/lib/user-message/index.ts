@@ -4,8 +4,8 @@ import { MessageDraft, type DraftOptions } from './draft'
 import { InlineParts } from './inline-parts'
 
 function readSend(raw: string, index: number) {
-  const { parts, editable, title } = parseUserSend(raw, index === 0)
-  return { ...parts, editable, title, inline: new InlineParts(parts.mentions, parts.text) }
+  const { parts, tokens, editable, title } = parseUserSend(raw, index === 0)
+  return { ...parts, editable, title, inline: new InlineParts(tokens) }
 }
 
 // The SDK can merge queued sends into one user turn. Each has a separate set
