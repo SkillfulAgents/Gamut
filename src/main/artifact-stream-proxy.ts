@@ -13,12 +13,17 @@ import { agents, type WebSocketTarget } from '@shared/lib/agent-actor'
 import { captureException } from '@shared/lib/error-reporting'
 import { dashboardUpstreamHeader } from '../api/dashboard-runtime'
 import { authenticateAgentWebSocket, type UpgradeRequest } from './agent-websocket-auth'
+import { authorizeDashboardPass, dashboardPassExpiresAt } from '@shared/lib/dashboard-pass/dashboard-pass'
+import { SignedFileUrlError } from '@shared/lib/signed-file-urls/signed-file-urls'
+import { isAuthMode } from '@shared/lib/auth/mode'
 
 export interface ArtifactWebSocketRoute {
   routeAgentId: string
   artifactSlug: string
   publicBasePath: string
   containerPath: string
+  /** The dashboard pass the socket was opened under (`/api/d/<pass>/...`), the only credential it is admitted on. */
+  pass?: string
 }
 
 interface ProtocolAwareRequest extends IncomingMessage {
@@ -54,21 +59,23 @@ function decodePathSegment(value: string): string | null {
 }
 
 export function parseArtifactWebSocketRoute(pathname: string): ArtifactWebSocketRoute | null {
-  const match = pathname.match(/^\/api\/agents\/([^/]+)\/artifacts\/([^/]+)(\/.*)?$/)
+  const match = pathname.match(/^(?:\/api\/d\/([A-Za-z0-9_.-]+))?\/api\/agents\/([^/]+)\/artifacts\/([^/]+)(\/.*)?$/)
   if (!match) return null
+  const [, pass, agentSegment, artifactSegment, rest] = match
 
-  const routeAgentId = decodePathSegment(match[1])
-  const artifactSlug = decodePathSegment(match[2])
+  const routeAgentId = decodePathSegment(agentSegment)
+  const artifactSlug = decodePathSegment(artifactSegment)
   if (!routeAgentId || !artifactSlug || !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(artifactSlug)) {
     return null
   }
 
-  const publicMount = `/api/agents/${match[1]}/artifacts/${match[2]}`
+  const publicMount = `/api/agents/${agentSegment}/artifacts/${artifactSegment}`
   return {
     routeAgentId,
     artifactSlug,
     publicBasePath: `${publicMount}/`,
-    containerPath: `/artifacts/${encodeURIComponent(artifactSlug)}${match[3] || '/'}`,
+    containerPath: `/artifacts/${encodeURIComponent(artifactSlug)}${rest || '/'}`,
+    ...(pass ? { pass } : {}),
   }
 }
 
@@ -130,8 +137,15 @@ function closePeer(peer: WebSocket, code?: number, reason?: Buffer): void {
   peer.close(relayCode, reason?.toString().slice(0, 120))
 }
 
-/** Relays both ways once both sockets are open; each side closes with the other's code. */
-export function bridgeArtifactStream(client: WebSocket, upstream: WebSocket, route: ArtifactWebSocketRoute): void {
+/** Relays both ways once both sockets are open; each side closes with the other's code. A socket opened under a pass closes when the pass expires. */
+export function bridgeArtifactStream(client: WebSocket, upstream: WebSocket, route: ArtifactWebSocketRoute, closeAt?: number): void {
+  if (closeAt !== undefined) {
+    const expiry = setTimeout(() => {
+      closePeer(client, 1000)
+      closePeer(upstream, 1000)
+    }, Math.max(closeAt - Date.now(), 0))
+    client.on('close', () => clearTimeout(expiry))
+  }
   upstream.on('message', (data, isBinary) => {
     if (client.readyState === WebSocket.OPEN) client.send(data, { binary: isBinary })
   })
@@ -163,6 +177,8 @@ export interface AdmittedArtifactStream {
   agentSlug: string
   route: ArtifactWebSocketRoute
   target: WebSocketTarget
+  /** When the pass the socket was opened under expires. */
+  closeAt?: number
 }
 
 /** The checks before the upgrade. A status to refuse the upgrade with when they fail. */
@@ -175,15 +191,29 @@ export async function admitArtifactStream(
     const agent = await agents.resolveRecord(route.routeAgentId)
     if (!agent) return { status: 404 }
     const agentSlug = agent.slug
-    if (!(await authenticateAgentWebSocket(request, agentSlug, 'viewer'))) return { status: 403 }
+    let closeAt: number | undefined
+    if (route.pass) {
+      const { pass } = await authorizeDashboardPass(route.pass).catch((error: unknown) => {
+        if (error instanceof SignedFileUrlError) return { pass: null }
+        throw error
+      })
+      if (!pass || pass.a !== agentSlug || pass.d !== route.artifactSlug) return { status: 403 }
+      closeAt = dashboardPassExpiresAt(pass)
+    } else if (isAuthMode() || !(await authenticateAgentWebSocket(request, agentSlug, 'viewer'))) {
+      // With sign-in a dashboard's socket opens only under its pass, as its page does.
+      return { status: 403 }
+    }
+    const headers = artifactWebSocketForwardHeaders(request, route.publicBasePath)
+    // As on its HTTP requests, a dashboard under its pass has no cookies.
+    if (route.pass) delete headers.cookie
     // Forwarded headers first; the actor adds the container's auth headers after them.
     const target = await agent.container.webSocketTarget(route.containerPath, {
       search,
       protocols: requestedProtocols(request),
-      headers: artifactWebSocketForwardHeaders(request, route.publicBasePath),
+      headers,
     })
     if (!target) return { status: 503 }
-    return { agentSlug, route, target }
+    return { agentSlug, route, target, ...(closeAt !== undefined ? { closeAt } : {}) }
   } catch (error) {
     captureException(error, {
       tags: { component: 'artifact-stream-proxy', operation: 'authorize' },
@@ -269,7 +299,7 @@ export function setupArtifactStreamProxy(server: ServerType): void {
         ;(request as ProtocolAwareRequest)._gamutDashboardProtocol = upstream.protocol || undefined
         artifactWss.handleUpgrade(request, socket, head, (browser) => {
           bridged = true
-          bridgeArtifactStream(browser, upstream, route)
+          bridgeArtifactStream(browser, upstream, route, admitted.closeAt)
         })
       }, browserGone.signal)
       if (!opened) deny(socket, '502 Bad Gateway')

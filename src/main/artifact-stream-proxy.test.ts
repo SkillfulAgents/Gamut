@@ -5,24 +5,41 @@ import { connect as connectTcp, type AddressInfo } from 'node:net'
 import { WebSocket, WebSocketServer } from 'ws'
 
 let upstreamPort = 0
+const lastTarget = vi.hoisted(() => ({ headers: {} as Record<string, string> }))
 
 vi.mock('@shared/lib/agent-actor', () => ({
   agents: {
     resolveRecord: async (slug: string) => ({
       slug,
       container: {
-        webSocketTarget: async (path: string) => ({ url: `ws://127.0.0.1:${upstreamPort}${path}`, headers: {} }),
+        webSocketTarget: async (path: string, options: { headers: Record<string, string> }) => {
+          lastTarget.headers = options.headers
+          return { url: `ws://127.0.0.1:${upstreamPort}${path}`, headers: {} }
+        },
       },
     }),
   },
 }))
 vi.mock('./agent-websocket-auth', () => ({ authenticateAgentWebSocket: async () => true }))
+// Only `good` is a valid pass, and it opens agent-1's open-slide until `PASS_EXPIRES_AT`.
+const PASS_EXPIRES_AT = 4_000_000_000_000
+const passErrors = vi.hoisted(() => ({ SignedFileUrlError: class SignedFileUrlError extends Error {} }))
+vi.mock('@shared/lib/signed-file-urls/signed-file-urls', () => passErrors)
+vi.mock('@shared/lib/dashboard-pass/dashboard-pass', () => ({
+  authorizeDashboardPass: async (token: string) => {
+    if (token !== 'good') throw new passErrors.SignedFileUrlError('Invalid or expired dashboard pass')
+    return { pass: { u: 'alice', s: 's', a: 'agent-1', d: 'open-slide', w: 0 } }
+  },
+  dashboardPassExpiresAt: () => PASS_EXPIRES_AT,
+}))
 const captureException = vi.hoisted(() => vi.fn())
 vi.mock('@shared/lib/error-reporting', () => ({ captureException }))
 
 import {
+  admitArtifactStream,
   artifactUpstreamOpened,
   artifactWebSocketForwardHeaders,
+  bridgeArtifactStream,
   parseArtifactWebSocketRoute,
   setupArtifactStreamProxy,
   type AdmittedArtifactStream,
@@ -54,6 +71,47 @@ describe('artifact WebSocket route', () => {
     expect(parseArtifactWebSocketRoute('/api/agents/a/browser/stream')).toBeNull()
     expect(parseArtifactWebSocketRoute('/api/agents/a/artifacts/../hmr')).toBeNull()
     expect(parseArtifactWebSocketRoute('/api/agents/a/artifacts/OpenSlide/hmr')).toBeNull()
+  })
+})
+
+describe('artifact WebSocket under a dashboard pass', () => {
+  it('admits on the pass alone, only for its own dashboard, and closes at the pass\'s expiry', async () => {
+    const route = (pass: string, slug = 'open-slide') => parseArtifactWebSocketRoute(`/api/d/${pass}/api/agents/agent-1/artifacts/${slug}/__vite_hmr`)!
+    expect(route('good')).toMatchObject({ pass: 'good', publicBasePath: '/api/agents/agent-1/artifacts/open-slide/' })
+
+    // The viewer's sign-in would pass (the mock), but a socket under a pass is admitted on the pass only.
+    expect(await admitArtifactStream(route('forged'), '', request({}))).toEqual({ status: 403 })
+    expect(await admitArtifactStream(route('good', 'other-board'), '', request({}))).toEqual({ status: 403 })
+    expect(await admitArtifactStream(route('good'), '', request({ cookie: 'dash=1' }))).toMatchObject({ closeAt: PASS_EXPIRES_AT })
+    expect(lastTarget.headers).not.toHaveProperty('cookie')
+  })
+
+  it('admits a socket without a pass only when sign-in is off', async () => {
+    const plain = parseArtifactWebSocketRoute('/api/agents/agent-1/artifacts/open-slide/__vite_hmr')!
+    expect(await admitArtifactStream(plain, '', request({}))).toMatchObject({ agentSlug: 'agent-1' })
+    vi.stubEnv('AUTH_MODE', 'true')
+    try {
+      expect(await admitArtifactStream(plain, '', request({}))).toEqual({ status: 403 })
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('closes both sockets when the pass expires', () => {
+    vi.useFakeTimers()
+    try {
+      const socket = () => Object.assign(new EventEmitter(), { readyState: WebSocket.OPEN, close: vi.fn(), send: vi.fn() }) as any
+      const client = socket()
+      const upstream = socket()
+      bridgeArtifactStream(client, upstream, parseArtifactWebSocketRoute('/api/agents/agent-1/artifacts/open-slide/')!, Date.now() + 1000)
+      vi.advanceTimersByTime(999)
+      expect(client.close).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(1)
+      expect(client.close).toHaveBeenCalledWith(1000, undefined)
+      expect(upstream.close).toHaveBeenCalledWith(1000, undefined)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })
 
