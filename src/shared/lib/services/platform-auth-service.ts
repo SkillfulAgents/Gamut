@@ -266,6 +266,7 @@ async function writeRecord(record: PlatformAuthRecord | null): Promise<void> {
   // concurrent settings change.
   await mutateSettings((settings) => {
     settings.platformAuth = record ?? undefined
+    if (!record) delete settings.cloudTeamBrain
   })
   // A platform call later in this request acts under the new connection.
   forgetRequestScopedAttribution()
@@ -604,6 +605,7 @@ export async function savePlatformAuth(_userId: string, input: SavePlatformAuthI
     // after this write is never cleared by it. The next refresh re-mints.
     if (previous?.orgId !== newOrgId || previous?.userId !== newUserId || previous?.memberId !== newMemberId) {
       draft.cloudWorkspace = undefined
+      delete draft.cloudTeamBrain
     }
   })
   // A platform call later in this request acts under the new connection.

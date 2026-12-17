@@ -59,6 +59,7 @@ export interface MountedVolume extends StoredVolume {
   volumeId: string
   volumeName: string
   readOnly: boolean
+  cloudBrain?: true // desktop-only read grant, with no underlying volume definition
   global?: true // from the drive's global setting, not an attachment row
 }
 
@@ -79,6 +80,7 @@ export interface MountSummaryWithHealth extends VolumeSummaryWithHealth {
   volumeName: string
   readOnly: boolean
   global?: true
+  cloudBrain?: true
 }
 
 /** Source latency determines the container cache policy, independently of its provider. */

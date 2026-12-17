@@ -1,12 +1,15 @@
+import { connectedBrain } from './cloud-brain-drive'
+import { readsCloudBrain, type CloudBrainConnection } from '@shared/lib/config/cloud-team-brain-schema'
 import { randomUUID } from 'node:crypto'
 import { and, asc, eq, exists, inArray, isNotNull, or, sql } from 'drizzle-orm'
 import { db } from '@shared/lib/db'
 import { batch, changesOf, insertWhere } from '@shared/lib/db/batch'
 import { agentAcl, agents, agentVolumes, volumeDefinitions } from '@shared/lib/db/schema'
 import type { AgentRole } from '@shared/lib/types/agent'
-import type { AgentMountSummary, ContainerVolume, MountedVolume, NotMountedVolume } from '@shared/lib/types/mount'
+import type { AgentMountSummary, ContainerVolume, MountedVolume, NotMountedVolume, StoredVolume } from '@shared/lib/types/mount'
 import { parseMountPath } from '@shared/lib/utils/workspace-path'
 import { WorkspaceFileError } from '@shared/lib/agent-actor/workspace-path'
+import { storedPlatformVolumeConfigSchema } from '@shared/lib/volumes/volume-config-schema'
 import { instantiateVolume } from '@shared/lib/volumes/volume-factory'
 import { volumeHealth, volumeProblem, volumeSummary } from '@shared/lib/volumes/volume-health'
 import { prepareVolumeDefinition, reusableVolume, selectableVolumes, storedDefinition, VolumeError, type VolumeViewer } from './volume-service'
@@ -51,25 +54,41 @@ function attachedMount({ volume, mount }: { volume: typeof volumeDefinitions.$in
 /** What a global drive's mount id starts with for this agent: `global-<slug>-<volumeId>`. */
 const globalMountPrefix = (slug: string) => `global-${slug}-`
 
+// Preparing another definition and connecting can race. Never serve a writable alias or hand the drive to
+// an unselected agent, even if a second definition slipped in or came from an import.
+function aliasesBrain(row: StoredVolume, brain: CloudBrainConnection | null): boolean {
+  return !!brain && row.type === 'platform' && storedPlatformVolumeConfigSchema.safeParse(row.config).data?.volumeId === brain.brain.platformId
+}
+
 /** The agent's own drives, then every global drive it does not already have. Its own access wins. */
 export async function getMounts(slug: string): Promise<MountedVolume[]> {
   // Neither select reads the other's result, so they go out together.
-  const [rows, globals] = await Promise.all([
+  const [rows, globals, brain] = await Promise.all([
     attachments().where(eq(agentVolumes.agentSlug, slug)).orderBy(asc(agentVolumes.createdAt), asc(agentVolumes.id)).all(),
     db.select().from(volumeDefinitions)
       .where(and(isNotNull(volumeDefinitions.globalAccess), eq(volumeDefinitions.visibility, 'public')))
       .orderBy(asc(volumeDefinitions.createdAt), asc(volumeDefinitions.id)).all(),
+    connectedBrain(),
   ])
-  const own: MountedVolume[] = rows.flatMap(row => attachedMount(row) ?? [])
+  const own: MountedVolume[] = rows.flatMap(row => attachedMount(row) ?? []).filter(row => !aliasesBrain(row, brain))
   const names = new Set(own.map(mount => mount.name))
   const global: MountedVolume[] = globals.flatMap(volume => {
     const stored = own.some(mount => mount.volumeId === volume.id) ? null : storedDefinition(volume)
-    if (!stored) return []
+    if (!stored || aliasesBrain(stored, brain)) return []
     const name = uniqueName(volume.name, names)
     names.add(name)
     // One id per agent, as with attachment rows: providers keep upload state per mount id.
     return [{ ...stored, id: `${globalMountPrefix(slug)}${volume.id}`, name, volumeId: volume.id, volumeName: volume.name, readOnly: volume.globalAccess !== 'write', global: true }]
   })
+  // Like a global mount, this has no editable attachment or drive definition. WebDAV resolves it again on
+  // each request, so changing readers or disconnecting revokes even a running agent's old URL.
+  if (brain && readsCloudBrain(brain, slug)) {
+    global.push({
+      id: globalMountPrefix(slug) + brain.id, volumeId: brain.id, type: 'platform',
+      name: uniqueName('Team Brain', names), volumeName: 'Team Brain', config: { volumeId: brain.brain.platformId },
+      readOnly: true, global: true, cloudBrain: true,
+    })
+  }
   return [...own, ...global]
 }
 
@@ -181,7 +200,8 @@ export async function removeMount(slug: string, mountId: string, viewer: VolumeV
 async function mountById(slug: string, mountId: string): Promise<MountedVolume | null> {
   if (mountId.startsWith(globalMountPrefix(slug))) return (await getMounts(slug)).find(m => m.id === mountId) ?? null
   const row = await attachments().where(and(eq(agentVolumes.agentSlug, slug), eq(agentVolumes.id, mountId))).get()
-  return row ? attachedMount(row) : null
+  const mount = row ? attachedMount(row) : null
+  return mount?.type === 'platform' && aliasesBrain(mount, await connectedBrain()) ? null : mount
 }
 
 /** The agent's own attachment or a global drive is the grant; knowing a shared definition's id grants no access. */
@@ -197,8 +217,8 @@ export async function resolveMountPath(slug: string, containerPath: string, view
   const parsed = parseMountPath(containerPath)
   if (!parsed) throw new WorkspaceFileError('invalid-path')
   const row = (await getMounts(slug)).find(m => m.name === parsed.name)
-  if (!row || !await db.select({ id: volumeDefinitions.id }).from(volumeDefinitions)
-    .where(and(eq(volumeDefinitions.id, row.volumeId), selectableVolumes(viewer))).get()) return null
+  if (!row || (!row.cloudBrain && !await db.select({ id: volumeDefinitions.id }).from(volumeDefinitions)
+    .where(and(eq(volumeDefinitions.id, row.volumeId), selectableVolumes(viewer))).get())) return null
   const ops = instantiateVolume(row, slug)
   return ops ? { ops, path: parsed.path } : null
 }
@@ -254,11 +274,11 @@ export async function getMountsWithHealth(slug: string, viewer: VolumeViewer): P
       db.select({ id: agentVolumes.volumeId }).from(agentVolumes).where(eq(agentVolumes.agentSlug, slug)))))).all()
   const ids = new Set(visible.map(volume => volume.id))
   return Promise.all(mounts.map(async row => {
-    if (!ids.has(row.volumeId)) return { restricted: true as const, id: row.id, volumeName: row.volumeName }
+    if (!row.cloudBrain && !ids.has(row.volumeId)) return { restricted: true as const, id: row.id, volumeName: row.volumeName }
     const reason = await volumeProblem(row, slug)
     return {
       ...volumeSummary(row), volumeId: row.volumeId, volumeName: row.volumeName, readOnly: row.readOnly, health: volumeHealth(reason),
-      ...(row.global ? { global: true as const } : {}),
+      ...(row.cloudBrain ? { cloudBrain: true as const } : row.global ? { global: true as const } : {}),
     }
   }))
 }

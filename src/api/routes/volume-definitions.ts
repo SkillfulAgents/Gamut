@@ -1,3 +1,5 @@
+import { CLOUD_BRAIN_PREFIX } from '@shared/lib/config/cloud-team-brain-schema'
+import { openBrainPreview } from '@shared/lib/services/cloud-brain-drive'
 import { volumeBrowseSchema } from '@shared/lib/volumes/volume-browser-schema'
 import { Hono } from 'hono'
 import { z } from 'zod'
@@ -38,7 +40,8 @@ routes.get('/:id/agents', async c => {
 
 routes.get('/:id/folders', async c => {
   const { path } = volumeBrowseSchema.parse(c.req.query())
-  const volume = await openVolumeDefinition(c.req.param('id'), volumeViewer(c))
+  const id = c.req.param('id')
+  const volume = id.startsWith(CLOUD_BRAIN_PREFIX) ? await openBrainPreview(id) : await openVolumeDefinition(id, volumeViewer(c))
   const entries = (await volume.list(path))
     .filter(entry => entry.kind === 'file' || entry.kind === 'directory')
     .sort((a, b) => Number(b.kind === 'directory') - Number(a.kind === 'directory') || a.name.localeCompare(b.name))
@@ -49,7 +52,8 @@ routes.get('/:id/folders', async c => {
 routes.get('/:id/file', async c => {
   const { path } = volumeBrowseSchema.parse(c.req.query())
   if (!path) return c.json({ error: 'File path is required' }, 400)
-  const volume = await openVolumeDefinition(c.req.param('id'), volumeViewer(c))
+  const id = c.req.param('id')
+  const volume = id.startsWith(CLOUD_BRAIN_PREFIX) ? await openBrainPreview(id) : await openVolumeDefinition(id, volumeViewer(c))
   return serveVolumeFile(c, volume, path)
 })
 

@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 // Type-only (erased at build — the preload bundle has no @shared alias).
 import type { ClassifiedImportPackage } from '../shared/lib/utils/package-extensions'
+import type { CloudBrainApi } from '../shared/lib/config/cloud-team-brain-schema'
 import type { ApiTarget, ResolvedApiTarget } from '../shared/lib/api-target'
 import type { Facts } from '../shared/lib/facts/facts-schema'
 import type { NowPlayingPauseResult, NowPlayingProbe, NowPlayingResumeResult } from '../shared/lib/voice/now-playing-types'
@@ -20,6 +21,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getApiTarget: (): Promise<ResolvedApiTarget> => {
     return ipcRenderer.invoke('get-api-target')
   },
+  cloudTeamBrain: {
+    discover: () => ipcRenderer.invoke('cloud-team-brain', 'discover'),
+    read: () => ipcRenderer.invoke('cloud-team-brain', 'read'),
+    change: request => ipcRenderer.invoke('cloud-team-brain', 'change', request),
+  } satisfies CloudBrainApi,
   // Records the choice for subsequent boots; the caller reloads.
   setPreferredApiTarget: (target: ApiTarget): Promise<void> => {
     return ipcRenderer.invoke('set-preferred-api-target', target)
@@ -569,6 +575,7 @@ declare global {
     electronAPI?: {
       getApiUrl: () => Promise<string>
       // Optional: an older main process has no such handler (see env.ts).
+      cloudTeamBrain?: CloudBrainApi
       getApiTarget?: () => Promise<ResolvedApiTarget>
       setPreferredApiTarget?: (target: ApiTarget) => Promise<void>
       // Optional for the same reason as getApiTarget.

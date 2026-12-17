@@ -320,7 +320,7 @@ import { transformMessages, type TransformedMessage, type TransformedItem } from
 import { subagentOwnEntries } from '@shared/lib/utils/fork-subagent-transcript'
 import { workflowRoutes } from './workflows'
 import { effectiveModelsFrom, getSettings, getTeamBrain, mutateSettings, VALID_SCRIPT_TYPES } from '@shared/lib/config/settings'
-import { readyTeamBrain } from '@shared/lib/config/team-brain-schema'
+import { BRAIN_UPKEEP_NAME, readyTeamBrain } from '@shared/lib/config/team-brain-schema'
 import { getServerCapabilities } from '@shared/lib/facts/server-facts'
 import { endComputerUseSessions } from '@shared/lib/computer-use/executor'
 import type { PermissionGrantType } from '@shared/lib/computer-use/types'
@@ -5316,7 +5316,6 @@ agents.post('/:id/sessions/:sessionId/computer-use/revoke', AgentUser(), async (
   }
 })
 
-const BRAIN_UPKEEP_NAME = 'Brain upkeep'
 const BRAIN_UPKEEP_PROMPT = 'Run the maintain-brain skill (scheduled upkeep). Follow your system prompt. If no brain location is set up yet, end quietly without a message or a sync summary.'
 
 const brainUpkeepBodySchema = z.object({ scheduleExpression: z.string().trim().min(1, 'scheduleExpression is required') })

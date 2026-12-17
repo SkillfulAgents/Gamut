@@ -1,3 +1,4 @@
+import { connectedBrain } from './cloud-brain-drive'
 import { randomUUID } from 'node:crypto'
 import { and, asc, eq, exists, isNull, ne, notExists, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
@@ -55,6 +56,16 @@ function requirePrivateDriveOwner(visibility: VolumeRow['visibility'] | undefine
   if (visibility === 'private' && !viewer.userId) throw new VolumeError('Private drives require a signed-in user', 400)
 }
 
+// A second, independently writable definition would bypass the cloud Team Brain's reader settings.
+export async function hasPlatformDrive(platformId: string): Promise<boolean> {
+  const rows = await db.select().from(volumeDefinitions).where(eq(volumeDefinitions.type, 'platform')).all()
+  const key = sourceKey({ type: 'platform', config: { volumeId: platformId } })
+  return rows.some(row => {
+    const stored = storedDefinition(row)
+    return stored && sourceKey(stored) === key
+  })
+}
+
 export async function prepareVolumeDefinition(raw: unknown, viewer: VolumeViewer): Promise<VolumeRow> {
   const input = createVolumeSchema.parse(raw)
   const visibility = input.visibility ?? (viewer.userId ? 'private' : 'public')
@@ -67,7 +78,11 @@ export async function prepareVolumeDefinition(raw: unknown, viewer: VolumeViewer
     if (error instanceof VolumeError) throw error
     throw new VolumeError(error instanceof Error ? error.message : 'Invalid drive configuration', 400)
   }
-  const config = volumeConfigSchema.parse(prepared).config
+  const source = volumeConfigSchema.parse(prepared)
+  if (source.type === 'platform' && source.config.volumeId === (await connectedBrain())?.brain.platformId) {
+    throw new VolumeError('Manage access to this read-only drive in Team Brain settings.', 409)
+  }
+  const { config } = source
   const now = new Date()
   return {
     id: randomUUID(), createdBy: viewer.userId, visibility, name: volumeNameSchema.parse(input.name ?? prepared.name),

@@ -1,6 +1,8 @@
 import { z } from 'zod'
 import { VOLUME_TYPES } from '@shared/lib/types/mount'
 
+export const BRAIN_UPKEEP_NAME = 'Brain upkeep'
+
 /** Where the Team Brain's files can live: any drive type the app supports. */
 export const TEAM_BRAIN_LOCATION_IDS = VOLUME_TYPES
 export type TeamBrainLocationId = (typeof TEAM_BRAIN_LOCATION_IDS)[number]

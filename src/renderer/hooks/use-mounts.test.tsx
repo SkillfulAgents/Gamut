@@ -63,6 +63,13 @@ describe('useAgentMounts', () => {
 })
 
 describe('useVolumesManager', () => {
+  it('shows the cloud Team Brain grant without an editable drive definition', async () => {
+    const mount = { id: 'm', volumeId: 'cloud-brain-x', volumeName: 'Team Brain', type: 'platform', readOnly: true, cloudBrain: true }
+    mockApiFetch.mockResolvedValueOnce(Response.json([mount]))
+    const { result } = renderHook(() => useVolumesManager('a1'), { wrapper: Wrapper })
+    await waitFor(() => expect(result.current.mounts).toEqual([mount]))
+  })
+
   it('hides paths and actions if the drive is missing from the current registry', async () => {
     mockApiFetch.mockResolvedValueOnce(Response.json([{ id: 'm', volumeId: 'v', volumeName: 'Forecasts', hostPath: '/private', readOnly: true }]))
     const { result } = renderHook(() => useVolumesManager('a1'), { wrapper: Wrapper })

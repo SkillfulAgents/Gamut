@@ -151,6 +151,7 @@ import { LocalTaskManager } from '@shared/lib/background-work/local-task-manager
 import { afterBindInitialize, registerBackgroundWork, setupServerHandlers, shutdownServices } from '@shared/lib/startup'
 import { bindServerWithRetry } from '@shared/lib/server-bind'
 import { configureDownloadNonceRecovery } from '@shared/lib/services/download-nonce-service'
+import { discoverCloudBrain, changeCloudBrain, readCloudBrain } from './cloud-team-brain'
 import { CLOUD_PROXY_PREFIX, isCloudProxyEnabled } from '../api/routes/cloud-proxy'
 import { getCloudProxyKey } from '@shared/lib/services/cloud-proxy-key'
 import { cloudProxyTargetFrom, resolveCloudProxyTarget } from '@shared/lib/services/cloud-proxy-target'
@@ -542,6 +543,18 @@ async function openDashboard(agentSlug: string, dashboardSlug: string): Promise<
 // rather than assembling one, because half of the cloud prefix is the per-boot
 // proxy key, a secret owned by main (see cloud-proxy-key.ts).
 ipcMain.handle('get-api-target', () => activeApiTarget())
+
+// Do not expose an authenticated deployment lookup on the unkeyed local HTTP API.
+ipcMain.handle('cloud-team-brain', async (event, operation: unknown, input: unknown) => {
+  if (!isCloudProxyEnabled() || event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame ||
+      (await activeApiTarget()).target !== 'local') throw new Error('Open Team Brain on this computer.')
+  switch (operation) {
+    case 'discover': return discoverCloudBrain(cloudEndpoint)
+    case 'read': return readCloudBrain()
+    case 'change': return changeCloudBrain(input, cloudEndpoint)
+    default: throw new Error('Invalid Team Brain operation')
+  }
+})
 
 // The facts a renderer gates on, for the target it settled. It passes that
 // target back rather than main re-resolving it, so a preference written in

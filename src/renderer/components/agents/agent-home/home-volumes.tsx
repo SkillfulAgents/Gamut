@@ -83,7 +83,7 @@ export function HomeVolumes({ agentSlug, hiddenVolumeId, className }: HomeVolume
               onRemove={() => setRemoveTarget(mount)}
               onSetReadOnly={(readOnly) => volumes.handleSetReadOnly(mount.id, readOnly)}
               isUpdatingMount={volumes.isUpdatingMount}
-              canRemove={volumes.canModifyMounts && !mount.global}
+              canRemove={volumes.canModifyMounts && !mount.global && !mount.cloudBrain}
             />
           ))}
         </div>

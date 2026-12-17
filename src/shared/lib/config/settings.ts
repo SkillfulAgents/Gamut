@@ -27,6 +27,7 @@ import { SETTINGS_RECORD_KEY } from '@shared/lib/app-records/record-schemas'
 import { globalInstructionsSchema } from './global-instructions-schema'
 import { mcpServerSettingsSchema, type McpServerSettings } from '../mcp-server/mcp-server-settings-schema'
 import { requestScopedSettings, settingsWritten } from './settings-request-memo'
+import { cloudBrainConnectionSchema, type CloudBrainConnection } from './cloud-team-brain-schema'
 import { readyTeamBrain, teamBrainStoredSchema, type TeamBrainRecord, type TeamBrainStored } from './team-brain-schema'
 import { coerceApiTarget, type ApiTarget } from '@shared/lib/api-target'
 import type { CloudServerFactsRecord } from '@shared/lib/facts/facts-schema'
@@ -393,6 +394,8 @@ export interface AppSettings {
   globalInstructions?: string
   /** The workspace's one Team Brain (team-brain experiment), or its set-up in progress. Written by the Team Brain set-up routes. */
   teamBrain?: TeamBrainStored
+  /** A local desktop may instead read a cloud workspace’s Gamut drive. */
+  cloudTeamBrain?: CloudBrainConnection
   /** The `/mcp` endpoint's admin switch; absent = the mode's default (`mcp-server/mcp-server-settings.ts`). */
   mcpServer?: McpServerSettings
   /**
@@ -777,6 +780,7 @@ function mergeLoadedSettings(loaded: Record<string, any>): AppSettings {
       console.warn('Invalid globalInstructions in settings; ignoring it')
       return undefined
     })(),
+    cloudTeamBrain: cloudBrainConnectionSchema.optional().safeParse(loaded.cloudTeamBrain).data,
     teamBrain: (() => {
       if (loaded.teamBrain === undefined) return undefined
       const parsed = teamBrainStoredSchema.safeParse(loaded.teamBrain)

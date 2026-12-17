@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const volumes = vi.hoisted(() => ({
-  mounts: [] as ({ restricted: true; id: string; volumeName: string } | { id: string; volumeId?: string; name: string; volumeName: string; type: string; hostPath: string | null; health?: unknown; global?: true; sourceReadOnly?: boolean })[],
+  mounts: [] as ({ restricted: true; id: string; volumeName: string } | { id: string; volumeId?: string; name: string; volumeName: string; type: string; hostPath: string | null; health?: unknown; global?: true; cloudBrain?: true; readOnly?: boolean; sourceReadOnly?: boolean })[],
   definitions: [] as { id: string; name: string; hostPath: string; canManage?: boolean }[],
   canModifyMounts: true,
   canDetachRestricted: false,
@@ -286,6 +286,16 @@ describe('saved volume picker', () => {
     expect(screen.queryByRole('button', { name: /add drive/i })).not.toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: 'Drive actions' }))
     expect(screen.queryByRole('button', { name: /remove from agent/i })).not.toBeInTheDocument()
+  })
+
+  it('labels a selected Team Brain drive read only and leaves reader changes to Team Brain', async () => {
+    volumes.mounts = [{ ...MOUNT, type: 'platform', hostPath: null, cloudBrain: true, readOnly: true }]
+    render(<HomeVolumes agentSlug="a1" />)
+    expect(screen.getByText('Read only')).toBeInTheDocument()
+    expect(screen.queryByText('Global')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Drive actions' }))
+    expect(screen.queryByRole('button', { name: /remove from agent/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('switch', { name: /read only/i })).not.toBeInTheDocument()
   })
 
   it('labels a global drive and offers no removal or access change on it', async () => {
