@@ -26,9 +26,9 @@ const userIdSchema = z.string().min(1).max(200)
 /** `session_threads.tagged_user_ids`: who the parent message tagged. */
 export const sessionThreadTaggedSchema = z.array(userIdSchema).max(100)
 
-export const THREAD_INVOCATION_STATUSES = ['pending', 'uncertain', 'delivered', 'queued', 'failed', 'cancelled'] as const
+export const THREAD_INVOCATION_STATUSES = ['reserving', 'pending', 'uncertain', 'delivered', 'queued', 'failed', 'cancelled'] as const
 // A queued request is exposed as delivered with a cancellable queuedUuid.
-const invocationStatus = z.enum(THREAD_INVOCATION_STATUSES).exclude(['queued'])
+const invocationStatus = z.enum(THREAD_INVOCATION_STATUSES).exclude(['queued', 'reserving'])
 export type ThreadInvocationStatus = z.infer<typeof invocationStatus>
 
 export const threadReplyBodySchema = z.object({
@@ -80,7 +80,7 @@ export const threadReplySchema = z.object({
 export type ThreadReply = z.infer<typeof threadReplySchema>
 
 export const threadAnchorSchema = z.object({
-  /** Included in unreadCount. Only human replies advance the SQL read cursor. */
+  /** Included in unreadCount. Human and agent replies have separate read positions. */
   agentUnreadCount: z.number().int().nonnegative().optional(),
   lastAgentMessageUuid: z.string().optional(),
   name: z.string().optional(),

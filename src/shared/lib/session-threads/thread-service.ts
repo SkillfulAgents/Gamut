@@ -317,6 +317,7 @@ export async function bindThreadChild(key: ThreadKey, childId: string) {
 
 /** A queued acceptance is still delivered. Only its author sees the handle. */
 function invocation(row: typeof sessionThreadReplies.$inferSelect, viewerId?: string) {
+  if (row.invocationStatus === 'reserving') return { invocationStatus: 'pending' as const }
   if (row.invocationStatus !== 'queued') return { invocationStatus: row.invocationStatus ?? undefined }
   return {
     invocationStatus: 'delivered' as const,
@@ -337,8 +338,26 @@ export async function getThreadReply(key: ThreadKey, id: string) {
 export async function hasPendingJoin(key: ThreadKey) {
   const r = sessionThreadReplies
   return !!await db.select({ id: r.id }).from(r).where(and(
-    inThread(key), eq(r.invocationStatus, 'pending'), isNull(r.deliveryUuid),
+    inThread(key), inArray(r.invocationStatus, ['reserving', 'pending']), isNull(r.deliveryUuid),
   )).limit(1).get()
+}
+
+// An opening starts in SQL before there is a child. Exactly one transition
+// can win. Missing metadata alone never authorizes another dispatch.
+async function transitionReservation(key: ThreadKey, id: string, next: 'pending' | 'failed') {
+  const r = sessionThreadReplies
+  const result = await db.update(r).set({ invocationStatus: next }).where(and(
+    inThread(key), eq(r.id, id), isNull(r.deliveryUuid), eq(r.invocationStatus, 'reserving'),
+  )).run()
+  return changesOf(result) > 0
+}
+
+export async function markThreadReserved(key: ThreadKey, id: string) {
+  if (!await transitionReservation(key, id, 'pending')) throw new Error('Thread opening no longer owns the reservation')
+}
+
+export function failUnreservedJoin(key: ThreadKey, id: string) {
+  return transitionReservation(key, id, 'failed')
 }
 
 /** Only a matching reservation still in its copy phase proves that even an
@@ -347,7 +366,7 @@ export async function hasPendingJoin(key: ThreadKey) {
 export async function failInterruptedJoin(key: ThreadKey, id: string) {
   const r = sessionThreadReplies
   const result = await db.update(r).set({ invocationStatus: 'failed' }).where(and(
-    inThread(key), eq(r.id, id), isNull(r.deliveryUuid), inArray(r.invocationStatus, ['pending', 'uncertain']),
+    inThread(key), eq(r.id, id), isNull(r.deliveryUuid), inArray(r.invocationStatus, ['reserving', 'pending', 'uncertain']),
   )).run()
   if (!changesOf(result)) throw new Error('Thread reservation no longer matches a pending join')
 }
@@ -357,7 +376,7 @@ export async function finishThreadInvocation(key: ThreadKey, id: string, status:
   const r = sessionThreadReplies
   await db.update(r).set({ invocationStatus: queuedUuid ? 'queued' : status }).where(and(
     inThread(key), eq(r.id, id),
-    status === 'delivered' ? inArray(r.invocationStatus, ['pending', 'uncertain']) : eq(r.invocationStatus, 'pending'),
+    inArray(r.invocationStatus, status === 'delivered' ? ['reserving', 'pending', 'uncertain'] : ['reserving', 'pending']),
     queuedUuid ? eq(r.deliveryUuid, queuedUuid) : undefined,
   )).run()
 }
@@ -420,6 +439,7 @@ export async function addThreadReply(params: ThreadKey & {
   const key = { agentSlug: params.agentSlug, sessionId: params.sessionId, discussionId: params.discussionId }
   const invocationStatus: ThreadInvocationStatus | undefined = params.invokeAgent ? 'pending' : undefined
   const deliveryUuid = params.invokeAgent && params.followUp ? crypto.randomUUID() : null
+  const claim = invocationStatus && !deliveryUuid ? 'reserving' : invocationStatus
   const [, result] = await batch([
     insertWhere(sessionThreads, {
       ...key, ...params.runtime, anchorMessageUuid, createdAt,
@@ -429,7 +449,7 @@ export async function addThreadReply(params: ThreadKey & {
     ))))
       .onConflictDoNothing(),
     insertWhere(sessionThreadReplies, {
-      id, ...key, userId: params.userId === 'local' ? null : params.userId, text: params.text, invocationStatus, deliveryUuid, createdAt,
+      id, ...key, userId: params.userId === 'local' ? null : params.userId, text: params.text, invocationStatus: claim, deliveryUuid, createdAt,
     }, exists(db.select({ id: sessionThreads.discussionId }).from(sessionThreads).where(and(
       discussion(key),
       eq(sessionThreads.anchorMessageUuid, anchorMessageUuid),
@@ -438,7 +458,7 @@ export async function addThreadReply(params: ThreadKey & {
   if (changesOf(result)) return { id, createdAt, replayed: false, invoke: !!params.invokeAgent, invocationStatus }
 
   const previous = await getThreadReply(key, id)
-  if (!previous || previous.userId !== params.userId || (!params.recoverRequest && previous.text !== params.text)) {
+  if (!previous || previous.importedAuthor || previous.userId !== params.userId || (!params.recoverRequest && previous.text !== params.text)) {
     throw new ThreadReplyConflict()
   }
   // A teammate may have brought the agent in since this reply was saved.
@@ -446,7 +466,7 @@ export async function addThreadReply(params: ThreadKey & {
   // A retry can recover its author's receipt, never replace the original
   // text or authorize another execution with different names or upload paths.
   if (previous.invocationStatus === 'failed' && params.invokeAgent && !params.recoverRequest) {
-    const retry = await db.update(sessionThreadReplies).set({ invocationStatus: 'pending', deliveryUuid }).where(and(
+    const retry = await db.update(sessionThreadReplies).set({ invocationStatus: claim, deliveryUuid }).where(and(
       inThread(key), eq(sessionThreadReplies.id, id), eq(sessionThreadReplies.invocationStatus, 'failed'),
     )).run()
     if (changesOf(retry)) return { id, createdAt: previous.createdAt, replayed: true, invoke: true, invocationStatus }
