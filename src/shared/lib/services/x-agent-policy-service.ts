@@ -268,7 +268,7 @@ export async function evaluateWithScope(
 }
 
 /** Steps 3 and 4 of `evaluate`: what applies to a caller with no stored row. The same for every caller. */
-async function decisionWithoutPolicy(operation: XAgentOperation, targetSlug: string): Promise<XAgentDecision> {
+export async function decisionWithoutPolicy(operation: XAgentOperation, targetSlug: string): Promise<XAgentDecision> {
   // The workspace default also applies to agents created after Team Brain was configured.
   if (operation === 'invoke') {
     const brain = await getTeamBrain()
