@@ -57,13 +57,14 @@ async function readMention(
   before?: string,
 ) {
   const side = meta.sideChat
-  if (!side || side.preparing || !(await actor.sessions.isKnown(side.parentSessionId, { excludeSideChats: true })))
+  if (!side || !(await actor.sessions.isKnown(side.parentSessionId, { excludeSideChats: true })))
     return null
   const key = { agentSlug: actor.slug, sessionId: side.parentSessionId, discussionId: mention.discussionId }
   const [thread, request] = await Promise.all([getThread(key), getThreadReply(key, mention.replyId)])
-  if (!thread || !belongsToThread(side, key, thread.anchorMessageUuid)) return null
   if (!request?.invokeAgent || request.invocationStatus === 'failed' || request.invocationStatus === 'cancelled')
     return null
+  const purpose = request.deliveryUuid ? 'accepted' : 'opening'
+  if (!thread || !belongsToThread(side, key, thread.anchorMessageUuid, purpose)) return null
   if (request.deliveryUuid) {
     if (thread.childId !== child || request.deliveryUuid !== mention.messageUuid) return null
   } else {
@@ -102,7 +103,7 @@ async function resolveDiscussion(actor: AgentOperations, parent: string, discuss
   const { childId, anchorMessageUuid: anchor } = thread
   const meta = childId ? await actor.sessions.metadata(childId) : null
   const side = meta?.sideChat
-  if (childId && (!belongsToThread(side, key, anchor) || side?.pending)) return null
+  if (childId && !belongsToThread(side, key, anchor)) return null
   return { key, anchor, child: childId, meta }
 }
 

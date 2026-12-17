@@ -29,7 +29,7 @@ function fixture() {
       rename: vi.fn(async (id: string, name: string) => {
         metadata[id].name = name
       }),
-      isKnown: async (id) => !!metadata[id],
+      isKnown: async (id, opts) => !!metadata[id] && !(opts?.excludeSideChats && metadata[id].sideChat),
       metadata: async (id) => metadata[id] ?? null,
       readMetadata: vi.fn<AgentOperations['sessions']['readMetadata']>(async (parent) =>
         Object.fromEntries(Object.entries(metadata).filter(([, m]) => m.sideChat?.parentSessionId === parent)),
@@ -71,6 +71,7 @@ function fixture() {
   const actor = createFakeRegistry([fake]).get('scout')
   Object.assign(actor, { live: vi.fn(async () => ({ activeSessionIds: ['b'], awaitingSessionIds: ['a'] })) })
   const input = {
+    mode: 'dispatch' as const,
     agentName: 'Scout',
     question: 'Why?',
     parentSessionId: 'parent',
@@ -114,7 +115,15 @@ it('deduplicates concurrent retries while distinct requests create independent s
   expect(metadata[a.id].starred).toBeUndefined()
   expect(metadata[a.id].sideChat?.pending).toBe(false)
   expect(metadata[b.id].sideChat?.pending).toBe(false)
-  await expect(startSideChat(actor, { ...input, parentSessionId: a.id })).rejects.toThrow(/nested/i)
+  await expect(startSideChat(actor, { ...input, parentSessionId: a.id })).rejects.toThrow('Parent session unavailable')
+})
+
+it('never dispatches a delivery check, even when the caller retained the launch options', async () => {
+  const { actor, input } = fixture()
+  await expect(startSideChat(actor, { ...input, mode: 'check' })).rejects.toMatchObject({ accepted: 'unknown' })
+  expect(actor.container.start).not.toHaveBeenCalled()
+  expect(actor.sessions.fork).not.toHaveBeenCalled()
+  expect(actor.messages.deliver).not.toHaveBeenCalled()
 })
 
 it('refuses to run a turn when an older image cannot honor the reserved ID', async () => {
@@ -149,8 +158,8 @@ it.each(['Why?', appendAttachedFiles('', ['uploads/report.pdf'])])('keeps one du
     type: 'user', sessionId, uuid: uuid!, parentUuid: null, timestamp: new Date().toISOString(), message: { content },
   })
   const { parentSessionId, userId, anchorMessageUuid, discussionId, requestId, agentName } = input
-  const result = await startSideChat(actor, { parentSessionId, userId, anchorMessageUuid, discussionId, requestId, agentName, reconcileOnly: true })
-  expect(result).toMatchObject({ id: sessionId, recovered: true, initialMessageUuid: uuid })
+  const result = await startSideChat(actor, { parentSessionId, userId, anchorMessageUuid, discussionId, requestId, agentName, mode: 'check' })
+  expect(result).toMatchObject({ id: sessionId, initialMessageUuid: uuid })
   expect(metadata[sessionId].sideChat?.pending).toBe(false)
   expect(deliver).toHaveBeenCalledTimes(1)
 })
@@ -264,6 +273,7 @@ it('recovers a lost acknowledgement from the first persisted child message witho
   }
   const lookup = vi
     .mocked(actor.messages.findLastEntry)
+    .mockClear()
     .mockResolvedValueOnce({ ...first, forkedFrom: { sessionId: 'parent', messageUuid: input.anchorMessageUuid } })
     .mockResolvedValueOnce({ ...first, message: { content: content.replace(input.requestId, randomUUID()) } })
     .mockResolvedValueOnce(first)
@@ -271,7 +281,7 @@ it('recovers a lost acknowledgement from the first persisted child message witho
   // A matching send UUID with another reply's marker isn't proof.
   await expect(startSideChat(actor, input)).rejects.toThrow(/pending/i)
   const recovered = await startSideChat(actor, input)
-  expect(recovered).toMatchObject({ id: sessionId, initialMessageUuid: uuid, replayed: true, recovered: true })
+  expect(recovered).toMatchObject({ id: sessionId, initialMessageUuid: uuid })
   expect(lookup).toHaveBeenCalledWith(sessionId, { kind: 'user', uuid, includeMerged: true })
   expect(metadata[sessionId].sideChat?.pending).toBe(false)
   await startSideChat(actor, input)
@@ -298,7 +308,7 @@ it('recovers an opening merged under the second request’s UUID without sending
   })
   const recovered = await startSideChat(actor, request)
   expect(lookup).toHaveBeenCalledWith(sessionId, { kind: 'user', uuid, includeMerged: true })
-  expect(recovered).toMatchObject({ id: sessionId, initialMessageUuid: uuid, recovered: true })
+  expect(recovered).toMatchObject({ id: sessionId, initialMessageUuid: uuid })
   expect(deliver).toHaveBeenCalledTimes(1)
 })
 
@@ -324,7 +334,7 @@ it('reclaims only a pre-delivery reservation after a host restart', async () => 
   }
   const fresh = await startSideChat(actor, input)
   expect(metadata.interrupted).toBeUndefined()
-  expect(fresh.replayed).toBe(false)
+  expect(fresh.id).not.toBe('interrupted')
   expect(actor.messages.deliver).toHaveBeenCalledTimes(1)
 })
 
@@ -389,4 +399,29 @@ it('rolls back the opening author if the dispatch marker cannot be persisted', a
   expect(removeAuthor).toHaveBeenCalledOnce()
   expect(actor.messages.deliver).not.toHaveBeenCalled()
   expect(Object.keys(metadata)).toEqual(['parent'])
+})
+
+it('reserves one child when two different opening requests race for the same discussion', async () => {
+  const { actor, input } = fixture()
+  const results = await Promise.allSettled([
+    startSideChat(actor, input),
+    startSideChat(actor, { ...input, userId: 'bob', requestId: randomUUID() }),
+  ])
+  expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(1)
+  expect(actor.sessions.fork).toHaveBeenCalledTimes(1)
+  expect(actor.messages.deliver).toHaveBeenCalledTimes(1)
+})
+
+it('uses the persisted opening on a lost response without looking up all children again', async () => {
+  const { actor, input } = fixture()
+  vi.mocked(actor.messages.deliver).mockImplementationOnce(async ({ sessionId, uuid, content }) => {
+    vi.mocked(actor.messages.findLastEntry).mockResolvedValueOnce({
+      type: 'user', sessionId, uuid: uuid!, parentUuid: null, timestamp: new Date().toISOString(), message: { content },
+    })
+    throw new DeliveryError('unknown', 'lost response')
+  })
+  const child = await startSideChat(actor, input)
+  expect((await actor.sessions.metadata(child.id))?.sideChat?.pending).toBe(false)
+  expect(actor.sessions.readMetadata).toHaveBeenCalledOnce()
+  expect(actor.messages.deliver).toHaveBeenCalledOnce()
 })
