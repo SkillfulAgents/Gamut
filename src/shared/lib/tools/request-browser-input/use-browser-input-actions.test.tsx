@@ -78,7 +78,7 @@ describe('useBrowserInputActions', () => {
     })
     await act(async () => { await result.current.decline('skip the login') })
     expect(mockApiFetch).toHaveBeenCalledExactlyOnceWith(
-      '/api/agents/a/sessions/main/side-chats/s/complete-browser-input',
+      '/api/agents/a/sessions/s/complete-browser-input',
       expect.objectContaining({
         body: JSON.stringify({ toolUseId: 'tu-1', decline: true, declineReason: 'skip the login' }),
       }),

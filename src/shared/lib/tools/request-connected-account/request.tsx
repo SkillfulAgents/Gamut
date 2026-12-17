@@ -1,4 +1,3 @@
-import { useSessionPath } from '@renderer/context/side-chat-scope'
 import { apiFetch } from '@renderer/lib/api'
 import { openExternalUrl } from '@renderer/lib/open-external'
 import { warnIfLiveRefreshFailed } from '@renderer/lib/connection-live-refresh'
@@ -76,7 +75,6 @@ export function ConnectedAccountRequestItem({
   onComplete,
   replacement,
 }: ConnectedAccountRequestProps) {
-  const sessionPath = useSessionPath()
   const queryClient = useQueryClient()
   const [selectedAccountIds, setSelectedAccountIds] = useState<Set<string>>(new Set())
   const [status, setStatus] = useState<RequestStatus>('pending')
@@ -299,7 +297,7 @@ export function ConnectedAccountRequestItem({
       const response = await apiFetch(
         replacement
           ? `/api/agents/${agentSlug}/reauth-request/${replacement.requestId}/replace-account`
-          : `/api/agents/${agentSlug}/sessions/${sessionPath(sessionId)}/provide-connected-account`,
+          : `/api/agents/${agentSlug}/sessions/${sessionId}/provide-connected-account`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -340,7 +338,7 @@ export function ConnectedAccountRequestItem({
 
     try {
       const response = await apiFetch(
-        `/api/agents/${agentSlug}/sessions/${sessionPath(sessionId)}/provide-connected-account`,
+        `/api/agents/${agentSlug}/sessions/${sessionId}/provide-connected-account`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

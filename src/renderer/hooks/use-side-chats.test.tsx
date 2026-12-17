@@ -5,8 +5,10 @@ import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { apiFetch } from '@renderer/lib/api'
+import { useMarkThreadRead, useThreadSummaryQuery } from './use-session-threads'
 import { hasThreadSource, useSideChats, useThreadPage } from './use-side-chats'
 
+vi.mock('@renderer/context/user-context', () => ({ useUser: () => ({ user: { id: 'viewer' } }) }))
 vi.mock('@renderer/lib/api', () => ({ apiFetch: vi.fn() }))
 afterEach(() => {
   cleanup()
@@ -18,7 +20,7 @@ it('loads one compact projection, pages only on request and acknowledges without
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   )
-  const root = '/api/agents/agent/sessions/main/side-chats'
+  const root = '/api/agents/agent/sessions/main/threads'
   const id = 'child-999'
   const anchorMessageUuid = crypto.randomUUID()
   client.setQueryData(['messages', 'main', 'agent'], {
@@ -32,27 +34,29 @@ it('loads one compact projection, pages only on request and acknowledges without
   vi.mocked(apiFetch).mockImplementation(async (url, init) => {
     const path = String(url).split('?')[0]
     const query = String(url).slice(path.length)
-    if (init?.method === 'POST') expect(path).toBe(root + '/' + id + '/read')
-    else if (query.includes('projection=anchors') || query.includes('childId=')) expect(path).toBe(root)
+    if (init?.method === 'POST') {
+      expect(path).toBe(root + '/thread-999/read')
+      expect(JSON.parse(String(init.body))).toEqual({ throughAgentMessageUuid: expect.any(String) })
+    }
+    else if (path.endsWith('/threads')) {
+      requests.push('badges')
+      return Response.json({ threads: Array.from({ length: 1000 }, (_, i) => ({
+        discussionId: 'thread-' + i,
+        childId: 'child-' + i,
+        anchorMessageUuid: i < 100 ? 'source-' + i : anchorMessageUuid,
+        replyCount: 3,
+        unreadCount: 2,
+        agentUnreadCount: 1,
+        lastAgentMessageUuid: 'latest',
+      })) })
+    }
     else expect(path).toBe('/api/agents/agent/sessions/main/threads/page')
     requests.push(init?.method === 'POST' ? path.slice(root.length) : query)
     if (init?.method === 'POST') return Response.json({ success: true })
-    if (query === '?projection=anchors') {
-      return Response.json({
-        chats: Array.from({ length: 1000 }, (_, i) => ({
-          id: 'child-' + i,
-          anchorMessageUuid: i < 100 ? 'source-' + i : anchorMessageUuid,
-          replyCount: 2,
-          unreadCount: 1,
-          lastMessageUuid: 'latest',
-        })),
-      })
-    }
-    const params = new URLSearchParams(query)
     return Response.json({
       chats: [
         {
-          id: params.get('childId') ?? (params.has('cursor') ? 'b' : 'a'),
+          id: query.includes('cursor') ? 'b' : 'a',
           anchorMessageUuid,
           replyCount: 2,
           lastActivity: '2026-12-01',
@@ -68,20 +72,20 @@ it('loads one compact projection, pages only on request and acknowledges without
     })
   })
   const { result, rerender, unmount } = renderHook(
-    ({ session, open, childId, search }) => {
+    ({ session, open, search }) => {
       const side = useSideChats('agent', session, 'viewer')
-      return { side, page: useThreadPage(side, open, { childId, search }) }
+      return { side, read: useMarkThreadRead('agent', session), summaries: useThreadSummaryQuery('agent', session).data, page: useThreadPage(side, open, { search }) }
     },
-    { wrapper, initialProps: { session: '', open: false, childId: undefined as string | undefined, search: '' } },
+    { wrapper, initialProps: { session: '', open: false, search: '' } },
   )
   try {
     expect(requests).toEqual([])
-    const main = { session: 'main', open: false, childId: undefined, search: '' }
+    const main = { session: 'main', open: false, search: '' }
     rerender(main)
-    await waitFor(() => expect(result.current.side.byId.size).toBe(1000))
-    expect(requests).toEqual(['?projection=anchors'])
+    await waitFor(() => expect(result.current.summaries?.size).toBe(1000))
+    expect(requests).toEqual(['badges'])
     expect(hasThreadSource(result.current.side.parentFor('unloaded'))).toBe(false)
-    expect(result.current.side.byId.get('child-999')?.replyCount).toBe(2)
+    expect(result.current.summaries?.get('thread-999')?.replyCount).toBe(3)
     rerender({ ...main, open: true })
     await waitFor(() => expect(result.current.page.hasNextPage).toBe(true))
     expect(requests).toHaveLength(2)
@@ -93,15 +97,15 @@ it('loads one compact projection, pages only on request and acknowledges without
     expect(requests.at(-1)).toBe('?cursor=a')
     rerender({ ...main, open: true, search: 'Original' })
     await waitFor(() => expect(requests.at(-1)).toBe('?search=original'))
-    rerender({ ...main, open: true, childId: id })
-    await waitFor(() => expect(result.current.page.chats[0]?.id).toBe(id))
+    rerender(main)
     const before = requests.length
     await act(async () => {
-      await result.current.side.read(id, 'latest')
+      await result.current.read.mutateAsync({ discussionId: 'thread-999', childId: id, cursor: { throughAgentMessageUuid: 'older' } })
+      expect(result.current.summaries?.get('thread-999')?.unreadCount).toBe(2)
+      await result.current.read.mutateAsync({ discussionId: 'thread-999', childId: id, cursor: { throughAgentMessageUuid: 'latest' } })
     })
-    expect(requests.slice(before)).toEqual(['/' + id + '/read'])
-    await waitFor(() => expect(result.current.page.chats[0].summary.unreadCount).toBe(0))
-    await waitFor(() => expect(result.current.side.byId.get(id)?.unreadCount).toBe(0))
+    expect(requests.slice(before)).toEqual(['/thread-999/read', '/thread-999/read'])
+    await waitFor(() => expect(result.current.summaries?.get('thread-999')?.unreadCount).toBe(1))
   } finally {
     unmount()
     client.clear()

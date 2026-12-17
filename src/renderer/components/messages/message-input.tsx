@@ -2,10 +2,9 @@ import { readThreadChip } from '@renderer/lib/thread-reference'
 import { toast } from 'sonner'
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { useTypingReporter } from '@renderer/hooks/use-typing-reporter'
-import { useMessages, useSendMessage, useUploadFile, useUploadFolder, useInterruptSession } from '@renderer/hooks/use-messages'
+import { useMessages, useSendMessage, useUploadFile, useUploadFolder } from '@renderer/hooks/use-messages'
 import { useMessageStream } from '@renderer/hooks/use-message-stream'
-import { labelBackgroundTasks } from '@renderer/lib/background-task-label'
-import { StopSessionDialog } from './stop-session-dialog'
+import { useSessionStop } from './use-session-stop'
 import { useWaitedOnAgentCalls } from '@renderer/hooks/use-waited-on-agent-calls'
 import { WifiOff } from 'lucide-react'
 import { useIsOnline } from '@renderer/context/connectivity-context'
@@ -134,7 +133,6 @@ export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessage
   const sendMessage = useSendMessage({ agentRuntimeErrorsShownInline: true })
   const uploadFile = useUploadFile()
   const uploadFolder = useUploadFolder()
-  const interruptSession = useInterruptSession()
   const { isActive, slashCommands, isWaitingBackground: isWaitingOnTasks, backgroundTasks } = useMessageStream(sessionId, agentSlug, ['isActive', 'slashCommands', 'isWaitingBackground', 'backgroundTasks'])
   // The Stop dialog names what is running; the launching tool calls in the
   // transcript carry the names.
@@ -142,21 +140,8 @@ export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessage
   // A wait is a background task to Stop: listed with them, stopped with them.
   const { data: session } = useSession(sessionId, agentSlug)
   const waits = useWaitedOnAgentCalls(messages, agentSlug, session?.waitingOn)
-  // Idle on its waits is waiting in the background, as on its tasks.
-  const isWaitingBackground = isWaitingOnTasks || (!isActive && waits.length > 0)
-  const [stopDialogOpen, setStopDialogOpen] = useState(false)
-  const stopDialogTasks = useMemo(
-    () => (stopDialogOpen ? [
-      ...labelBackgroundTasks(backgroundTasks, messages),
-      ...waits.map((call) => ({ taskId: call.wait.id, startedAt: Date.parse(call.wait.openedAt), title: call.name, detail: call.prompt || null, isWait: true })),
-    ] : []),
-    [stopDialogOpen, backgroundTasks, messages, waits]
-  )
-  // The tasks and waits can end while the question is open; with none left
-  // there is nothing to decide, and the next Stop goes straight through.
-  useEffect(() => {
-    if (stopDialogOpen && backgroundTasks.length === 0 && waits.length === 0) setStopDialogOpen(false)
-  }, [stopDialogOpen, backgroundTasks.length, waits.length])
+  const stop = useSessionStop({ sessionId, agentSlug, messages, backgroundTasks, isActive, isWaitingOnTasks, waits })
+  const { isWaitingBackground } = stop
   const isOnline = useIsOnline()
   const isOffline = !isOnline
   const { track } = useAnalyticsTracking()
@@ -342,26 +327,6 @@ export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessage
 
     reportTyping(value)
   }, [reportTyping, composer, slashCommands.length])
-
-  const runInterrupt = async (scope: 'turn' | 'all') => {
-    if (!sessionId || interruptSession.isPending) return
-    try {
-      await interruptSession.mutateAsync({ sessionId, agentSlug, scope })
-    } catch (error) {
-      console.error('Failed to interrupt session:', error)
-    }
-  }
-
-  // Stop ends the response. Background tasks and waits are the user's call:
-  // with any open, ask whether they go too, instead of ending them silently.
-  const handleInterrupt = () => {
-    if (!sessionId || interruptSession.isPending) return
-    if (backgroundTasks.length > 0 || waits.length > 0) {
-      setStopDialogOpen(true)
-      return
-    }
-    void runInterrupt('turn')
-  }
 
   const handleKeyDown = (e: KeyboardEvent) => {
     // Slash command menu keyboard navigation
@@ -643,16 +608,7 @@ export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessage
       className={`relative z-10 isolate px-4 pt-0 ${composer.isDragOver ? 'ring-2 ring-primary ring-inset' : ''}`}
       {...composer.dragHandlers}
     >
-      <StopSessionDialog
-        open={stopDialogOpen}
-        onOpenChange={setStopDialogOpen}
-        tasks={stopDialogTasks}
-        // Waiting on background work means the response already ended; the
-        // only thing left to stop is the tasks themselves.
-        turnInProgress={!isWaitingBackground}
-        onStopTurn={() => { setStopDialogOpen(false); void runInterrupt('turn') }}
-        onStopAll={() => { setStopDialogOpen(false); void runInterrupt('all') }}
-      />
+      {stop.dialog}
       <MountChoiceDialog
         open={composer.mountDialog.open}
         onChoice={composer.mountDialog.onChoice}
@@ -732,8 +688,8 @@ export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessage
               isWaitingBackground={isWaitingBackground}
               canSubmit={composer.canSubmit}
               isSending={isSending || composer.isUploading}
-              isInterrupting={interruptSession.isPending}
-              onInterrupt={handleInterrupt}
+              isInterrupting={stop.isInterrupting}
+              onInterrupt={stop.handleInterrupt}
             />
           </>
         )}

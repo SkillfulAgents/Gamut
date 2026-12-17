@@ -1,3 +1,4 @@
+import { refreshThreads, threadsQueryKey } from '@renderer/lib/thread-queries'
 import { useSessionPath } from '@renderer/context/side-chat-scope'
 import { publishSubagentSnapshot } from './use-session-subagents'
 import { receiveAgentInvocation } from './use-invocations'
@@ -597,20 +598,18 @@ function getOrCreateEventSource(
       const current = streamStates.get(sessionId)
 
       if (data.type === 'thread_replies_updated' || data.type === 'connected') {
-        if (current?.typingUsers.some(u => u.id === data.userId && u.threadId === data.discussionId)) {
+        if (current?.typingUsers.some(u => u.id === data.userId && u.discussionId === data.discussionId)) {
           cancelTypingExpiry(sessionId, data.userId)
           streamStates.set(sessionId, { ...current, typingUsers: withoutTypingUser(current.typingUsers, data.userId) })
           streamListeners.get(sessionId)?.forEach((listener) => listener())
         }
-        void queryClient.invalidateQueries({ queryKey: ['session-threads', sessionId] })
+        void refreshThreads(queryClient, threadsQueryKey(sessionId))
         if (data.type === 'thread_replies_updated') return
       }
-      if (data.type === 'side_chats_updated' || data.type === 'connected') {
-        void queryClient.invalidateQueries({ queryKey: ['side-chats', sessionId] })
-        if (data.type === 'side_chats_updated') {
-          void queryClient.invalidateQueries({ queryKey: ['session-threads', sessionId, 'list'] })
-          return
-        }
+      if (data.type === 'side_chats_updated') {
+        void refreshThreads(queryClient, [...threadsQueryKey(sessionId), 'summaries'])
+        void refreshThreads(queryClient, [...threadsQueryKey(sessionId), 'list'])
+        return
       }
       if (data.type === 'connected') {
         // A snapshot stands in for frames this viewer never got, and a turn may have started
@@ -1186,7 +1185,7 @@ function getOrCreateEventSource(
       else if (data.type === 'user_typing') {
         // Someone is typing in this shared session.
         if (current && typeof data.sender?.id === 'string') {
-          const typist: TypingUser = { ...data.sender, threadId: data.threadId }
+          const typist: TypingUser = { ...data.sender, discussionId: data.discussionId }
           // A report from someone already listed only restarts their expiry:
           // the state, and so the thread, is left as it is.
           const typingUsers = withTypingUser(current.typingUsers, typist)

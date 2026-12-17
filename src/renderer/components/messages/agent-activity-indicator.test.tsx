@@ -1491,7 +1491,7 @@ describe('AgentActivityIndicator computer use', () => {
     </SideChatScope.Provider>)
     await showDetails()
     await userEvent.click(screen.getByRole('button', { name: /Release Notes/i }))
-    expect(request).toHaveBeenCalledWith('/api/agents/agent-1/sessions/main/side-chats/s-1/computer-use/revoke', { method: 'POST' })
+    expect(request).toHaveBeenCalledWith('/api/agents/agent-1/sessions/s-1/computer-use/revoke', { method: 'POST' })
     request.mockRestore()
   })
 

@@ -12,14 +12,8 @@ export function ThreadMessageActions({ message, sessionId }: { message: ApiMessa
   const ids = model.byAnchor.get(message.id) ?? []
   const count = ids.length
   if (!count && !model.canReply) return null
-  const assistant = message.type === 'assistant'
   const isOpen = model.isOpen && model.parent?.id === message.id
-  const unread = ids.reduce((n, id) => {
-    const child = model.childFor.get(id)
-    return (
-      n + (model.summaries.get(id)?.unreadCount ?? 0) + (child ? (model.side.byId.get(child)?.unreadCount ?? 0) : 0)
-    )
-  }, 0)
+  const unread = ids.reduce((n, id) => n + (model.summaries.get(id)?.unreadCount ?? 0), 0)
   return (
     <div
       className={cn(
@@ -29,7 +23,7 @@ export function ThreadMessageActions({ message, sessionId }: { message: ApiMessa
     >
       {count ? (
         <button
-          data-testid={assistant ? 'side-chat-count' : 'thread-summary'}
+          data-testid="thread-summary"
           type="button"
           className={cn(
             'inline-flex min-w-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-primary transition-colors',
@@ -60,7 +54,7 @@ export function ThreadMessageActions({ message, sessionId }: { message: ApiMessa
                   isOpen && 'bg-muted',
                 )}
                 aria-label="Reply"
-                data-testid={assistant ? 'start-side-chat' : 'reply-in-thread'}
+                data-testid="reply-in-thread"
                 onClick={() => model.start(message)}
               >
                 <MessageCircle className="size-3.5" aria-hidden />

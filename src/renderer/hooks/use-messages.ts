@@ -413,7 +413,6 @@ export function useSendMessage(options: {
   /** The caller renders AgentRuntimeErrors that have a preview, so skip their toast. */
   agentRuntimeErrorsShownInline?: boolean
 } = {}) {
-  const sessionPath = useSessionPath()
   const queryClient = useQueryClient()
   return useMutation({
     meta: { skipGlobalErrorToast: options.quiet, agentRuntimeErrorsShownInline: options.agentRuntimeErrorsShownInline },
@@ -428,7 +427,7 @@ export function useSendMessage(options: {
        */
       shouldQuery?: boolean
     } & RuntimeOptions) => {
-      const res = await apiFetch(`/api/agents/${data.agentSlug}/sessions/${sessionPath(data.sessionId)}/messages`, {
+      const res = await apiFetch(`/api/agents/${data.agentSlug}/sessions/${encodeURIComponent(data.sessionId)}/messages`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -479,11 +478,10 @@ export function useSendMessage(options: {
 }
 
 export function useCancelQueuedMessage() {
-  const sessionPath = useSessionPath()
   return useMutation({
     mutationFn: async (data: { sessionId: string; agentSlug: string; uuid: string }) => {
       const res = await apiFetch(
-        `/api/agents/${data.agentSlug}/sessions/${sessionPath(data.sessionId)}/queued-messages/${encodeURIComponent(data.uuid)}`,
+        `/api/agents/${data.agentSlug}/sessions/${encodeURIComponent(data.sessionId)}/queued-messages/${encodeURIComponent(data.uuid)}`,
         { method: 'DELETE' }
       )
       if (!res.ok) throw new Error('Failed to cancel queued message')
@@ -495,7 +493,6 @@ export function useCancelQueuedMessage() {
 }
 
 export function useUploadFile() {
-  const sessionPath = useSessionPath()
   return useMutation({
     mutationFn: async (data: {
       sessionId?: string
@@ -508,7 +505,7 @@ export function useUploadFile() {
     }) => {
       return uploadFileChunked<{ path: string; filename: string; size: number }>({
         url: data.sessionId
-          ? `/api/agents/${data.agentSlug}/sessions/${sessionPath(data.sessionId)}/upload-file`
+          ? `/api/agents/${data.agentSlug}/sessions/${encodeURIComponent(data.sessionId)}/upload-file`
           : `/api/agents/${data.agentSlug}/upload-file`,
         file: data.file,
         fields: data.relativePath ? { relativePath: data.relativePath } : undefined,
@@ -521,11 +518,10 @@ export function useUploadFile() {
 }
 
 export function useUploadFolder() {
-  const sessionPath = useSessionPath()
   return useMutation({
     mutationFn: async (data: { sessionId?: string; agentSlug: string; sourcePath: string }) => {
       const url = data.sessionId
-        ? `/api/agents/${data.agentSlug}/sessions/${sessionPath(data.sessionId)}/upload-folder`
+        ? `/api/agents/${data.agentSlug}/sessions/${encodeURIComponent(data.sessionId)}/upload-folder`
         : `/api/agents/${data.agentSlug}/upload-folder`
       const res = await apiFetch(url, {
         method: 'POST',
@@ -672,12 +668,11 @@ export function useWorkflowAgentMessages(
  * background tasks running; 'all' stops those too.
  */
 export function useInterruptSession() {
-  const sessionPath = useSessionPath()
   const queryClient = useQueryClient()
 
   return useMutation({
     mutationFn: async ({ sessionId, agentSlug, scope = 'turn', signal }: { sessionId: string; agentSlug: string; scope?: InterruptScope; signal?: AbortSignal }) => {
-      const res = await apiFetch(`/api/agents/${agentSlug}/sessions/${sessionPath(sessionId)}/interrupt`, {
+      const res = await apiFetch(`/api/agents/${agentSlug}/sessions/${encodeURIComponent(sessionId)}/interrupt`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ scope }),
@@ -695,11 +690,10 @@ export function useInterruptSession() {
 
 /** Stop one background task (backgrounded command, background subagent, workflow). */
 export function useStopBackgroundTask() {
-  const sessionPath = useSessionPath()
   return useMutation({
     mutationFn: async ({ sessionId, agentSlug, taskId }: { sessionId: string; agentSlug: string; taskId: string }) => {
       const res = await apiFetch(
-        `/api/agents/${agentSlug}/sessions/${sessionPath(sessionId)}/tasks/${encodeURIComponent(taskId)}/stop`,
+        `/api/agents/${agentSlug}/sessions/${encodeURIComponent(sessionId)}/tasks/${encodeURIComponent(taskId)}/stop`,
         { method: 'POST' },
       )
       if (!res.ok) throw new Error('Failed to stop background task')

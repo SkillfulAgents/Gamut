@@ -117,7 +117,7 @@ describe('PendingRequestErrorBoundary', () => {
       await userEvent.setup().click(screen.getByTestId('pending-request-error-dismiss'))
       await waitFor(() => expect(onDismiss).toHaveBeenCalledTimes(1))
       expect(mockApiFetch).toHaveBeenCalledExactlyOnceWith(
-        '/api/agents/agent-1/sessions/main/side-chats/s-1/interrupt', expect.objectContaining({ method: 'POST' })
+        '/api/agents/agent-1/sessions/s-1/interrupt', expect.objectContaining({ method: 'POST' })
       )
     } finally {
       spy.mockRestore()

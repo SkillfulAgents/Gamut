@@ -42,32 +42,19 @@ function useThreadModel({ sessionId, agentSlug, canReply }: Scope) {
   const side = useSideChats(agentSlug, sessionId, me.id)
   const summaryQuery = useThreadSummaryQuery(agentSlug, sessionId)
   const summaries = useMemo(() => summaryQuery.data ?? new Map<string, ThreadAnchor>(), [summaryQuery.data])
-  const { byAnchor, byChild, childFor, count } = useMemo(() => {
-    const byChild = new Map<string, string>()
-    const childFor = new Map<string, string>()
+  const { byAnchor, byChild } = useMemo(() => {
+    const byChild = new Map<string, ThreadAnchor>()
     const byAnchor = new Map<string, string[]>()
-    const seen = new Set<string>()
-    function add(id: string, anchor: string, child?: string) {
-      if (child) {
-        byChild.set(child, id)
-        childFor.set(id, child)
-      }
-      if (seen.has(id)) return
-      seen.add(id)
-      const siblings = byAnchor.get(anchor)
-      if (siblings) siblings.push(id)
-      else byAnchor.set(anchor, [id])
+    for (const row of summaries.values()) {
+      if (row.childId) byChild.set(row.childId, row)
+      const siblings = byAnchor.get(row.anchorMessageUuid)
+      if (siblings) siblings.push(row.discussionId)
+      else byAnchor.set(row.anchorMessageUuid, [row.discussionId])
     }
-    for (const [id, row] of summaries) add(id, row.anchorMessageUuid, row.childId)
-    // Mixed discussions appear in both APIs. Keep the durable discussion
-    // ID for drafts, deep links and counts and the child ID for its stream.
-    for (const [child, row] of side.byId) {
-      add(byChild.get(child) ?? row.discussionId ?? child, row.anchorMessageUuid, child)
-    }
-    return { byAnchor, byChild, childFor, count: seen.size }
-  }, [summaries, side.byId])
+    return { byAnchor, byChild }
+  }, [summaries])
   const tab = tabs.find((item) => item.kind === 'utility' && item.id === 'threads')
-  const { isLoading: loadingHuman, isError: humanError, refetch: retryHuman } = summaryQuery
+  const { isLoading: loadingThreads, isError: threadError, refetch: retryThreads } = summaryQuery
   const isOpen = !!tab && selected === tab.key && !hidden
   return useMemo(() => {
     const view = (tab?.kind === 'utility' ? (tab.target as ThreadView | null) : null) ?? { kind: 'index' as const }
@@ -79,11 +66,10 @@ function useThreadModel({ sessionId, agentSlug, canReply }: Scope) {
       agentName: agent?.name,
       byAnchor,
       byChild,
-      childFor,
-      loadingHuman,
-      humanError,
-      retryHuman,
-      count,
+      loadingThreads,
+      threadError,
+      retryThreads,
+      count: summaries.size,
       side,
       summaries,
       isOpen,
@@ -109,11 +95,9 @@ function useThreadModel({ sessionId, agentSlug, canReply }: Scope) {
     agent?.name,
     byAnchor,
     byChild,
-    childFor,
-    count,
-    loadingHuman,
-    humanError,
-    retryHuman,
+    loadingThreads,
+    threadError,
+    retryThreads,
     side,
     summaries,
     isOpen,
@@ -130,24 +114,24 @@ function ThreadScope(props: Scope) {
   const model = useThreadModel(props)
   const slot = useHeaderTraySlot()
   const navigate = useNavigate()
-  const { sideChatId, threadMessageId, threadReplyId } = useSearch({ strict: false })
+  const { childSessionId, discussionId, threadReplyId } = useSearch({ strict: false })
   const quote = useLocation({ select: (location) => location.state.citation })
   const consumed = useRef<string | undefined>(undefined)
   useEffect(() => {
-    const id = sideChatId ?? threadMessageId
+    const id = childSessionId ?? discussionId
     if (!id || !props.sessionId) {
       consumed.current = undefined
       return
     }
-    const token = JSON.stringify([props.sessionId, sideChatId, threadMessageId, threadReplyId])
-    if (consumed.current === token || model.side.loading || model.loadingHuman) return
+    const token = JSON.stringify([props.sessionId, childSessionId, discussionId, threadReplyId])
+    if (consumed.current === token || model.loadingThreads) return
     consumed.current = token
-    const child = sideChatId && model.side.byId.get(sideChatId)
+    const child = childSessionId && model.byChild.get(childSessionId)
     const discussion = model.summaries.get(id)
     if (child)
       model.open({
         kind: 'chat',
-        id: model.byChild.get(child.id) ?? child.id,
+        id: child.discussionId,
         parent: model.side.parentFor(child.anchorMessageUuid),
         excerpt: quote?.threadId === id ? quote : undefined,
         reply: threadReplyId ? { kind: 'agent', id: threadReplyId } : undefined,
@@ -165,13 +149,13 @@ function ThreadScope(props: Scope) {
       replace: true,
       search: (prev: Record<string, unknown>) => ({
         ...prev,
-        sideChatId: undefined,
-        threadMessageId: undefined,
+        childSessionId: undefined,
+        discussionId: undefined,
         threadReplyId: undefined,
       }),
       state: (prev) => ({ ...prev, citation: undefined }),
     })
-  }, [props.sessionId, sideChatId, threadMessageId, threadReplyId, model, quote, navigate])
+  }, [props.sessionId, childSessionId, discussionId, threadReplyId, model, quote, navigate])
   return (
     <ThreadContext.Provider value={props.sessionId ? model : null}>
       {props.sessionId &&

@@ -56,15 +56,15 @@ function Preview({ quote, close }: { quote: Citation; close: () => void }) {
           onClick={() => {
             close()
             if (quote.threadId && threads?.sessionId === quote.sessionId && threads.agentSlug === quote.agentSlug) {
-              const chat = threads.side.byId.get(quote.threadId)
+              const chat = threads.byChild.get(quote.threadId)
               if (!chat) return toast('Thread unavailable')
-              threads.open({ kind: 'chat', parent: threads.side.parentFor(chat.anchorMessageUuid), id: threads.byChild.get(chat.id) ?? chat.id, excerpt: quote })
+              threads.open({ kind: 'chat', parent: threads.side.parentFor(chat.anchorMessageUuid), id: chat.discussionId, excerpt: quote })
               return
             }
             void navigate({
               to: '/agents/$slug/sessions/$sessionId',
               params: { slug: quote.agentSlug, sessionId: quote.sessionId },
-              search: quote.threadId ? {sideChatId:quote.threadId} : { message: quote.messageId },
+              search: quote.threadId ? { childSessionId: quote.threadId } : { message: quote.messageId },
               state: { citation: quote },
             })
           }}>
@@ -82,7 +82,7 @@ export function SideChatCard({ chip, sent }: { chip: Chip; sent?: boolean }) {
   const threads = useOptionalThread()
   const ref = readThreadChip(chip)
   const discussion = ref && threads?.summaries.get(ref.discussionId)
-  const status = discussion ? 'Thread' : threads?.loadingHuman ? 'Loading…' : 'Unavailable'
+  const status = discussion ? 'Thread' : threads?.loadingThreads ? 'Loading…' : 'Unavailable'
   const description = 'The main agent can read this thread, including future replies.'
   function open() {
     if (!threads || !discussion) return toast('Thread unavailable')

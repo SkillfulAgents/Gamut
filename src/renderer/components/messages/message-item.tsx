@@ -176,7 +176,7 @@ export function hasWorkflowCall(message: ApiMessage): boolean {
  * The shared minute clock re-renders just this label, so it stays current
  * while the message itself is memoized.
  */
-function SentAgo({ date }: { date: Date | string }) {
+export function SentAgo({ date }: { date: Date | string }) {
   useMinuteClock()
   const sentAt = new Date(date)
   const label = formatCompactDistance(sentAt)

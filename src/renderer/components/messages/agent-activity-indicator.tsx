@@ -9,7 +9,7 @@ import { useMessageStream } from '@renderer/hooks/use-message-stream'
 import { useElapsedTimer } from '@renderer/hooks/use-elapsed-timer'
 import { useAgent } from '@renderer/hooks/use-agents'
 import { usePendingUserRequests } from '@shared/lib/tools/requests/use-pending-user-requests'
-import { useIsThreadSession, useSessionPath } from '@renderer/context/side-chat-scope'
+import { useIsThreadSession } from '@renderer/context/side-chat-scope'
 import { apiFetch } from '@renderer/lib/api'
 import { useSessionBackgroundTasks } from '@renderer/context/session-background-tasks-context'
 import { resolveProviderError } from '@renderer/components/provider-error/provider-error-registry'
@@ -59,20 +59,19 @@ export function AgentActivityIndicator({ sessionId, agentSlug, detached }: Agent
     [stopBackgroundTask, sessionId, agentSlug]
   )
 
-  const sessionPath = useSessionPath()
   const inThread = useIsThreadSession(sessionId)
   const handleRevokeComputerUse = useCallback(async () => {
     setRevoking(true)
     setRevokeError(false)
     try {
-      const res = await apiFetch(`/api/agents/${agentSlug}/sessions/${sessionPath(sessionId)}/computer-use/revoke`, { method: 'POST' })
+      const res = await apiFetch(`/api/agents/${agentSlug}/sessions/${sessionId}/computer-use/revoke`, { method: 'POST' })
       if (!res.ok) throw new Error()
     } catch {
       setRevokeError(true)
     } finally {
       setRevoking(false)
     }
-  }, [agentSlug, sessionId, sessionPath])
+  }, [agentSlug, sessionId])
 
   // The unified store's blocking predicate is the SAME one the server derives
   // the session's awaiting status from, so this indicator can no longer

@@ -2,7 +2,7 @@ import type { PersonColor } from '@shared/lib/person-color'
 
 /** Someone typing in a shared session, as the `user_typing` event carries them. */
 export interface TypingUser {
-  threadId?: string
+  discussionId?: string
   id: string
   name?: string
   image?: string | null
@@ -25,7 +25,7 @@ export const TYPING_EXPIRY_MS = 5000
 export function withTypingUser(typingUsers: readonly TypingUser[], sender: TypingUser): readonly TypingUser[] {
   const known = typingUsers.find((typist) => typist.id === sender.id)
   if (!known) return [...typingUsers, sender]
-  const unchanged = known.threadId === sender.threadId && known.name === sender.name && known.image === sender.image && known.avatarColor === sender.avatarColor
+  const unchanged = known.discussionId === sender.discussionId && known.name === sender.name && known.image === sender.image && known.avatarColor === sender.avatarColor
   return unchanged ? typingUsers : typingUsers.map((typist) => (typist === known ? sender : typist))
 }
 

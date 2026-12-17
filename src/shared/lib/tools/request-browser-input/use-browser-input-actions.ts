@@ -1,4 +1,4 @@
-import { useIsThreadSession, useSessionPath } from '@renderer/context/side-chat-scope'
+import { useIsThreadSession } from '@renderer/context/side-chat-scope'
 import { useEffect, useRef } from 'react'
 import { useMutation, useMutationState, useQueryClient, type MutationState } from '@tanstack/react-query'
 import { apiFetch } from '@renderer/lib/api'
@@ -42,7 +42,6 @@ interface BrowserInputResult {
  * Only its composer can send new replies.
  */
 export function useBrowserInputActions({ agentSlug, sessionId, toolUseId, onResolved }: UseBrowserInputActionsArgs) {
-  const sessionPath = useSessionPath()
   const inThread = useIsThreadSession(sessionId)
   const queryClient = useQueryClient()
   const drafts = useDraftsStore()
@@ -57,7 +56,7 @@ export function useBrowserInputActions({ agentSlug, sessionId, toolUseId, onReso
     meta: { skipGlobalErrorToast: true },
     mutationFn: async ({ agentSlug, sessionId, toolUseId, action, reason }) => {
       const response = await apiFetch(
-        `/api/agents/${agentSlug}/sessions/${sessionPath(sessionId)}/complete-browser-input`,
+        `/api/agents/${agentSlug}/sessions/${sessionId}/complete-browser-input`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -77,7 +76,7 @@ export function useBrowserInputActions({ agentSlug, sessionId, toolUseId, onReso
       if (action === 'declining' && reason && !inThread) {
         try {
           const res = await apiFetch(
-            `/api/agents/${agentSlug}/sessions/${sessionPath(sessionId)}/messages`,
+            `/api/agents/${agentSlug}/sessions/${sessionId}/messages`,
             {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },

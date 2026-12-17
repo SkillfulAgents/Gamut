@@ -1,11 +1,11 @@
 import { threadTitle } from '@shared/lib/session-threads/thread-title'
 import { useDraftText, useDraftsStore } from '@renderer/context/drafts-context'
-import { atThreadEnd, useVisibleThreadRead } from './use-visible-thread-read'
+import { useVisibleThreadRead } from './use-visible-thread-read'
 import { useTypingReporter } from '@renderer/hooks/use-typing-reporter'
 import { useMessageStream } from '@renderer/hooks/use-message-stream'
 import { TypingAnnouncement, TypingBubble } from '../messages/typing-bubble'
 import type { ThreadModel } from '@renderer/context/thread-context'
-import { useCallback, useEffect, useMemo, useRef, useLayoutEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { cn } from '@shared/lib/utils/cn'
 import type { ApiMessage } from '@shared/lib/types/api'
@@ -23,20 +23,19 @@ import {
   useThreadReplies,
 } from '@renderer/hooks/use-session-threads'
 
-import { useMarkSessionNotificationsRead } from '@renderer/hooks/use-notifications'
 import { threadRequest, threadRequestBody, forgetDiscussion } from '@renderer/hooks/thread-request'
 import { isThreadAgentMention } from '@shared/lib/session-threads/agent-mention'
 import { SideChatScope } from '@renderer/context/side-chat-scope'
-import { WithoutSessionTray } from '@renderer/context/session-tray-context'
-import { hasThreadSource, type ThreadRow } from '@renderer/hooks/use-side-chats'
-import { useMentionDirectory } from '../messages/mention-chip'
-import { selectSource } from '../messages/citation-selection'
+import { useStickToBottom } from '../messages/use-stick-to-bottom'
+import { hasThreadSource } from '@renderer/hooks/use-side-chats'
+import { useComposerChips } from '@renderer/hooks/use-composer-chips'
+import { useComposerSecrets } from '@renderer/hooks/use-composer-secrets'
 import { QuoteAction } from '../messages/quote-action'
 import { NotifyOnlyHint } from '../messages/notify-only-hint'
 import { chipsToAgentText, registeredChip, silentOpener } from '../messages/composer-chips'
 import { CHIP_MARKER, formatChipMarker } from '@renderer/lib/chip-marker'
 import { ThreadDeliveryStatus } from './thread-delivery-status'
-import { ThreadAgentHistory } from './thread-agent-history'
+import { ThreadHistory } from './thread-agent-history'
 import { ThreadEntry, UNKNOWN_PERSON } from './thread-entry'
 const ignore = () => {}
 
@@ -46,21 +45,17 @@ export function ThreadTrayContent({
   sourceError,
   discussionId,
   childId,
-  chat,
 }: {
   model: ThreadModel
   parent: ApiMessage
   sourceError?: boolean
   discussionId: string
   childId?: string
-  chat?: ThreadRow
 }) {
   const { agentSlug, sessionId, canReply, close, selectedThread, me } = model
   const { excerpt, reply } = model.view.kind === 'chat' ? model.view : {}
-  // Each history owns its own cursor. Only page the history that sent the alert.
   const replyId = reply?.kind === 'teammate' ? reply.id : undefined
-  const agentReplyId = excerpt?.messageId ?? (reply?.kind === 'agent' ? reply.id : undefined)
-  const targetId = agentReplyId ?? replyId
+  const targetId = excerpt?.messageId ?? reply?.id
   const parts = useMemo(() => parseUserMessageParts(parent.content.text), [parent.content.text])
   const parentPerson: ThreadPerson =
     parent.type === 'assistant'
@@ -70,16 +65,15 @@ export function ThreadTrayContent({
 
   const summary = model.summaries.get(discussionId)
   const page = useThreadReplies(agentSlug, sessionId, summary ? discussionId : null)
-  const { data, fetchPreviousPage, hasPreviousPage, isFetchingPreviousPage } = page
-  const replies = useMemo(() => data ?? [], [data])
+  const replies = page.data ?? []
   const sendReply = useSendThreadReply(agentSlug, sessionId)
 
-  const directory = useMentionDirectory(agentSlug)
-  const chipContext = useMemo(() => ({ ...directory, agentSlug, thread: true }), [directory, agentSlug])
+  const chips = useComposerChips(agentSlug)
+  const chipContext = useMemo(() => ({ ...chips.context, thread: true }), [chips.context])
   const receipt = useMarkThreadRead(agentSlug, sessionId)
   const reportTyping = useTypingReporter(agentSlug, sessionId, discussionId)
   const { typingUsers } = useMessageStream(sessionId, agentSlug, ['typingUsers'])
-  const typists = typingUsers.filter((person) => person.id !== me.id && person.threadId === discussionId)
+  const typists = typingUsers.filter((person) => person.id !== me.id && person.discussionId === discussionId)
   const draftKey = 'teammate:' + JSON.stringify([me.id, agentSlug, sessionId, discussionId])
   const drafts = useDraftsStore()
   const [savedDraft, setDraft] = useDraftText(draftKey)
@@ -91,113 +85,29 @@ export function ThreadTrayContent({
     : ''
   const suggested = replyingToAgent ? agentChip : ''
   const draft = savedDraft ?? (!edited && suggested ? suggested + ' ' : '')
+  const updateDraftText = useCallback((update: (current: string) => string) => {
+    const current = drafts.get(draftKey)?.text ?? ''
+    const next = update(current)
+    if (next !== current) setDraft(next)
+  }, [drafts, draftKey, setDraft])
+  const secrets = useComposerSecrets(draft, updateDraftText)
   const files = useThreadReplyAttachments(agentSlug, sessionId, draftKey)
   const inputRef = useRef<HTMLDivElement>(null)
   const footer = useRef<HTMLDivElement>(null)
-  const scrollerRef = useRef<HTMLDivElement>(null)
-  const contentRef = useRef<HTMLDivElement>(null)
-  // Held at the bottom, as a chat is, until the person scrolls up. Opening a
-  // thread, and sending a reply, hold it there again. While held, anything
-  // that grows the thread (replies loading, images, the drawer sliding open
-  // and rewrapping the text) keeps the bottom in view.
-  const pinnedRef = useRef(true)
-  const scrollToEnd = useCallback(() => {
-    const scroller = scrollerRef.current
-    if (scroller) scroller.scrollTop = scroller.scrollHeight
-  }, [])
-  const pinToEnd = useCallback(() => {
-    pinnedRef.current = true
-    scrollToEnd()
-  }, [scrollToEnd])
-
-  useEffect(() => {
-    const scroller = scrollerRef.current
-    const content = contentRef.current
-    if (!scroller || !content) return
-    const observer = new ResizeObserver(() => {
-      if (pinnedRef.current) scrollToEnd()
-    })
-    observer.observe(scroller)
-    observer.observe(content)
-    return () => observer.disconnect()
-  }, [scrollToEnd])
+  const follow = useStickToBottom({ readingRowSelector: '[data-message-id]' })
+  const { scrollRef: scrollerRef, engageFollow } = follow
 
   const latest = replies.at(-1)
-  useVisibleThreadRead(scrollerRef, model.isOpen && summary?.unreadCount ? latest?.id : undefined, (throughReplyId) =>
-    receipt.mutateAsync({ discussionId, throughReplyId }),
+  useVisibleThreadRead(scrollerRef, model.isOpen && summary && summary.unreadCount > (summary.agentUnreadCount ?? 0) ? latest?.id : undefined, (throughReplyId) =>
+    receipt.mutateAsync({ discussionId, cursor: { throughReplyId } }),
   )
-
-  const notifications = useMarkSessionNotificationsRead()
-  const agentLatest = chat?.summary.replyCount ? chat.summary.lastMessageUuid : undefined
-  useVisibleThreadRead(
-    scrollerRef,
-    model.isOpen && (chat?.summary.unreadCount || chat?.summary.isAwaitingInput || agentReplyId) ? agentLatest : undefined,
-    async (id) => {
-      if (!childId) return
-      if (chat?.summary.unreadCount) await model.side.read(childId, id)
-      if (chat?.summary.isAwaitingInput || agentReplyId || me.id !== 'local') notifications.mutate(childId)
-    },
-  )
-  const located = useRef<string>()
-  const previousHeight = useRef<number>()
-  const older = () => {
-    previousHeight.current = scrollerRef.current?.scrollHeight
-    pinnedRef.current = false
-    void fetchPreviousPage()
-  }
-  useLayoutEffect(() => {
-    const scroller = scrollerRef.current
-    if (!scroller || previousHeight.current === undefined || isFetchingPreviousPage) return
-    scroller.scrollTop += scroller.scrollHeight - previousHeight.current
-    previousHeight.current = undefined
-  }, [replies, isFetchingPreviousPage])
 
   useEffect(() => {
-    located.current = undefined
     if (!targetId) {
-      pinToEnd()
+      engageFollow('instant')
       inputRef.current?.focus({ preventScroll: true })
     }
-  }, [selectedThread, pinToEnd, targetId])
-  useEffect(() => {
-    const root = scrollerRef.current
-    if (!root || !targetId || located.current === targetId) return
-    pinnedRef.current = false
-    function locate() {
-      const target = root?.querySelector('[data-thread-target]')
-      if (!target) return false
-      located.current = targetId
-      target.scrollIntoView({ block: 'center' })
-      if (excerpt) selectSource(excerpt)
-      return true
-    }
-    if (locate()) return
-    if (replyId && data && !page.isError && !isFetchingPreviousPage) {
-      if (hasPreviousPage) void fetchPreviousPage()
-      else {
-        located.current = targetId
-        toast('Reply unavailable')
-        return
-      }
-    }
-    // The runtime loads independently of teammate pages and can finish
-    // after the drawer has already rendered its human replies.
-    const observer = new MutationObserver(() => {
-      if (locate()) observer.disconnect()
-    })
-    observer.observe(root, { childList: true, subtree: true })
-    return () => observer.disconnect()
-  }, [
-    targetId,
-    excerpt,
-    data,
-    hasPreviousPage,
-    isFetchingPreviousPage,
-    fetchPreviousPage,
-    page.isError,
-    selectedThread,
-    replyId,
-  ])
+  }, [selectedThread, engageFollow, targetId])
 
   const text = draft.trim()
   const silent = !!silentOpener(text)
@@ -226,7 +136,9 @@ export function ThreadTrayContent({
       })
       const prose = body.replace(CHIP_MARKER, ' ')
       const paths = files.uploadedPaths()
-      const payload = chipsToAgentText(appendAttachedFiles(body, paths), chipContext, { silent })
+      const checked = await chips.check(body, { silent })
+      if (!checked) return
+      const payload = chipsToAgentText(appendAttachedFiles(body, paths), { ...checked, thread: true }, { silent })
       const request = await threadRequest(
         draftKey,
         threadRequestBody(text, agentSlug),
@@ -246,7 +158,7 @@ export function ThreadTrayContent({
       })
       request.accepted()
       forgetDiscussion(me.id, sessionId, agentSlug, parent.id, discussionId)
-      pinToEnd()
+      engageFollow('instant')
       const current = drafts.get(draftKey)
       if (current?.text === sentDraft) setEdited(false)
       drafts.update(draftKey, {
@@ -317,7 +229,7 @@ export function ThreadTrayContent({
     )
   }
 
-  const replyCount = (summary?.replyCount ?? replies.length) + (chat?.summary.replyCount ?? 0)
+  const replyCount = summary?.replyCount ?? replies.length
   return (
     <>
       {page.isLoading && (
@@ -330,14 +242,17 @@ export function ThreadTrayContent({
           Could not load replies. <button onClick={() => void page.refetch()}>Retry</button>
         </p>
       )}
-      {canReply && (summary || chat) && (
+      {canReply && summary && (
         <ReplyInMain
           sessionId={sessionId}
           discussionId={discussionId}
-          title={chat?.title ?? threadTitle(parts.text)}
+          title={summary.name ?? threadTitle(parts.text)}
           onShared={close}
         />
       )}
+      {/* A keyboard-scrollable region, like the main message list. */}
+      {/* eslint-disable jsx-a11y/no-noninteractive-tabindex */}
+      {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions */}
       <div
         ref={scrollerRef}
         data-testid="thread-tray"
@@ -345,11 +260,20 @@ export function ThreadTrayContent({
         data-active-discussion={model.isOpen && !page.isError && !page.isLoading ? discussionId : undefined}
         data-child-session={childId}
         className="min-h-0 flex-1 overflow-y-auto pt-2"
-        onScroll={(event) => {
-          pinnedRef.current = atThreadEnd(event.currentTarget)
-        }}
+        style={{ overflowAnchor: 'none' }}
+        onScroll={follow.handleScroll}
+        onWheel={follow.handleWheelGesture}
+        onTouchStart={follow.handleTouchStart}
+        onTouchMove={follow.handleTouchMove}
+        onTouchEnd={follow.handleTouchEnd}
+        onTouchCancel={follow.handleTouchEnd}
+        onPointerDown={follow.handlePointerDown}
+        onKeyDown={follow.handleScrollKey}
+        role="region"
+        aria-label="Thread replies"
+        tabIndex={0}
       >
-        <div ref={contentRef}>
+        <div ref={follow.contentRef}>
           {sourceError && (
             <p role="alert" className="px-4">
               Original message unavailable.
@@ -375,32 +299,16 @@ export function ThreadTrayContent({
               <span className="h-px flex-1 bg-border" />
             </div>
           )}
-          {hasPreviousPage && (
-            <button
-              type="button"
-              disabled={isFetchingPreviousPage}
-              className="px-4 py-1 text-xs text-primary"
-              onClick={older}
-            >
-              Load earlier replies
-            </button>
-          )}
-          {childId ? (
-            <WithoutSessionTray allowFilePreview>
-              <SideChatScope.Provider value={{ parent: sessionId, child: childId }}>
-                <ThreadAgentHistory
-                  discussionId={discussionId}
-                  childId={childId}
-                  model={model}
-                  replies={replies}
-                  replyId={agentReplyId}
-                  renderReply={renderReply}
-                />
-              </SideChatScope.Provider>
-            </WithoutSessionTray>
-          ) : (
-            replies.map(renderReply)
-          )}
+          <SideChatScope.Provider value={childId ? { parent: sessionId, child: childId } : null}>
+            <ThreadHistory
+              discussionId={discussionId}
+              childId={childId}
+              model={model}
+              page={page}
+              follow={follow}
+              renderReply={renderReply}
+            />
+          </SideChatScope.Provider>
           <div className="px-4">
             <TypingBubble typingUsers={typists} />
             <TypingAnnouncement typingUsers={typists} />
@@ -420,7 +328,14 @@ export function ThreadTrayContent({
                 className={cn(files.isDragOver && 'rounded-xl ring-2 ring-inset ring-primary')}
                 {...files.dragHandlers}
               >
+                {chips.dialog}
                 <ChatComposerBox
+                  secureSecrets={{
+                    agentSlug,
+                    potentialSecrets: secrets.potentialSecrets,
+                    onDismiss: secrets.dismissPotentialSecret,
+                    onSecure: secrets.securePotentialSecret,
+                  }}
                   attachments={files.attachments}
                   onRemoveAttachment={files.removeAttachment}
                   onRetryAttachment={files.retryAttachment}
@@ -469,6 +384,7 @@ export function ThreadTrayContent({
           )}
         </div>
       </div>
+      {/* eslint-enable jsx-a11y/no-noninteractive-tabindex */}
     </>
   )
 }

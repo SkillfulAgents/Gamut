@@ -1,5 +1,6 @@
+import { refreshThreads, threadsQueryKey } from '@renderer/lib/thread-queries'
 import { z } from 'zod'
-import type { threadReplyBodySchema } from '@shared/lib/session-threads/thread-schema'
+import type { threadReplyBodySchema, ThreadAnchor, ThreadReadBody } from '@shared/lib/session-threads/thread-schema'
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { apiFetch } from '@renderer/lib/api'
 import type { ApiMessage } from '@shared/lib/types/api'
@@ -17,19 +18,19 @@ import {
  * `thread_replies_updated` event invalidates both (use-message-stream).
  */
 
-function threadsQueryKey(sessionId: string) {
-  return ['session-threads', sessionId] as const
-}
-
 function threadsPath(agentSlug: string, sessionId: string) {
   return `/api/agents/${encodeURIComponent(agentSlug)}/sessions/${encodeURIComponent(sessionId)}/threads`
+}
+
+export function threadSummaryKey(agentSlug: string | undefined, sessionId: string, viewer: string) {
+  return [...threadsQueryKey(sessionId), 'summaries', agentSlug, viewer] as const
 }
 
 /** The session's threads, keyed by discussion ID. Several may share an anchor. */
 export function useThreadSummaryQuery(agentSlug: string | undefined, sessionId: string | null | undefined) {
   const { user } = useUser()
   return useQuery({
-    queryKey: [...threadsQueryKey(sessionId ?? ''), 'summaries', agentSlug, user?.id],
+    queryKey: threadSummaryKey(agentSlug, sessionId ?? '', user?.id ?? 'local'),
     queryFn: async ({ signal }) => {
       const res = await apiFetch(threadsPath(agentSlug!, sessionId!), { signal })
       if (!res.ok) throw new Error('Failed to load threads')
@@ -92,31 +93,42 @@ export function useMarkThreadRead(agentSlug: string, sessionId: string) {
   const queryClient = useQueryClient()
   const { user } = useUser()
   return useMutation({
-    mutationFn: async ({
-      discussionId,
-      throughReplyId,
-    }: {
+    meta: { skipGlobalErrorToast: true },
+    mutationFn: async ({ discussionId, cursor }: {
       discussionId: string
-      throughReplyId: string
+      cursor: ThreadReadBody
+      childId?: string
     }) => {
       const path = threadsPath(agentSlug, sessionId) + '/' + encodeURIComponent(discussionId)
       const res = await apiFetch(path + '/read', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ throughReplyId }),
+        body: JSON.stringify(cursor),
       })
       if (!res.ok) throw new Error('Failed to mark thread read')
     },
-    onSuccess: () =>
-      queryClient.invalidateQueries({
-        queryKey: [...threadsQueryKey(sessionId), 'summaries', agentSlug, user?.id],
-      }),
+    onSuccess: (_, { discussionId, cursor, childId }) => {
+      const queryKey = threadSummaryKey(agentSlug, sessionId, user?.id ?? 'local')
+      if ('throughReplyId' in cursor) return queryClient.invalidateQueries({ queryKey })
+      // An agent receipt covers the exact latest answer. Preserve newer
+      // activity and any unread human replies that arrived during the request.
+      queryClient.setQueryData<Map<string, ThreadAnchor>>(queryKey, data => {
+        const current = data?.get(discussionId)
+        if (!current || current.childId !== childId || current.lastAgentMessageUuid !== cursor.throughAgentMessageUuid) return data
+        return new Map(data).set(discussionId, {
+          ...current,
+          unreadCount: current.unreadCount - (current.agentUnreadCount ?? 0),
+          agentUnreadCount: 0,
+        })
+      })
+    },
   })
 }
 
 export function useSendThreadReply(agentSlug: string, sessionId: string) {
   const queryClient = useQueryClient()
   return useMutation({
+    meta: { skipGlobalErrorToast: true },
     mutationFn: async ({
       discussionId,
       ...reply
@@ -132,6 +144,6 @@ export function useSendThreadReply(agentSlug: string, sessionId: string) {
       if (!res.ok) throw new Error('Failed to send reply')
       return threadReplyAcceptedSchema.parse(await res.json())
     },
-    onSettled: () => queryClient.invalidateQueries({ queryKey: threadsQueryKey(sessionId) }),
+    onSettled: () => refreshThreads(queryClient, threadsQueryKey(sessionId)),
   })
 }

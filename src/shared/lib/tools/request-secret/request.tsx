@@ -1,4 +1,3 @@
-import { useSessionPath } from '@renderer/context/side-chat-scope'
 import { apiFetch } from '@renderer/lib/api'
 
 import { useState } from 'react'
@@ -41,14 +40,13 @@ export function SecretRequestItem({
   readOnly,
   onComplete,
 }: SecretRequestItemProps) {
-  const sessionPath = useSessionPath()
   const [value, setValue] = useState('')
   const [showValue, setShowValue] = useState(false)
   const { status, error, submit } = useRequestHandler(onComplete)
   const nameError = secretNameError(secretName)
 
   const postSecret = async (body: Record<string, unknown>) => {
-    const response = await apiFetch(`/api/agents/${agentSlug}/sessions/${sessionPath(sessionId)}/provide-secret`, {
+    const response = await apiFetch(`/api/agents/${agentSlug}/sessions/${sessionId}/provide-secret`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ toolUseId, secretName, ...body }),

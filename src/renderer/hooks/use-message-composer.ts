@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useRef, useMemo } from 'react'
+import { useState, useCallback, useEffect, useRef } from 'react'
 import { captureRendererException } from '@renderer/lib/error-reporting'
 import { useComposerAttachments } from './use-composer-attachments'
 import { useVoiceInput } from './use-voice-input'
@@ -12,9 +12,8 @@ import { usesHostFolderPaths } from '@renderer/lib/capabilities'
 import type { MountAttachment, ReferenceAttachment } from '@renderer/components/messages/attachment-preview'
 import type { UploadProgress } from '@renderer/lib/upload'
 import { usePendingAttachmentDrop } from '@renderer/lib/pending-attachment-drop'
-import { chipsToAgentText, inspectComposerDraft, silentOpener, type ChipContext } from '@renderer/components/messages/composer-chips'
-import { secretMarker } from '@renderer/components/messages/secret-chip'
-import type { PotentialSecret } from '@renderer/lib/secret-detection'
+import { chipsToAgentText, silentOpener, type ChipContext } from '@renderer/components/messages/composer-chips'
+import { useComposerSecrets } from './use-composer-secrets'
 import { useComposerChips } from './use-composer-chips'
 
 interface UseMessageComposerOptions {
@@ -78,7 +77,6 @@ export function useMessageComposer(options: UseMessageComposerOptions) {
     }
   }, [draftKey, draftsStore])
   const [message, setMessage] = useState(draft ?? options.initialMessage ?? '')
-  const [dismissedSecretValues, setDismissedSecretValues] = useState<Set<string>>(() => new Set())
   const chips = useComposerChips(agentSlug)
   const chipContext = chips.context
   const [isUploading, setIsUploading] = useState(false)
@@ -107,40 +105,7 @@ export function useMessageComposer(options: UseMessageComposerOptions) {
   // eslint-disable-next-line react-hooks/exhaustive-deps -- only react to external draft changes
   }, [draft])
 
-  const { plainText, potentialSecrets: detected } = useMemo(() => inspectComposerDraft(message), [message])
-
-  // A dismissal lasts while that exact value remains in the draft. Removing it
-  // and pasting/typing it again is treated as a fresh safety signal.
-  useEffect(() => {
-    setDismissedSecretValues((current) => {
-      const next = new Set([...current].filter((value) => detected.some(candidate => candidate.value === value)))
-      if (next.size === current.size) return current
-      return next
-    })
-  }, [detected])
-
-  const potentialSecrets = useMemo(
-    () => detected.filter((candidate) => !dismissedSecretValues.has(candidate.value)),
-    [detected, dismissedSecretValues]
-  )
-
-  const dismissPotentialSecret = useCallback((candidate: PotentialSecret) => {
-    setDismissedSecretValues((current) => {
-      const next = new Set(current)
-      next.add(candidate.value)
-      return next
-    })
-  }, [])
-
-  const securePotentialSecret = useCallback((
-    candidate: PotentialSecret,
-    savedSecret: { key: string; envVar: string }
-  ) => {
-    setMessage((current) => {
-      if (current.slice(candidate.start, candidate.end) !== (candidate.chipMarker ?? candidate.value)) return current
-      return `${current.slice(0, candidate.start)}${secretMarker(savedSecret)}${current.slice(candidate.end)}`
-    })
-  }, [])
+  const { plainText, potentialSecrets, dismissPotentialSecret, securePotentialSecret } = useComposerSecrets(message, setMessage)
 
   // Mount choice dialog state
   const [pendingFolders, setPendingFolders] = useState<FolderGroup[]>([])

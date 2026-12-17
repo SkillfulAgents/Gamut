@@ -84,7 +84,8 @@ function ThreadPanelContent({ model }: { model: ThreadModel }) {
   const listing = view.kind === 'index' || view.kind === 'chooser'
   const siblings = parent ? model.byAnchor.get(parent.id) : undefined
   const id = view.kind === 'chat' ? view.id : undefined
-  const childId = id && model.childFor.get(id)
+  const discussion = id ? model.summaries.get(id) : undefined
+  const childId = discussion?.childId
   const [filter, setFilter] = useState('')
   useEffect(() => {
     if (!search.trim()) return setFilter('')
@@ -93,16 +94,13 @@ function ThreadPanelContent({ model }: { model: ThreadModel }) {
     delay.addEventListener('abort', apply)
     return () => delay.removeEventListener('abort', apply)
   }, [search])
-  const page = useThreadPage(model.side, model.isOpen && (listing || !!childId), {
+  const page = useThreadPage(model.side, model.isOpen && listing, {
     search: listing ? filter : '',
-    childId: childId || undefined,
     anchorId: view.kind === 'chooser' ? view.parent.id : undefined,
   })
-  const chat = childId ? page.chats[0] : undefined
-  const discussion = id ? model.summaries.get(id) : undefined
-  const title = listing ? 'Threads' : (chat?.title ?? (discussion && parent ? sourceTitle(parent) : 'New thread'))
-  const selectedModel = discussion?.model ?? chat?.model
-  const start = resolved && canReply && (listing || chat || discussion) && (
+  const title = listing ? 'Threads' : (discussion?.name ?? (discussion && parent ? sourceTitle(parent) : 'New thread'))
+  const selectedModel = discussion?.model
+  const start = resolved && canReply && (listing || discussion) && (
     <button
       type="button"
       className={headerButton}
@@ -150,7 +148,7 @@ function ThreadPanelContent({ model }: { model: ThreadModel }) {
               }
             />
           )}
-          {editing && chat ? (
+          {editing && childId ? (
             <input
               autoFocus
               aria-label="Thread title"
@@ -166,7 +164,7 @@ function ThreadPanelContent({ model }: { model: ThreadModel }) {
               }}
               onBlur={(e) => {
                 const next = e.currentTarget.value.trim()
-                if (next) void model.side.rename(chat.id, next).catch(() => toast.error('Could not rename thread.'))
+                if (next) void model.side.rename(childId, next).catch(() => toast.error('Could not rename thread.'))
                 setEditing(false)
               }}
             />
@@ -176,7 +174,7 @@ function ThreadPanelContent({ model }: { model: ThreadModel }) {
             </h2>
           )}
           {!editing && selectedModel && <ModelHint model={selectedModel} />}
-          {canReply && chat && !editing && (
+          {canReply && childId && !editing && (
             <HeaderAction label="Rename thread" icon={<Pencil />} onClick={() => setEditing(true)} />
           )}
           <div className="flex-1" />
@@ -192,7 +190,6 @@ function ThreadPanelContent({ model }: { model: ThreadModel }) {
           sourceError={source.isError}
           discussionId={view.id}
           childId={childId || undefined}
-          chat={chat}
         />
       ) : (
         <>
@@ -209,9 +206,9 @@ function ThreadPanelContent({ model }: { model: ThreadModel }) {
             </label>
           )}
           <div className="min-h-0 overflow-y-auto p-3">
-            {model.humanError && !parent && (
+            {model.threadError && !parent && (
               <p role="alert">
-                Could not load threads. <button onClick={() => void model.retryHuman()}>Retry</button>
+                Could not load threads. <button onClick={() => void model.retryThreads()}>Retry</button>
               </p>
             )}
             {page.isError && (

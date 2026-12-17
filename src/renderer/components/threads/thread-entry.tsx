@@ -1,10 +1,10 @@
 import type { Citations } from '@shared/lib/utils/citations'
 import type { Mention } from '@shared/lib/utils/mentions'
-import { MarkdownBlock, PROSE_CLASS } from '@renderer/components/messages/message-item'
+import { MarkdownBlock, PROSE_CLASS, SentAgo } from '@renderer/components/messages/message-item'
 import { SentAttachmentChip } from '@renderer/components/messages/sent-attachment-chip'
 import { AttachedImages } from '@renderer/components/messages/attached-images'
 import { isPreviewableImage } from '@renderer/lib/file-types'
-import { formatMessageTimeExact, formatShortAgo } from '@renderer/lib/message-time'
+import { MessageErrorBoundary } from '../messages/message-error-boundary'
 import { UserAvatar } from '@renderer/components/ui/user-avatar'
 import type { ThreadPerson } from '@shared/lib/session-threads/thread-schema'
 import { AgentFace } from '../agents/agent-face'
@@ -48,7 +48,6 @@ export function ThreadEntry({
   agentSlug: string
   testId: string
 }) {
-  const at = new Date(createdAt)
   const fileChips = files.filter((path) => !isPreviewableImage(path))
   const images = files.filter(isPreviewableImage)
   return (
@@ -57,13 +56,9 @@ export function ThreadEntry({
       <div className="min-w-0 flex-1">
         <div className="flex items-baseline gap-2">
           <span className="truncate text-sm font-medium text-foreground">{person.name}</span>
-          <time
-            className="shrink-0 text-xs text-muted-foreground"
-            dateTime={at.toISOString()}
-            title={formatMessageTimeExact(at)}
-          >
-            {formatShortAgo(at)}
-          </time>
+          <span className="shrink-0 text-xs">
+            <SentAgo date={createdAt} />
+          </span>
         </div>
         {text && (
           <div
@@ -74,7 +69,9 @@ export function ThreadEntry({
             data-session={quoteSource?.session}
             data-thread={quoteSource?.thread}
           >
-            <MarkdownBlock text={text} agentSlug={agentSlug} mentions={mentions} citations={citations} />
+            <MessageErrorBoundary kind="message" raw={text} itemId={quoteSource?.id}>
+              <MarkdownBlock text={text} agentSlug={agentSlug} mentions={mentions} citations={citations} />
+            </MessageErrorBoundary>
           </div>
         )}
         {fileChips.length > 0 && (

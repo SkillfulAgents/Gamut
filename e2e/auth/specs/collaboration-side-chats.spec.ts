@@ -6,6 +6,20 @@ import { timestampedUploadNamePattern } from '../../helpers/upload-filename'
 import { randomUUID } from 'node:crypto'
 import { test, expect, type APIRequestContext, type Browser, type BrowserContext, type Page } from '@playwright/test'
 import { AppPage } from '../../pages/app.page'
+
+async function joinedThreads(actor: APIRequestContext, path: string) {
+  const response = await actor.get(path + '/threads')
+  expect(response.ok()).toBeTruthy()
+  const { threads } = await response.json() as { threads: {
+    discussionId: string
+    childId?: string
+    agentUnreadCount?: number
+    lastAgentMessageUuid?: string
+    replyCount: number
+  }[] }
+  return threads.flatMap(thread => thread.childId ? [{ ...thread, childId: thread.childId }] : [])
+}
+
 interface Person {
   id: string
   name: string
@@ -93,13 +107,13 @@ test('teammates open an agent reply, send and share a scoped side chat', async (
         if (r.status() >= 400 && r.url().includes('/sessions/')) errors.push(r.status() + ' ' + r.url())
       })
     }
-    const start = page.getByTestId('start-side-chat').first()
+    const start = page.getByTestId('message-assistant').first().getByTestId('reply-in-thread')
     await start.hover()
     await start.click()
     const panel = page.getByTestId('side-panel')
     const input = panel.getByTestId('thread-reply-input')
     await expect(input).toBeVisible()
-    expect((await (await page.request.get(root)).json()).chats).toEqual([])
+    expect((await joinedThreads(page.request, path))).toEqual([])
     await expect(panel.getByRole('heading', { name: 'New thread' })).toBeVisible()
     await expect(input.locator('[data-chip]')).toContainText(agent.name)
     await expect(panel.getByTestId('send-button')).toBeDisabled()
@@ -107,16 +121,16 @@ test('teammates open an agent reply, send and share a scoped side chat', async (
     await input.press('Enter')
     await expect(panel.getByTestId('thread-reply')).toContainText('measure activation')
     await expect(panel.getByTestId('thread-agent-reply')).toHaveCount(0)
-    expect((await (await page.request.get(root)).json()).chats).toEqual([])
+    expect((await joinedThreads(page.request, path))).toEqual([])
     await panel.getByRole('button', { name: 'Thread model' }).hover()
     await expect(page.getByText('Inherited from main when this thread started.').first()).toBeVisible()
     await page.keyboard.press('Escape')
-    await expect(panel.getByTestId('start-side-chat')).toHaveCount(0)
+    await expect(panel.getByTestId('reply-in-thread')).toHaveCount(0)
     await expect(panel).not.toContainText('Draft the launch plan')
     await expect(panel).not.toContainText('New request:')
-    await expect(other.getByTestId('side-chat-count')).toHaveCount(1)
-    await expect(other.getByTestId('side-chat-count')).toHaveText(/1 thread/)
-    await other.getByTestId('side-chat-count').click()
+    await expect(other.getByTestId('thread-summary')).toHaveCount(1)
+    await expect(other.getByTestId('thread-summary')).toHaveText(/1 thread/)
+    await other.getByTestId('thread-summary').click()
     const second = other.getByTestId('side-panel')
     await expect(second.getByTestId('thread-reply')).toContainText(west.name.split(' ')[0])
     await expect(second.getByRole('button', { name: /Model and effort/ })).toHaveCount(0)
@@ -175,11 +189,11 @@ test('teammates open an agent reply, send and share a scoped side chat', async (
       await input.hover()
     }
     await page.emulateMedia({ colorScheme: 'light' })
-    const linked = (await (await page.request.get(root)).json()).chats[0]
-    const { messages } = await (await page.request.get(root + '/' + linked.id + '/messages')).json()
+    const linked = (await joinedThreads(page.request, path))[0]
+    const { messages } = await (await page.request.get(root + '/' + linked.childId + '/messages')).json()
     expect(messages).toHaveLength(2)
     const lookback = await page.request.get(
-      '/api/x-agent/sessions/' + linked.id + '/side-chat-references/' + messages[0].id,
+      '/api/x-agent/sessions/' + linked.childId + '/side-chat-references/' + messages[0].id,
       {
         headers: { Authorization: 'Bearer ' + proxyTokenFor(agent.slug) },
       },
@@ -213,11 +227,11 @@ test('teammates open an agent reply, send and share a scoped side chat', async (
     expect(await liveTurns()).toHaveLength(4)
     // Following a notification must open the drawer once, even while the
     // router is still removing the consumed target from the URL.
-    const child = (await (await page.request.get(root)).json()).chats[0]
+    const child = (await joinedThreads(page.request, path))[0]
     const target = {
       agentSlug: agent.slug,
-      sessionId: child.id,
-      messageUuid: child.lastMessageUuid,
+      sessionId: child.childId,
+      messageUuid: child.lastAgentMessageUuid!,
       threadTarget: { kind: 'agent' as const, parentSessionId: sessionId },
     }
     expect(target.messageUuid).toBeTruthy()
@@ -245,7 +259,7 @@ test('teammates open an agent reply, send and share a scoped side chat', async (
         if (url.includes('/side-chats/' + id + '/messages')) await ready
         return original(input, init)
       }
-    }, child.id as string)
+    }, child.childId)
     await page.goto(push.notification.navigate)
     await expect(panel.getByText('Load earlier replies', { exact: true })).toBeEnabled()
     await page.evaluate(() => window.dispatchEvent(new Event('resume-agent')))
@@ -258,14 +272,14 @@ test('teammates open an agent reply, send and share a scoped side chat', async (
     await input.fill('What should we measure next?')
     await input.press('Enter')
     await expect(second.getByTestId('thread-agent-reply')).toHaveCount(2, { timeout: 15000 })
-    const next = (await (await page.request.get(root + '/' + linked.id + '/messages')).json()).messages
+    const next = (await (await page.request.get(root + '/' + linked.childId + '/messages')).json()).messages
     expect(next).toHaveLength(4)
     const updated = await liveTurns()
     expect(updated).toHaveLength(6)
     expect(updated.at(-2)?.text).toBe('What should we measure next?')
     expect(updated.at(-1)?.uuid).toBe(next[3].id)
     const context = await page.request.get(
-      '/api/x-agent/sessions/' + linked.id + '/side-chat-references/' + next[2].id,
+      '/api/x-agent/sessions/' + linked.childId + '/side-chat-references/' + next[2].id,
       {
         headers: { Authorization: 'Bearer ' + proxyTokenFor(agent.slug) },
       },
@@ -284,7 +298,7 @@ test('teammates open an agent reply, send and share a scoped side chat', async (
     await expect(second).toHaveCount(0, { timeout: 10000 })
     await expect(other.getByText('Include a baseline.')).toHaveCount(0)
     await other.goto('/agents/' + agent.slug + '/sessions/' + sessionId)
-    await expect(other.getByTestId('side-chat-count')).toHaveCount(0)
+    await expect(other.getByTestId('thread-summary')).toHaveCount(0)
     await expect(other.getByText('Include a baseline.')).toHaveCount(0)
   } finally {
     await Promise.all(contexts.map((c) => c.close()))
@@ -329,14 +343,6 @@ test('independent identities, concurrent starts, receipts and revoked access', a
       await expect.poll(linked).toBeTruthy()
       return { id: (await linked())!, replayed: res.status() === 200, discussion }
     }
-    const rows = async (actor: APIRequestContext, suffix = '') =>
-      (await (await actor.get(root + suffix)).json()).chats as {
-        id: string
-        discussionId: string
-        unreadCount: number
-        lastMessageUuid: string
-        replyCount: number
-      }[]
     const ids = new Set<string>()
     const iterations = Number(process.env.SIDE_CHAT_RACES ?? 1)
     // Simulate a lost response after the server accepted the operation.
@@ -403,28 +409,25 @@ test('independent identities, concurrent starts, receipts and revoked access', a
       }
     }
     expect(ids.size).toBe(iterations * 2)
-    const indexed = await rows(c, '?limit=100')
-    expect(indexed.length).toBe(Math.min(100, ids.size))
-    if (ids.size > 100) {
-      const rest = await rows(c, '?limit=100&cursor=' + indexed.at(-1)!.id)
-      expect(new Set([...indexed, ...rest].map((row) => row.id))).toEqual(ids)
-    }
-    const id = indexed[0].id,
-      child = root + '/' + id
-    const row = async (actor: APIRequestContext) => (await rows(actor, '?limit=100')).find((r) => r.id === id)!
-    await expect.poll(async () => (await row(a)).replyCount).toBe(1)
-    const cutoff = (await row(a)).lastMessageUuid
-    expect((await a.post(child + '/read', { data: { throughMessageUuid: cutoff } })).ok()).toBeTruthy()
-    expect((await row(a)).unreadCount).toBe(0)
-    expect((await row(b)).unreadCount).toBeGreaterThan(0)
-    expect((await row(c)).unreadCount).toBeGreaterThan(0)
-    expect((await b.post(child + '/typing', { data: {} })).ok()).toBeTruthy()
+    const indexed = await joinedThreads(c, path)
+    expect(new Set(indexed.map(row => row.childId))).toEqual(ids)
+    const id = indexed[0].childId
+    const child = root + '/' + id
+    const row = async (actor: APIRequestContext) => (await joinedThreads(actor, path)).find(r => r.childId === id)!
+    await expect.poll(async () => (await row(a)).replyCount).toBe(2)
+    const cutoff = (await row(a)).lastAgentMessageUuid
+    expect((await a.post(path + '/threads/' + indexed[0].discussionId + '/read', { data: { throughAgentMessageUuid: cutoff } })).ok()).toBeTruthy()
+    expect((await row(a)).agentUnreadCount).toBe(0)
+    expect((await row(b)).agentUnreadCount).toBeGreaterThan(0)
+    expect((await row(c)).agentUnreadCount).toBeGreaterThan(0)
+    const actionBase = endpoint + '/sessions/' + id
+    expect((await b.post(actionBase + '/typing', { data: {} })).status()).toBe(404)
     for (const suffix of ['/messages', '/raw-log', '/stream', '/side-chats', '/threads']) {
       expect((await b.get(endpoint + '/sessions/' + id + suffix, { timeout: 5000 })).status()).toBe(404)
     }
     for (const suffix of ['', '/messages', '/typing', '/interrupt', '/answer-question', '/upload-file']) {
       expect([403, 404]).toContain(
-        (await c.post(suffix ? child + suffix : root, { data: { content: 'Denied' } })).status(),
+        (await c.post(suffix ? actionBase + suffix : root, { data: { content: 'Denied' } })).status(),
       )
     }
     expect([403, 404]).toContain((await c.patch(child, { data: { name: 'Denied' } })).status())
@@ -454,8 +457,8 @@ test('independent identities, concurrent starts, receipts and revoked access', a
     const sent = await latest()
     expect(sent.find((m) => m.content.text?.includes('Additional owner turn'))?.sender?.id).toBe(west.id)
     expect(sent.find((m) => m.content.text?.includes('Additional teammate turn'))?.sender?.id).toBe(graham.id)
-    await expect.poll(async () => (await row(a)).lastMessageUuid).not.toBe(cutoff)
-    expect((await a.post(child + '/read', { data: { throughMessageUuid: cutoff } })).status()).toBe(409)
+    await expect.poll(async () => (await row(a)).lastAgentMessageUuid).not.toBe(cutoff)
+    expect((await a.post(path + '/threads/' + indexed[0].discussionId + '/read', { data: { throughAgentMessageUuid: cutoff } })).status()).toBe(409)
     const share = async (discussionId: string) =>
       a.post(path + '/messages', {
         data: { content: 'Review this discussion', sideChatReference: { version: 2, discussionId } },
@@ -546,7 +549,7 @@ test('side chat tools, queue cancellation and stop stay in the drawer while main
     await openSession(page, agent.slug, sessionId)
     await expect(page.getByTestId('message-assistant').first()).toBeVisible()
     const main = page.getByTestId('message-input').first()
-    await page.getByTestId('start-side-chat').first().click()
+    await page.getByTestId('message-assistant').first().getByTestId('reply-in-thread').click()
     const panel = page.getByTestId('side-panel')
     const input = panel.getByTestId('thread-reply-input')
     const send = async (text: string) => {
@@ -564,8 +567,10 @@ test('side chat tools, queue cancellation and stop stay in the drawer while main
     const answered = page.waitForResponse((r) => r.url().endsWith('/answer-question'))
     await slot.getByTestId('question-submit-btn').click()
     const result = await answered
-    const root = endpoint + '/sessions/' + sessionId + '/side-chats/'
-    expect(result.url()).toContain(root)
+    const root = new URL(result.url()).pathname.replace(/\/answer-question$/, '')
+    const childId = root.split('/').at(-1)
+    expect(root).toBe(endpoint + '/sessions/' + childId)
+    expect(childId).not.toBe(sessionId)
     expect(result.ok()).toBeTruthy()
     await expect(slot).toHaveCount(0)
     await expect(panel.getByTestId('stop-button')).toHaveCount(0)
@@ -577,7 +582,7 @@ test('side chat tools, queue cancellation and stop stay in the drawer while main
     const token = proxyTokenFor(agent.slug)
     const lookup = page.request.post('/api/x-agent/list', {
       headers: { Authorization: 'Bearer ' + token },
-      data: { _callerSessionId: result.url().split(root)[1].split('/')[0] },
+      data: { _callerSessionId: childId },
     })
     const card = panel.getByTestId('xagent-review-request')
     await expect(card).toBeVisible()
@@ -592,7 +597,7 @@ test('side chat tools, queue cancellation and stop stay in the drawer while main
     // Drop the renderer cache. The owner's queue controls must come back
     // from the saved discussion, including when the child was already busy.
     await page.reload()
-    await page.getByTestId('side-chat-count').first().click()
+    await page.getByTestId('thread-summary').first().click()
     await main.fill('Unsent main draft')
     const cancelled = page.waitForResponse(
       (r) => r.request().method() === 'DELETE' && r.url().includes('/queued-messages/'),
@@ -612,7 +617,7 @@ test('side chat tools, queue cancellation and stop stay in the drawer while main
     })
     await expect(panel).not.toContainText('Finished the slow work.')
     await page.reload()
-    await page.getByTestId('side-chat-count').first().click()
+    await page.getByTestId('thread-summary').first().click()
     await expect(panel.getByTestId('thread-cancelled')).toHaveText('Agent request canceled')
     await expect(panel.getByTestId('thread-reply').last()).toContainText('Cancel this message before pickup after turn')
     await expect(panel.getByTestId('cancel-queued-message')).toHaveCount(0)
@@ -637,7 +642,7 @@ test('a teammate can interrupt a shared run and loses the open thread on revocat
     } = await setupTeam(browser, page, baseURL, contexts, ['Owner', 'Member', 'Outside'])
     const other = await member.context.newPage()
     await Promise.all([page, other].map((tab) => openSession(tab, agent.slug, sessionId)))
-    await page.getByTestId('start-side-chat').first().click()
+    await page.getByTestId('message-assistant').first().getByTestId('reply-in-thread').click()
     const panel = page.getByTestId('side-panel')
     const peer = other.getByTestId('side-panel')
     const input = panel.getByTestId('thread-reply-input')
@@ -647,12 +652,14 @@ test('a teammate can interrupt a shared run and loses the open thread on revocat
       await expect(panel.getByTestId('stop-button')).toBeVisible()
     }
     await send('Please work very slowly on the side report')
-    await other.getByTestId('side-chat-count').click()
+    await other.getByTestId('thread-summary').click()
     const stopped = other.waitForResponse((r) => r.url().endsWith('/interrupt'))
     await peer.getByTestId('stop-button').click()
     const response = await stopped
     expect(response.ok()).toBeTruthy()
-    expect(response.url()).toContain('/side-chats/')
+    const childId = new URL(response.url()).pathname.split('/').at(-2)
+    expect(childId).not.toBe(sessionId)
+    expect(response.url()).toContain(endpoint + '/sessions/' + childId + '/interrupt')
     await expect(panel.getByTestId('stop-button')).toHaveCount(0)
     await expect(peer.getByTestId('stop-button')).toHaveCount(0)
 
@@ -660,17 +667,22 @@ test('a teammate can interrupt a shared run and loses the open thread on revocat
     await expect(peer.getByTestId('stop-button')).toBeVisible()
     expect((await page.request.delete(endpoint + '/access/' + member.id)).ok()).toBeTruthy()
     await expect(peer).toHaveCount(0, { timeout: 10000 })
-    const transcript = response.url().replace(/interrupt$/, 'messages')
+    const transcript = endpoint + '/sessions/' + sessionId + '/side-chats/' + childId + '/messages'
     expect([403, 404]).toContain((await other.request.get(transcript)).status())
     await expect(panel).toContainText('Finished the slow work.', { timeout: 20000 })
     await expect(other.getByText('Finished the slow work.')).toHaveCount(0)
 
-    // Reload the open drawer under a different signed-in account.
-    await page.context().clearCookies()
-    await page.context().addCookies(await outsider.context.cookies())
+    // Switch accounts without a signed-out interval where the open app
+    // can redirect to login before the new session is established.
+    const switched = await page.request.post('/api/auth/sign-in/email', {
+      headers: { Origin: new URL(page.url()).origin },
+      data: { email: outsider.email, password: 'CollaborationTesting123!' },
+    })
+    expect(switched.ok()).toBeTruthy()
+    expect((await switched.json()).user.id).toBe(outsider.id)
     await page.reload()
     await expect
-      .poll(async () => (await (await page.request.get('/api/auth/get-session')).json()).user.id)
+      .poll(async () => (await (await page.request.get('/api/auth/get-session')).json())?.user?.id)
       .toBe(outsider.id)
     expect([403, 404]).toContain((await page.request.get(transcript)).status())
     await expect(panel).toHaveCount(0)
@@ -699,6 +711,10 @@ test('one Reply action, selectable agent mentions, separate siblings and a stabl
     await input.press('Backspace')
     await input.press('Backspace')
     await expect(input.locator('[data-chip]')).toHaveCount(0)
+    await input.fill(['sk-', 'SyntheticOnly0123456789ABCDEfGHIjklmnop'].join(''))
+    await expect(panel.getByRole('button', { name: 'Send securely to the agent' })).toBeVisible()
+    await panel.getByRole('button', { name: 'Dismiss key suggestion' }).click()
+    await input.fill('')
     await input.pressSequentially('First discussion')
     await input.press('Enter')
     await expect(panel.getByTestId('thread-reply')).toHaveCount(1)
@@ -726,7 +742,7 @@ test('one Reply action, selectable agent mentions, separate siblings and a stabl
     await panel.getByTestId('thread-row').filter({ hasNotText: 'First discussion' }).click()
     await expect(input).toHaveText('Draft for the team')
     await expect(input.locator('[data-chip]')).toHaveCount(0)
-    await expect(answer.getByTestId('side-chat-count')).toContainText('2 threads')
+    await expect(answer.getByTestId('thread-summary')).toContainText('2 threads')
     await panel.getByRole('button', { name: 'Thread model' }).focus()
     await expect(page.getByText('Inherited from main when this thread started.').first()).toBeVisible()
     await page.keyboard.press('Escape')
@@ -738,7 +754,7 @@ test('one Reply action, selectable agent mentions, separate siblings and a stabl
     await expect(panel).not.toContainText('Second discussion')
     await expect(input.locator('[data-chip]')).toHaveCount(0)
     const path = endpoint + '/sessions/' + sessionId
-    expect((await (await page.request.get(path + '/side-chats')).json()).chats).toHaveLength(1)
+    expect(await joinedThreads(page.request, path)).toHaveLength(1)
     expect((await (await page.request.get(path + '/threads')).json()).threads).toHaveLength(2)
   } finally {
     await Promise.all(contexts.map((c) => c.close()))
@@ -782,12 +798,12 @@ test('retrying a file-only invitation after a lost response keeps one request ac
     expect(original.invokeAgent).toBe(true)
     await expect(panel.getByTestId('thread-agent-reply')).toHaveCount(1, { timeout: 15000 })
     await panel.getByRole('button', { name: 'Close thread panel' }).click()
-    await answer.getByTestId('side-chat-count').click()
+    await answer.getByTestId('thread-summary').click()
     expect(await loseResponse()).toEqual({ ...original, recoverRequest: true })
     expect(statuses).toEqual([201, 200])
 
     await page.reload()
-    await answer.getByTestId('side-chat-count').click()
+    await answer.getByTestId('thread-summary').click()
     await attach()
     const retry = page.waitForResponse(res => res.url().endsWith('/replies') && res.request().method() === 'POST')
     await input.press('Enter')
@@ -798,5 +814,58 @@ test('retrying a file-only invitation after a lost response keeps one request ac
     await expect(panel.getByTestId('thread-agent-reply')).toHaveCount(1)
   } finally {
     await Promise.all(contexts.map(context => context.close()))
+  }
+})
+
+test('keeps the reading position when a teammate replies during a slow history load', async ({ browser, page, baseURL }) => {
+  test.setTimeout(90_000)
+  const contexts: BrowserContext[] = []
+  try {
+    const { people, agent, endpoint, sessionId } = await setupTeam(browser, page, baseURL, contexts, ['Alex', 'Maya'])
+    const parent = endpoint + '/sessions/' + sessionId
+    const source = async () => {
+      const messages = await (await page.request.get(parent + '/messages')).json() as { type: string; id: string }[]
+      return messages.find(row => row.type === 'user')?.id
+    }
+    await expect.poll(source).toBeTruthy()
+    const anchorMessageUuid = await source()
+    const discussionId = randomUUID()
+    const path = parent + '/threads/' + discussionId
+    const send = async (index: number, sequence: number) => {
+      const response = await people[index].context.request.post(path + '/replies', {
+        data: { requestId: sequence ? randomUUID() : discussionId, anchorMessageUuid, text: 'Update ' + sequence },
+      })
+      expect(response.ok()).toBeTruthy()
+    }
+    for (let i = 0; i < 55; i++) await send(0, i)
+    await openSession(page, agent.slug, sessionId)
+    await page.getByTestId('thread-summary').click()
+    const tray = page.getByTestId('thread-tray')
+    const earlier = tray.getByRole('button', { name: 'Load earlier replies' })
+    await earlier.scrollIntoViewIfNeeded()
+    const row = tray.getByText('Update 7', { exact: true })
+    await expect(row).toBeInViewport()
+    const top = () => row.evaluate(el => el.getBoundingClientRect().top)
+    const before = await top()
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    await page.route('**' + path + '?before=*', async route => {
+      await gate
+      await route.continue()
+    }, { times: 1 })
+    const fetching = page.waitForRequest(request => request.url().includes(path + '?before='))
+    await earlier.click()
+    await fetching
+    try {
+      await send(1, 55)
+    } finally {
+      release()
+    }
+    await expect(tray.getByText('Update 55', { exact: true })).toHaveCount(1)
+    await expect(tray.getByText('Update 0', { exact: true })).toHaveCount(1)
+    await expect(tray.getByTestId('thread-reply')).toHaveCount(56)
+    await expect.poll(async () => Math.abs((await top()) - before)).toBeLessThan(2)
+  } finally {
+    for (const context of contexts) await context.close()
   }
 })

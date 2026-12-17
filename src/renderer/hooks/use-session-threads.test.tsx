@@ -66,7 +66,7 @@ it('prepends older pages and acknowledges only the visible cutoff without refetc
     await waitFor(() => expect(result.current.data.data?.map((row) => row.id)).toEqual(['first', 'second', 'third']))
     expect(result.current.data.hasPreviousPage).toBe(false)
     await act(async () => {
-      await result.current.read.mutateAsync({ discussionId: 'discussion', throughReplyId: 'third' })
+      await result.current.read.mutateAsync({ discussionId: 'discussion', cursor: { throughReplyId: 'third' } })
     })
     await waitFor(() => expect(result.current.summary?.unreadCount).toBe(0))
     expect(reads).toEqual([JSON.stringify({ throughReplyId: 'third' })])

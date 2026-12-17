@@ -22,7 +22,7 @@ export function ReplyInMain({ sessionId, discussionId, title, onShared }: ReplyI
       className="mx-3 mt-1 flex shrink-0 items-center gap-1.5 self-end rounded-md px-1.5 py-1 text-xs text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:bg-muted"
       type="button"
       onClick={attach}
-      data-testid="thread-share-with-agent"
+      data-testid="reply-in-main"
     >
       <Forward className="size-3.5" />
       Reply in main
