@@ -25,7 +25,9 @@ const userIdSchema = z.string().min(1).max(200)
 /** `session_threads.tagged_user_ids`: who the parent message tagged. */
 export const sessionThreadTaggedSchema = z.array(userIdSchema).max(100)
 
-const invocationStatus = z.enum(['pending', 'uncertain', 'delivered', 'failed', 'cancelled'])
+export const THREAD_INVOCATION_STATUSES = ['pending', 'uncertain', 'delivered', 'queued', 'failed', 'cancelled'] as const
+// A queued request is exposed as delivered with a cancellable queuedUuid.
+const invocationStatus = z.enum(THREAD_INVOCATION_STATUSES).exclude(['queued'])
 export type ThreadInvocationStatus = z.infer<typeof invocationStatus>
 
 export const threadReplyBodySchema = z.object({
@@ -77,6 +79,10 @@ export const threadReplySchema = z.object({
 export type ThreadReply = z.infer<typeof threadReplySchema>
 
 export const threadAnchorSchema = z.object({
+  /** Included in unreadCount. Only human replies advance the SQL read cursor. */
+  agentUnreadCount: z.number().int().nonnegative().optional(),
+  lastAgentMessageUuid: z.string().optional(),
+  name: z.string().optional(),
   discussionId: z.string(),
   anchorMessageUuid: z.string(),
   childId: z.string().optional(),
@@ -99,7 +105,12 @@ export type ThreadSummary = z.infer<typeof threadSummarySchema>
 export const threadSummariesResponseSchema = z.object({ threads: z.array(threadAnchorSchema) })
 export const threadRepliesResponseSchema = z.object({ replies: z.array(threadReplySchema), before: z.string().nullable() })
 export const threadReplyQuerySchema = z.object({ before: z.uuid().optional() })
-export const threadReadBodySchema = z.object({ throughReplyId: z.uuid() })
+// Each visible row advances only its own side of the mixed history.
+export const threadReadBodySchema = z.union([
+  z.strictObject({ throughReplyId: z.uuid() }),
+  z.strictObject({ throughAgentMessageUuid: z.uuid() }),
+])
+export type ThreadReadBody = z.infer<typeof threadReadBodySchema>
 
 /** The session stream event that tells every viewer a thread changed. */
 export const THREAD_REPLIES_UPDATED_EVENT = 'thread_replies_updated'

@@ -1,5 +1,5 @@
-import { childTranscriptReader, readChildPage, recordSideChatRead } from './side-chat-activity'
-import { sessionLifecycleKey } from '@shared/lib/services/side-chat-lifecycle'
+import { childTranscriptReader, threadSourceReader, readChildPage } from './side-chat-activity'
+import { retentionGroups, sessionLifecycleKey } from '@shared/lib/services/side-chat-lifecycle'
 import { matchThreadSources, readSideChatContext } from '@shared/lib/services/side-chat-context'
 import pLimit from 'p-limit'
 import { readSessionToolHistory } from '@shared/lib/services/session-tool-history'
@@ -426,42 +426,32 @@ function createSessionOps(
         const metadata = await sessionService.readSessionMetadata(store)
         // A teammate could have replied since the sweep collected its candidates.
         // Ask the host once, under the same locks that guard reply insertion.
-        const protectedIds = new Set(inactiveBefore === undefined ? [] : await host.call('recentlyDiscussedSessions', {
-          agentSlug: slug, sessionIds: [...held.keys()], cutoff: inactiveBefore,
-        }))
-        // Retention applies to the discussion as a whole. A recent, starred,
-        // locked or otherwise ineligible member keeps the entire family.
-        const children = new Map<string, string[]>()
-        for (const [id, { sideChat }] of Object.entries(metadata)) {
-          if (!sideChat) continue
-          const siblings = children.get(sideChat.parentSessionId) ?? []
-          siblings.push(id)
-          children.set(sideChat.parentSessionId, siblings)
-        }
-        for (const [parent, token] of held) {
-          if (metadata[parent]?.sideChat) continue
-          const group = [...(children.get(parent) ?? []), parent]
-          if (group.every(id => held.has(id) && !protectedIds.has(id) && !metadata[id]?.sideChat?.pending)) {
-            // Keep each delivery queue through unlink. Release every process
-            // before removing any transcript, so a busy child leaves all intact.
-            const remove = async (index: number): Promise<void> => {
-              const id = group[index]
-              await live.inDeliveryTurn(id, async () => {
-                if (live.isActive(id) || live.isAwaitingInput(id)) return
-                if (index > 0) return remove(index - 1)
-                for (const member of group) if (!(await release(member))) return
-                for (const member of group) {
-                  const removed = await sessionService.deleteSessionsBatch(store, [member])
-                  if (!removed.length) return
-                  deleted.push(member)
-                  await forget(member)
-                }
-              })
-            }
-            await remove(group.length - 1)
+        const candidates = [...held.keys()]
+        const recent = inactiveBefore === undefined ? [] : await host.call('recentlyDiscussedSessions', {
+          agentSlug: slug, sessionIds: candidates, cutoff: inactiveBefore,
+        })
+        for (const group of retentionGroups(candidates, metadata, recent)) {
+          // Keep each delivery queue through unlink. Release every process
+          // before removing any transcript, so a busy child leaves all intact.
+          const remove = async (index: number): Promise<void> => {
+            const id = group[index]
+            await live.inDeliveryTurn(id, async () => {
+              if (live.isActive(id) || live.isAwaitingInput(id)) return
+              if (index > 0) return remove(index - 1)
+              for (const member of group) if (!(await release(member))) return
+              for (const member of group) {
+                const removed = await sessionService.deleteSessionsBatch(store, [member])
+                if (!removed.length) return
+                deleted.push(member)
+                await forget(member)
+              }
+            })
           }
-          state.locks.release(sessionLifecycleKey(parent), token)
-          held.delete(parent)
+          await remove(group.length - 1)
+          for (const id of group) {
+            state.locks.release(sessionLifecycleKey(id), held.get(id)!)
+            held.delete(id)
+          }
         }
         return deleted
       } finally {
@@ -470,7 +460,6 @@ function createSessionOps(
     },
     isSideChat: async (sessionId) => !!(await store.index.get(sessionId))?.meta?.sideChat,
     metadata: (sessionId) => sessionService.getSessionMetadata(store, sessionId),
-    markSideChatRead: (...args) => recordSideChatRead(store, ...args),
     readMetadata: (...args) => sessionService.readSessionMetadata(store, ...args),
     exportMetadata: () => exportSessionMetadata(store),
     ingestMetadataFile: () => ingestSessionMetadataFile(store),
@@ -554,6 +543,7 @@ function createMessageOps(
   const client = async () => state.runtime().getClient()
   const live = state.sessions
   const childFile = childTranscriptReader(store)
+  const threadSource = threadSourceReader(store)
   async function firstChildSend(sessionId: string, parentSessionId: string) {
     const meta = await sessionService.getSessionMetadata(store, sessionId)
     if (!meta?.creationSetup || meta.sideChat?.parentSessionId !== parentSessionId || meta.sideChat.pending ||
@@ -575,10 +565,10 @@ function createMessageOps(
       return result
     },
 
-    sideChatTurns: async (sessionId, parentSessionId, before, through, assistantOnly) => {
+    sideChatTurns: async (sessionId, parentSessionId, through, assistantOnly) => {
       const file = await childTranscript(sessionId, parentSessionId)
       return file?.child
-        ? readChildPage(store, sessionId, file.child.first, before, through, assistantOnly, file.child.offset)
+        ? readChildPage(store, sessionId, file.child.first, through, assistantOnly, file.child.offset)
         : []
     },
     matchThreadSources: (sessionId, anchors, search) =>
@@ -611,7 +601,9 @@ function createMessageOps(
         : sessionService.getSessionMessagesDelta(store, sessionId, opts)
     },
     findLastEntry: (sessionId, query, options) =>
-      sessionService.findLastSessionEntry(store, sessionId, matchesTranscriptQuery(query), options),
+      query.kind === 'message' && options?.endOffset == null
+        ? threadSource(sessionId, query.uuid)
+        : sessionService.findLastSessionEntry(store, sessionId, matchesTranscriptQuery(query), options),
     remove: (sessionId, messageUuid) => sessionService.removeMessage(store, sessionId, messageUuid),
     removeToolCall: (sessionId, toolCallId) => sessionService.removeToolCall(store, sessionId, toolCallId),
     appendAssistant: (...args) => appendAssistantEntry(store, ...args),

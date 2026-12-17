@@ -212,6 +212,12 @@ export type SessionNotification =
       reviewKind: 'api_request' | 'agent_action'
     }
   | {
+      kind: 'thread_message_started'
+      agentSlug: string
+      sessionId: string
+      messageUuid: string
+    }
+  | {
       /** A queued message a Stop discarded: it never ran, so what it notified is taken back. */
       kind: 'message_discarded'
       agentSlug: string

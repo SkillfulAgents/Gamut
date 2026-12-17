@@ -312,7 +312,7 @@ describe('deleting a session', () => {
     await seed(actor, OTHER)
     await seed(actor, THIRD)
     await actor.sessions.updateMetadata(OTHER, {
-      sideChat: { parentSessionId: SESSION, anchorMessageUuid: OTHER, pending: false },
+      sideChat: { parentSessionId: SESSION, anchorMessageUuid: OTHER, discussionId: OTHER, pending: false },
     })
     // A concurrent first send must never wait on, or lose its parent to, the sweep.
     const deleted = await withSessionLifecycle(actor, THIRD, () => actor.sessions.deleteMany([SESSION, THIRD]))
@@ -323,11 +323,23 @@ describe('deleting a session', () => {
     expect(await actor.sessions.deleteMany([SESSION, OTHER])).toEqual([OTHER, SESSION])
   })
 
+  it('rechecks a star added after the retention sweep collected its candidates', async () => {
+    const host = createRecordingHostPort({ recentlyDiscussedSessions: [] })
+    const actor = new LocalAgentActor('agent', { ...deps(), host: host.port })
+    for (const id of [SESSION, OTHER, THIRD]) await seed(actor, id)
+    await actor.sessions.updateMetadata(OTHER, {
+      sideChat: { parentSessionId: SESSION, anchorMessageUuid: OTHER, discussionId: OTHER, pending: false },
+    })
+    await actor.sessions.updateMetadata(SESSION, { starred: true })
+    expect(await actor.sessions.deleteMany([SESSION, OTHER, THIRD], Date.now())).toEqual([THIRD])
+    expect(new Set(await listed(actor))).toEqual(new Set([SESSION, OTHER]))
+  })
+
   it('retains the entire discussion if a child is active, locked, or fails to release', async () => {
     const actor = new LocalAgentActor('agent', deps())
     for (const id of [SESSION, OTHER, THIRD]) await seed(actor, id)
     for (const id of [OTHER, THIRD]) await actor.sessions.updateMetadata(id, {
-      sideChat: { parentSessionId: SESSION, anchorMessageUuid: OTHER, pending: false },
+      sideChat: { parentSessionId: SESSION, anchorMessageUuid: OTHER, discussionId: id, pending: false },
     })
     const sweep = () => actor.sessions.deleteMany([OTHER, THIRD, SESSION])
     expect(await withSessionLifecycle(actor, THIRD, sweep)).toEqual([])

@@ -84,7 +84,7 @@ describe('listSessions visible-list contract', () => {
 
   it('excludes siblings before applying the visible limit and projects only one parent’s metadata', async () => {
     const slug = 'agent-a'
-    const sideChat = { parentSessionId: 'parent', anchorMessageUuid: crypto.randomUUID(), pending: false }
+    const sideChat = { parentSessionId: 'parent', discussionId: crypto.randomUUID(), anchorMessageUuid: crypto.randomUUID(), pending: false }
     await writeTranscript(slug, 'parent', { activityAt: '2026-01-01T00:00:00Z' })
     await writeTranscript(slug, 'child', { activityAt: '2026-01-02T00:00:00Z' })
     await writeMetadata(slug, { parent: { name: 'Main' }, child: { sideChat } })

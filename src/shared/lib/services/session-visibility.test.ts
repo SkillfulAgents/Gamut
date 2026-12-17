@@ -48,7 +48,7 @@ describe('isHiddenAutomatedSession', () => {
 })
 
 it('keeps side chats out of main navigation even though they are interactive user sessions', () => {
-  const meta = { promotedToInteractive: true, sideChat: { parentSessionId: 'parent', anchorMessageUuid: 'answer', pending: false } }
+  const meta = { promotedToInteractive: true, sideChat: { discussionId: crypto.randomUUID(), parentSessionId: 'parent', anchorMessageUuid: 'answer', pending: false } }
   expect(isHiddenAutomatedSession(meta)).toBe(false)
   expect(isHiddenFromMainSessions(meta)).toBe(true)
   expect(isHiddenFromMainSessions({ forkedFromSessionId: 'parent' })).toBe(false)

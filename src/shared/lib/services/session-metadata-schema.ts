@@ -126,12 +126,10 @@ export const sessionMetadataSchema = z
       lastActivity: z.string(),
       preview: z.string().max(200),
     }).optional(),
-    sideChatReadCounts: z.record(z.string(), z.number().int().nonnegative()).optional(),
     sideChat: z.object({
       parentSessionId: z.string().min(1),
       anchorMessageUuid: z.string().uuid(),
-      discussionId: z.string().uuid().optional(),
-      sourceBoundaryUuid: z.string().uuid().optional(),
+      discussionId: z.string().uuid(),
       pending: z.boolean(),
       preparing: z.boolean().optional(),
     }).optional(),

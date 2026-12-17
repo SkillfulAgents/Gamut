@@ -4,22 +4,26 @@ import { isAbsentFile, iterateLinesBackward } from './jsonl-files'
 import { parseJsonlLine } from '@shared/lib/utils/file-storage'
 import type { JsonlEntry } from '@shared/lib/types/agent'
 import { childMessage, groupedChildRows, isChildOpening, readSideChatTurns, sideChatTurn, type SideChatTurn, type ThreadThrough } from '@shared/lib/services/side-chat-context'
-import { sideChatActivity, readCount } from '@shared/lib/services/side-chat-activity'
+import { sideChatActivity } from '@shared/lib/services/side-chat-activity'
 
-/** A hint belongs to this actor only. Verify the exact opening row on every
- * read, since retention and deletion can rewrite a transcript in place. */
-export function childTranscriptReader(store: SessionStore) {
+/** Cache only an offset per actor. Re-read and validate the entire row on
+ * every hit because removal and retention can rewrite a transcript in place. */
+function threadRowReader(store: SessionStore) {
   const hints = new Map<string, { offset: number; length: number }>()
-  return async (sessionId: string, first: string, signal?: AbortSignal): Promise<TranscriptFile | undefined> => {
+  return async (sessionId: string, uuid: string, opening: boolean, signal?: AbortSignal) => {
     signal?.throwIfAborted()
     const path = transcriptPath(store, sessionId)
-    const at = (offset: number) => ({ path, label: 'thread ' + sessionId, child: { first, offset } })
-    const matches = (line: Buffer) => {
+    const key = JSON.stringify([sessionId, uuid])
+    const match = (line: Buffer, offset: number) => {
       const raw = parseJsonlLine<JsonlEntry>(line)
       const row = raw && normalizeQueuedCommandEntry(raw)
-      return row?.type === 'user' && isChildOpening(row, first) && childMessage(row, first)
+      if (row?.type !== 'user' && row?.type !== 'assistant') return
+      if (opening
+        ? row.type !== 'user' || !isChildOpening(row, uuid) || !childMessage(row, uuid)
+        : row.uuid !== uuid) return
+      return { path, offset, row }
     }
-    const hint = hints.get(first)
+    const hint = hints.get(key)
     if (hint) {
       try {
         const file = await store.files.open(path)
@@ -27,8 +31,10 @@ export function childTranscriptReader(store: SessionStore) {
           const prefix = hint.offset > 0 ? 1 : 0
           const bytes = Buffer.from(await file.readAt(hint.offset - prefix, prefix + hint.length + 1, signal))
           signal?.throwIfAborted()
-          if ((!prefix || bytes[0] === 10) && bytes[prefix + hint.length] === 10 &&
-              matches(bytes.subarray(prefix, prefix + hint.length))) return at(hint.offset)
+          if ((!prefix || bytes[0] === 10) && bytes[prefix + hint.length] === 10) {
+            const found = match(bytes.subarray(prefix, prefix + hint.length), hint.offset)
+            if (found) return found
+          }
         } finally {
           await file.close()
         }
@@ -36,15 +42,30 @@ export function childTranscriptReader(store: SessionStore) {
         if (isAbsentFile(error)) return
         throw error
       }
-      hints.delete(first)
+      hints.delete(key)
     }
-    const needle = Buffer.from(first)
+    const needle = Buffer.from(uuid)
     for await (const { line, offset } of iterateLinesBackward(store.files, path, signal)) {
-      if (!line.includes(needle) || !matches(line)) continue
+      if (!line.includes(needle)) continue
+      const found = match(line, offset)
+      if (!found) continue
       if (hints.size >= 128) hints.delete(hints.keys().next().value!)
-      hints.set(first, { offset, length: line.length })
-      return at(offset)
+      hints.set(key, { offset, length: line.length })
+      return found
     }
+  }
+}
+
+export function threadSourceReader(store: SessionStore) {
+  const find = threadRowReader(store)
+  return async (sessionId: string, uuid: string) => (await find(sessionId, uuid, false))?.row ?? null
+}
+
+export function childTranscriptReader(store: SessionStore) {
+  const find = threadRowReader(store)
+  return async (sessionId: string, first: string, signal?: AbortSignal): Promise<TranscriptFile | undefined> => {
+    const found = await find(sessionId, first, true, signal)
+    if (found) return { path: found.path, label: 'thread ' + sessionId, child: { first, offset: found.offset } }
   }
 }
 
@@ -60,13 +81,12 @@ export function readChildPage(
   store: SessionStore,
   sessionId: string,
   first: string,
-  before?: string,
   through?: ThreadThrough,
   assistantOnly = false,
   verifiedOffset?: number,
 ) {
   return readSideChatTurns(
-    childEntries(store, sessionId, verifiedOffset), first, before, through, assistantOnly, verifiedOffset !== undefined,
+    childEntries(store, sessionId, verifiedOffset), first, through, assistantOnly, verifiedOffset !== undefined,
   )
 }
 
@@ -86,7 +106,7 @@ export async function refreshSideChatActivity(store: SessionStore, sessionId: st
     if (turn.uuid !== prior?.lastMessageUuid && !(opening && prior?.lastMessageUuid === initialMessageUuid)) {
       if (prior && opening) return
       // SQL counts every human reply, including merged runtime deliveries.
-      if (!meta.sideChat.discussionId || turn.type === 'assistant') {
+      if (turn.type === 'assistant') {
         count++
         latest ??= turn
       }
@@ -115,31 +135,4 @@ export async function refreshSideChatActivity(store: SessionStore, sessionId: st
     })
     return
   }
-}
-
-export async function recordSideChatRead(
-  store: SessionStore,
-  sessionId: string,
-  parentSessionId: string,
-  userId: string,
-  throughMessageUuid: string,
-) {
-  let accepted = false
-  await store.index.update(sessionId, (current) => {
-    // This callback can be retried on contention. Revalidate the cursor each time.
-    accepted = false
-    const meta = current?.meta
-    if (
-      !meta?.sideChat ||
-      meta.sideChat.parentSessionId !== parentSessionId ||
-      meta.sideChat.pending ||
-      meta.sideChatActivity?.lastMessageUuid !== throughMessageUuid
-    )
-      return null
-    accepted = true
-    const count = meta.sideChatActivity.replyCount
-    if (readCount(meta, userId) >= count) return null
-    return { ...meta, sideChatReadCounts: { ...meta.sideChatReadCounts, [userId]: count } }
-  })
-  return accepted
 }

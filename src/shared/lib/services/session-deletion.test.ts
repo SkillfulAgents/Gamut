@@ -82,7 +82,7 @@ describe('deleteSessionAndRecords', () => {
 
   it('deletes committed and pending children before the parent, including all host records', async () => {
     actors.sessions.agent.add('pending')
-    const lineage = { parentSessionId: 's1', anchorMessageUuid: crypto.randomUUID() }
+    const lineage = { discussionId: crypto.randomUUID(), parentSessionId: 's1', anchorMessageUuid: crypto.randomUUID() }
     actors.metadata.s2 = { sideChat: { ...lineage, pending: false } }
     actors.metadata.pending = { sideChat: { ...lineage, pending: true } }
     await markSessionUnread('agent', 's2', 'reader')
@@ -95,7 +95,7 @@ describe('deleteSessionAndRecords', () => {
   })
 
   it('leaves the parent available when a child cannot be released and allows retry', async () => {
-    actors.metadata.s2 = { sideChat: { parentSessionId: 's1', anchorMessageUuid: crypto.randomUUID(), pending: false } }
+    actors.metadata.s2 = { sideChat: { discussionId: crypto.randomUUID(), parentSessionId: 's1', anchorMessageUuid: crypto.randomUUID(), pending: false } }
     actors.fail = 's2'
     await expect(deleteSessionAndRecords('agent', 's1')).rejects.toThrow('Could not release')
     expect(actors.sessions.agent).toEqual(new Set(['s1', 's2']))

@@ -180,7 +180,6 @@ export class CloudflareAgentActor implements AgentActor {
     deleteMany: this.rpc('sessions.deleteMany'),
     isSideChat: this.rpc('sessions.isSideChat'),
     metadata: this.rpc('sessions.metadata'),
-    markSideChatRead: this.rpc('sessions.markSideChatRead'),
     readMetadata: this.rpc('sessions.readMetadata'),
     exportMetadata: this.rpc('sessions.exportMetadata'),
     ingestMetadataFile: this.rpc('sessions.ingestMetadataFile'),
