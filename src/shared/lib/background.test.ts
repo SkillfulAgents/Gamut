@@ -5,7 +5,7 @@ import { runInNewContext } from 'vm'
 const captureException = vi.hoisted(() => vi.fn())
 vi.mock('./error-reporting', () => ({ captureException }))
 
-import { background, backgroundInFlight, backgroundSettled, runWithBackground } from './background'
+import { background, backgroundInFlight, backgroundSettled, currentRequest, perRequest, runWithBackground } from './background'
 
 function deferred<T = void>() {
   let resolve!: (value: T) => void
@@ -144,5 +144,20 @@ describe('background', () => {
     expect(backgroundInFlight()).toEqual([])
     expect(settled).toBe(true)
     await settling
+  })
+})
+
+describe('perRequest', () => {
+  it('makes one value per request and shares one outside requests', () => {
+    const values = perRequest(() => new Set<string>())
+    const [a, b] = [{ waitUntil: () => {} }, { waitUntil: () => {} }]
+    expect(values()).toBe(values())
+    expect(currentRequest()).toBeUndefined()
+    runWithBackground(a, () => {
+      expect(currentRequest()).toBe(a)
+      expect(values()).toBe(values())
+      expect(values()).not.toBe(runWithBackground(b, values))
+    })
+    expect(runWithBackground(a, values)).not.toBe(values())
   })
 })

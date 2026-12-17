@@ -1,3 +1,5 @@
+import { currentRequest, type RequestLifetime } from '../background'
+
 const TTL_MS = 15_000
 const MAX_DIRECTORIES = 256
 const MAX_ENTRIES = 8_000
@@ -22,7 +24,7 @@ export class RemoteListingCache<T> {
   constructor(private readonly retainMs = TTL_MS, private readonly limits = { maxDirectories: MAX_DIRECTORIES, maxEntries: MAX_ENTRIES }) {}
 
   private readonly directories = new Map<string, Listing<T>>()
-  private readonly pending = new Map<string, { accountId: string; token: symbol; promise: Promise<T[]> }>()
+  private readonly pending = new Map<string, { accountId: string; token: symbol; request: RequestLifetime | undefined; promise: Promise<T[]> }>()
   private entryCount = 0
 
   private gone(listing: Listing<T>): boolean {
@@ -109,7 +111,9 @@ export class RemoteListingCache<T> {
     const cached = this.cached(key)
     if (cached) return cached
     const pending = this.pending.get(key)
-    if (pending) return pending.promise
+    const request = currentRequest()
+    // On Workers a read another request started fails here once that request ends, so read again instead.
+    if (pending && pending.request === request) return pending.promise
     const token = Symbol()
     const promise = (async () => {
       const readAt = Date.now()
@@ -120,7 +124,7 @@ export class RemoteListingCache<T> {
       // Oversized directories are returned in full, without retaining their data.
       return entries
     })().finally(() => { if (this.pending.get(key)?.token === token) this.pending.delete(key) })
-    this.pending.set(key, { accountId, token, promise })
+    this.pending.set(key, { accountId, token, request, promise })
     return promise
   }
 }
