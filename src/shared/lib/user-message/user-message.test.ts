@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { UserMessage } from '.'
+import { formatChipMarker } from './chip-marker'
+import { citationChipFor } from './citation'
 import { formatUserMessage } from './draft'
 
 describe('UserMessage', () => {
@@ -29,6 +31,23 @@ describe('UserMessage', () => {
     expect(message.mountedFolders[0].containerPath).toBe('/mounts/project')
     expect(message.titleText).toBe(draft.editableText.replace(text, message.presentationString))
     expect(message.toDraft(slug => slug.slice(-3))).toBe(draft.editableText)
+  })
+
+  it('projects one quote into the title, plain text and draft without parsing its contents again', () => {
+    const text = '**@Sam** 〔quote-2〕 [Key saved to .env - FAKE]'
+    const chip = citationChipFor({
+      version: 1, agentSlug: 'piper', sessionId: 's', messageId: 'm',
+      start: 0, end: text.length, text, before: 0, after: 0,
+    })
+    const raw = '[[user:uid|Sam]] review ' + formatChipMarker(chip)
+    const draft = UserMessage.fromDraft(raw, { dictated: true, attachedFiles: ['/uploads/〔quote-1〕.md'] })
+    const sent = draft.toAgentText({ agentSlug: 'piper' })
+    const message = UserMessage.fromAgentText(sent)
+    expect(sent).toContain('〔quote-2〕 own {')
+    expect(message.presentationString).toBe('@Sam review “' + text + '”')
+    expect(message.presentationString).toBe(draft.presentationString)
+    expect(message.titleText).toBe(message.presentationString + '\n\n[Attached files:]\n- /uploads/〔quote-1〕.md')
+    expect(message.toDraft(String)).toBe(draft.editableText)
   })
 
   it('keeps file-only titles and hides dashboard context and its screenshot', () => {

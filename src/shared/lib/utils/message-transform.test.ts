@@ -7,6 +7,12 @@ import {
   TransformedMessage,
 } from './message-transform'
 import { JsonlMessageEntry, JsonlSystemEntry, ContentBlock } from '@shared/lib/types/agent'
+import { appendAttachedFiles } from './attached-files'
+import { appendCitations } from './citations'
+import { appendMentions } from './mentions'
+import { UserMessage } from '../user-message'
+import { readCitation } from '../user-message/citation'
+import { userRequestText } from './user-request-text'
 import { buildOutboundChatNotice } from './outbound-chat-message'
 
 /** Helper to narrow TransformedItem to TransformedMessage in tests */
@@ -277,6 +283,29 @@ describe('transformMessages', () => {
       const result = transformMessages(entries)
 
       expect(asMessage(result[0]).content.text).toBe('First Second')
+    })
+
+    it('scopes quotes, names and uploads to each queued send in a single runtime turn', () => {
+      const send = (id: string, text: string) => appendMentions(
+        appendCitations(appendAttachedFiles('@Sam check 〔quote-1〕', ['/' + id]), new Map([
+          ['〔quote-1〕', { version: 1, agentSlug: 'piper', sessionId: 's', messageId: id,
+            text, start: 0, end: text.length, before: 0, after: 0 }],
+        ])),
+        [{ kind: 'user', id, name: 'Sam' }],
+      )
+      const blocks = [send('a', 'Monday') + '\n', 'Literal 〔quote-1〕\n', send('b', 'Tuesday')]
+      const entry = createUserMessage('c', blocks.map(text => ({ type: 'text', text })), undefined,
+        { mergedSendUuids: ['a', 'b'] })
+      const { content } = asMessage(transformMessages([entry])[0])
+      expect(content.text).toBe(blocks.join(''))
+      expect(userRequestText(entry)).toBe('@Sam check “Monday”\nLiteral 〔quote-1〕\n@Sam check “Tuesday”')
+      const parts = UserMessage.fromContent(content).sends
+      expect(parts.map(send => {
+        const [part] = send.inline.split('〔quote-1〕')
+        return typeof part === 'string' ? undefined : readCitation(part.chip)?.messageId
+      })).toEqual(['a', undefined, 'b'])
+      expect(parts.map(p => p.attachedFiles)).toEqual([['/a'], [], ['/b']])
+      expect(parts.map(p => p.mentions)).toMatchObject([[{ id: 'a' }], [], [{ id: 'b' }]])
     })
 
     it('keeps the ids of queued sends the runtime merged into one user turn', () => {

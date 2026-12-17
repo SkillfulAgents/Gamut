@@ -2972,6 +2972,15 @@ describe('MessageList', () => {
       expect(screen.queryByRole('button', { name: /scroll to bottom/i })).not.toBeInTheDocument()
     })
 
+    it('lands on a cited excerpt without highlighting the entire reply', () => {
+      mockMessagesData.data = [createAssistantMessage({ id: 'reply', content: { text: 'Invite the first group on Monday.' } })]
+      const t = { ...target('reply'), excerpt: true }
+      renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" messageTarget={t} />)
+      expect(t.onSettled).toHaveBeenCalledWith('landed')
+      expect(row('reply')).toBeInTheDocument()
+      expect(row('reply')?.querySelector('.ring-2')).toBeNull()
+    })
+
     it('grows the rendered window to a loaded message above it', () => {
       mockMessagesData.data = rows(305)
       const t = target('m0')

@@ -1,3 +1,4 @@
+import { citationKind } from './citation'
 import { agentKind, userKind } from './mentions'
 import { secretKind } from './secret'
 import type { ChipKind } from './chip-kind'
@@ -7,6 +8,7 @@ import type { ChipKind } from './chip-kind'
 const kinds = {
   user: userKind,
   agent: agentKind,
+  citation: citationKind,
   secret: secretKind,
 } satisfies Record<string, ChipKind>
 
