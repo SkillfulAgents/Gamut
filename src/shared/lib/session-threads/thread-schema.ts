@@ -34,6 +34,8 @@ export type ThreadInvocationStatus = z.infer<typeof invocationStatus>
 export const threadReplyBodySchema = z.object({
   anchorMessageUuid: z.uuid(),
   requestId: z.uuid(),
+  /** A receipt lookup must never create or retry a send. */
+  checkOnly: z.literal(true).optional(),
   recoverRequest: z.literal(true).optional(),
   /** Requests initial participation. The host routes follow-ups from the stored child binding. */
   invokeAgent: z.boolean().optional(),

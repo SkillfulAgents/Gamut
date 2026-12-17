@@ -575,3 +575,31 @@ it('accepts only the visible agent cursor for this viewer, source and bound chil
   const page = await (await get('viewer', '/page', parent)).json()
   expect(page.chats[0]).toMatchObject({ unreadCount: 2 })
 })
+
+it('checks a stored receipt after a tagged member loses access without authorizing another send', async () => {
+  const { agentAcl } = await import('@shared/lib/db/schema')
+  const { eq } = await import('drizzle-orm')
+  const discussion = randomUUID()
+  const body = {
+    requestId: randomUUID(), anchorMessageUuid: parentUuid, invokeAgent: true,
+    text: appendMentions('@Scout check with @viewer', [{ kind: 'user', id: people.viewer.id, name: 'viewer' }]),
+  }
+  invokeAgent.mockResolvedValueOnce('uncertain')
+  expect(await (await reply('west', body, discussion)).json()).toMatchObject({ invocationStatus: 'uncertain' })
+  await backgroundSettled()
+  const removed = await db.db.delete(agentAcl).where(eq(agentAcl.userId, people.viewer.id)).returning()
+  try {
+    invokeAgent.mockClear()
+    triggerThreadReply.mockClear()
+    const check = { ...body, checkOnly: true }
+    expect((await reply('graham', check, discussion)).ok).toBe(false)
+    expect((await reply('west', { ...body, requestId: randomUUID() }, discussion)).status).toBe(400)
+    expect((await reply('west', { ...check, requestId: randomUUID() }, discussion)).ok).toBe(false)
+    expect((await reply('west', check, discussion)).status).toBe(200)
+    expect(invokeAgent).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.anything(), body.requestId, 'check')
+    await backgroundSettled()
+    expect(triggerThreadReply).not.toHaveBeenCalled()
+  } finally {
+    await db.db.insert(agentAcl).values(removed)
+  }
+})
