@@ -417,7 +417,8 @@ export interface SessionOps {
   readMetadata(sideChatsOf?: string): Promise<SessionMetadataMap>
   /** `exportSessionMetadata` — the index in its portable form, as a full export carries it. */
   exportMetadata(): Promise<{
-    metadata: PortableSessionMetadataMap
+    /** Null means the transcript directory could not be read. Omit all history together. */
+    metadata: PortableSessionMetadataMap | null
     transcriptsDir: string
     unregisteredIds: string[]
   }>

@@ -9,7 +9,12 @@ import * as net from 'net'
 import * as os from 'os'
 import * as path from 'path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { perTestDatabase } from '@shared/lib/db/testing/per-test-database'
 import { openZipFromBuffer } from '@shared/lib/utils/zip'
+
+// A full export also reads human thread replies, even for an empty workspace.
+const database = perTestDatabase()
+vi.mock('@shared/lib/db', () => ({ get db() { return database.db } }))
 
 vi.mock('@shared/lib/services/agent-service', () => ({
   adoptAgentIdentityFromWorkspace: vi.fn(),
@@ -242,6 +247,19 @@ describe.runIf(permissionsApply)('what the app may not read', () => {
     expect(files['kept.txt']).toBe('kept')
     expect(problems).toContain('.claude/projects/-workspace/: left out (File is not accessible)')
   })
+})
+
+it('omits all history if the index was inaccessible even if the files are readable again', async () => {
+  const transcriptsDir = '.claude/projects/-workspace'
+  put(transcriptsDir + '/child.jsonl', 'inherited history')
+  put(transcriptsDir + '/child/subagents/agent.jsonl', 'private task')
+  vi.spyOn(agentRegistry.get(slug).sessions, 'exportMetadata').mockResolvedValueOnce({
+    metadata: null, transcriptsDir, unregisteredIds: [],
+  })
+  const { files, problems } = await exported()
+  expect(files['kept.txt']).toBe('kept')
+  expect(Object.keys(files).some(name => name.startsWith(transcriptsDir))).toBe(false)
+  expect(problems).toEqual([transcriptsDir + '/: left out (File is not accessible)'])
 })
 
 describe('a workspace the agent is working in', () => {

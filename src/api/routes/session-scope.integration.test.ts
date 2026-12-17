@@ -63,6 +63,8 @@ vi.mock('@shared/lib/container/container-host', async () => {
 const mockAuthUser = { id: 'test-user-id', name: 'Test User', email: 'test@example.com' }
 vi.mock('../middleware/auth', () => ({
   getRequestDeviceId: () => null,
+  getMeetingParticipant: () => null,
+  getAuthorizedAgentRole: () => 'owner',
   // Deliberately permissive: the agent ACL is NOT what is under test here. The
   // caller is authorized on whatever agent is in the URL — which is exactly the
   // attacker's position in SUP-479.
@@ -101,6 +103,8 @@ vi.mock('@shared/lib/auth/config', () => ({
   getAppBaseUrlFromRequest: () => 'http://localhost:3000',
   getCurrentUserId: () => 'test-user-id',
 }))
+// The long-lived stream repeats the same permissive ACL check as AgentRead.
+vi.mock('@shared/lib/services/agent-acl-role', () => ({ userHasMinRoleOnAgent: async () => true }))
 vi.mock('@shared/lib/auth/mode', () => ({ isAuthMode: () => true }))
 
 vi.mock('@shared/lib/config/settings', () => ({
