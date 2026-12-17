@@ -50,7 +50,22 @@ npx wrangler secret put ANTHROPIC_API_KEY --config src/cf/wrangler.jsonc
 
 A Worker you deploy yourself does not sign in with a Gamut account: that is for deployments
 Gamut Platform manages (`PLATFORM_TOKEN` below). So what Gamut Platform provides is not offered
-there, such as Gamut models, connected accounts through Platform, Gamut drives and webhook triggers.
+there, such as Gamut models, connected accounts through Platform and Gamut drives. It can receive
+webhooks itself (see Webhooks).
+
+## Webhooks
+
+Webhook triggers and the integrations that need webhooks (Slack and Teams over HTTPS, Linear,
+GitHub) receive them through the org's webhook relay. A Worker that Gamut Platform manages uses the
+platform relay. Any Worker can receive them itself instead: in Settings → Webhook Relay, an admin
+chooses "This host" and enters the Worker's own address (`https://agents.example.com`). Deployments
+can set this with the variables below instead, which lock the setting.
+
+The relay runs in the org's task manager object, with the other background services. The Worker
+sends `/hooks/*` there (`src/cf/lib/webhook-inbound.ts`). It opens no port, so Settings shows no
+port, address or URL test. Webhooks waiting for an agent's integration or trigger are kept in that
+object's memory, so a deploy loses those not yet handed over: senders retry what failed. How the
+relay checks and delivers webhooks is in [webhook-relay.md](webhook-relay.md).
 
 ## Update
 
@@ -69,6 +84,7 @@ container through the deploy.
 | `AGENT_RESOURCE_CATALOG` | variable | The resource levels an agent's owner can pick, as a JSON array of `{ id, cpu, memoryMiB, instance, extraCost? }`. The first entry has the id `default`, and each entry needs an `instance` type: an agent's container starts on the instance type of its level. Unset: every agent uses `AGENT_INSTANCE_TYPE`. |
 | `CONTAINER_SNAPSHOT` | variable | A container snapshot agents start from, as JSON (`id`, `name`, `size`). Unset: the image. |
 | `HOST_PUBLIC_URL` | variable | The public URL meeting providers call back, for example `https://agents.example.com`. Without it, meetings are not offered. |
+| `WEBHOOK_RELAY_PROVIDER`, `WEBHOOK_RELAY_PUBLIC_URL` | variables | `local` and the Worker's own address, to receive webhooks at `<address>/hooks/<id>` (see Webhooks). Set, they override Settings → Webhook Relay. |
 | `ANTHROPIC_API_KEY` | secret | A model provider key the wizard and Settings use as "Using environment variable" (see Model provider). |
 | `DEPLOY_TOKEN` | secret | Lets a deploy script call `POST /_deploy/prepare` with `Authorization: Bearer <token>` right after an upload, so the database is migrated before the new code serves a request. The call answers 503 while Cloudflare still runs the previous code; call it again. |
 | `AUTH_PROVIDERS_JSON`, `PLATFORM_TOKEN` | secrets | Only for a deployment that Gamut Platform manages. |

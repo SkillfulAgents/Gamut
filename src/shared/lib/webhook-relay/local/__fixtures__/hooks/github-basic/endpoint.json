@@ -1,0 +1,15 @@
+{
+  "id": "whep_318ee8c2-665e-4e67-8921-b4230d2d2e69",
+  "member_id": "sub_00000000-0000-4000-8000-000000000001",
+  "org_id": "org_00000000-0000-4000-8000-000000000001",
+  "name": "harness: github-basic",
+  "status": "active",
+  "verification": {
+    "algorithm": "hmac-sha256",
+    "encoding": "hex",
+    "header": "x-hub-signature-256",
+    "prefix": "sha256=",
+    "template": "{body}",
+    "secret": "It's a Secret to Everybody"
+  }
+}

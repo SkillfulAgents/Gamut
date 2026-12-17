@@ -1,0 +1,9 @@
+{
+  "id": "whep_eaa66b18-9f67-42fb-8d25-563117bdf3f1",
+  "member_id": "sub_00000000-0000-4000-8000-000000000001",
+  "org_id": "org_00000000-0000-4000-8000-000000000001",
+  "name": "harness: filter-query-param-pass",
+  "status": "active",
+  "verification": null,
+  "filter_exp": "query.env == \"prod\" && body.deploy == \"finished\""
+}

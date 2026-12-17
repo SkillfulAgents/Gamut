@@ -26,6 +26,7 @@ import { InvalidAppRecordError } from '@shared/lib/app-records/errors'
 import { SETTINGS_RECORD_KEY } from '@shared/lib/app-records/record-schemas'
 import { globalInstructionsSchema } from './global-instructions-schema'
 import { mcpServerSettingsSchema, type McpServerSettings } from '../mcp-server/mcp-server-settings-schema'
+import { webhookRelaySettingsSchema, type WebhookRelaySettings } from '../webhook-relay/settings-schema'
 import { requestScopedSettings, settingsWritten } from './settings-request-memo'
 import { readyTeamBrain, teamBrainStoredSchema, type TeamBrainRecord, type TeamBrainStored } from './team-brain-schema'
 import { coerceApiTarget, type ApiTarget } from '@shared/lib/api-target'
@@ -395,6 +396,8 @@ export interface AppSettings {
   teamBrain?: TeamBrainStored
   /** The `/mcp` endpoint's admin switch; absent = the mode's default (`mcp-server/mcp-server-settings.ts`). */
   mcpServer?: McpServerSettings
+  /** The webhook relay an admin chose; absent = the platform relay. `WEBHOOK_RELAY_PROVIDER` overrides it (`webhook-relay/selection.ts`). */
+  webhookRelay?: WebhookRelaySettings
   /**
    * Desktop-only: whether the UI drives this machine or the org's cloud
    * workspace. Main-owned rather than per-renderer so the main window and the
@@ -789,6 +792,13 @@ function mergeLoadedSettings(loaded: Record<string, any>): AppSettings {
       const parsed = mcpServerSettingsSchema.safeParse(loaded.mcpServer)
       if (parsed.success) return parsed.data
       console.warn('Invalid mcpServer in settings; ignoring it')
+      return undefined
+    })(),
+    webhookRelay: (() => {
+      if (loaded.webhookRelay === undefined) return undefined
+      const parsed = webhookRelaySettingsSchema.safeParse(loaded.webhookRelay)
+      if (parsed.success) return parsed.data
+      console.warn('Invalid webhookRelay in settings; ignoring it')
       return undefined
     })(),
   }

@@ -7,6 +7,7 @@ import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
 import * as schema from '../db/schema'
+import { appRecordEndpointStore } from '../webhook-relay/local/endpoint-store'
 
 let testDir: string
 let testDb: ReturnType<typeof drizzle>
@@ -57,6 +58,32 @@ describe('webhook-trigger-service', () => {
     vi.useRealTimers()
     testSqlite?.close()
     await fs.promises.rm(testDir, { recursive: true, force: true })
+  })
+
+  it('shows the current public URL for local endpoints without rewriting platform URLs', async () => {
+    vi.stubEnv('WEBHOOK_RELAY_PROVIDER', 'local')
+    vi.stubEnv('WEBHOOK_RELAY_PUBLIC_URL', 'https://new.example.test/base')
+    try {
+      const id = 'whep_00000000-0000-4000-8000-000000000001'
+      await appRecordEndpointStore().create({
+        id, name: 'Orders', scope: 'local', status: 'active', verification: null,
+        filterExp: null, createdAt: new Date().toISOString(), disabledAt: null,
+      })
+      const create = (endpointId: string) => createWebhookTrigger({
+        kind: 'custom', agentSlug: 'agent-1', composioTriggerId: endpointId, triggerType: 'CUSTOM_WEBHOOK',
+        triggerConfig: JSON.stringify({ endpointId, url: `https://old.example.test/hooks/${endpointId}` }),
+        prompt: 'Summarize order',
+      })
+      const local = await create(id)
+      const platform = await create('whep_00000000-0000-4000-8000-000000000002')
+      const current = `https://new.example.test/base/hooks/${id}`
+      expect((await getWebhookTrigger(local))?.triggerConfig).toContain(current)
+      const rows = await listActiveWebhookTriggers('agent-1')
+      expect(rows.find((row) => row.id === local)?.triggerConfig).toContain(current)
+      expect(rows.find((row) => row.id === platform)?.triggerConfig).toContain('https://old.example.test/')
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 
   describe('createWebhookTrigger', () => {

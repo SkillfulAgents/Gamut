@@ -1,5 +1,5 @@
 vi.mock('@shared/lib/agent-integrations/mcp', () => ({ integrationMcpProjection: vi.fn(async () => []) }))
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 // ============================================================================
 // Custom env vars must not override reserved agent runtime env vars
@@ -138,11 +138,16 @@ vi.mock('@shared/lib/composio/client', () => ({
   isPlatformComposioActive: () => false, isPlatformComposioActiveFrom: () => false,
 }))
 
-const relayState = vi.hoisted(() => ({ kind: 'unavailable' as string, available: false }))
-vi.mock('@shared/lib/webhook-relay', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@shared/lib/webhook-relay')>()),
-  getWebhookRelay: () => ({ kind: relayState.kind, snapshot: () => ({ available: relayState.available }) }),
-}))
+const relayState = vi.hoisted(() => ({ kind: 'unavailable' as string | null, available: false }))
+vi.mock('@shared/lib/webhook-relay', async (importOriginal) => {
+  const original = await importOriginal<typeof import('@shared/lib/webhook-relay')>()
+  return {
+    ...original,
+    getWebhookRelay: () => relayState.kind === null
+      ? original.getWebhookRelay()
+      : { kind: relayState.kind, snapshot: () => ({ available: relayState.available }) },
+  }
+})
 
 vi.mock('@shared/lib/services/timezone-resolver', () => ({
   resolveTimezoneForAgent: () => 'America/New_York',
@@ -295,14 +300,43 @@ describe('ContainerRuntime webhook relay env', () => {
     agents.runtime('test-agent').updateCachedStatus('stopped', null)
   })
 
-  /** A new agent on a host with the given relay, started. */
-  async function start(kind: string) {
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.unstubAllGlobals()
+  })
+
+  /** A null kind uses the real, unstarted relay, as in a Cloudflare agent object. */
+  async function start(kind: string | null) {
     relayState.kind = kind
     agents.drop('test-agent')
     agents.runtime('test-agent').updateCachedStatus('stopped', null)
     await agents.runtime('test-agent').ensureRunning()
     return mockStart.mock.calls.at(-1)![0].envVars as Record<string, string>
   }
+
+  it('requires a proxy for the default platform relay when the relay runs elsewhere', async () => {
+    vi.stubEnv('WEBHOOK_RELAY_PROVIDER', '')
+    vi.stubGlobal('__PLATFORM_PROXY_URL__', undefined)
+    vi.stubEnv('PLATFORM_PROXY_URL', '')
+    expect((await start(null)).WEBHOOK_RELAY_AVAILABLE).toBe('false')
+    vi.stubEnv('PLATFORM_PROXY_URL', 'https://proxy.example.com')
+    expect((await start(null)).WEBHOOK_RELAY_AVAILABLE).toBe('true')
+  })
+
+  it('uses the saved local relay and honors environment overrides when the relay runs elsewhere', async () => {
+    vi.stubEnv('WEBHOOK_RELAY_PROVIDER', '')
+    mockGetSettings.mockReturnValue({
+      container: { agentImage: 'test-image', containerRunner: 'docker' },
+      app: {},
+      webhookRelay: { provider: 'local', publicUrl: 'https://hooks.example.com' },
+    })
+    expect((await start(null)).WEBHOOK_RELAY_AVAILABLE).toBe('true')
+    vi.stubEnv('WEBHOOK_RELAY_PROVIDER', 'none')
+    expect((await start(null)).WEBHOOK_RELAY_AVAILABLE).toBe('false')
+    vi.stubEnv('WEBHOOK_RELAY_PROVIDER', 'local')
+    vi.stubEnv('WEBHOOK_RELAY_PUBLIC_URL', '')
+    expect((await start(null)).WEBHOOK_RELAY_AVAILABLE).toBe('false')
+  })
 
   it('sets WEBHOOK_RELAY_AVAILABLE for any configured relay, even while it is offline', async () => {
     relayState.available = false
@@ -318,14 +352,14 @@ describe('ContainerRuntime webhook relay env', () => {
     expect((await start('unavailable')).WEBHOOK_RELAY_AVAILABLE).toBe('false')
   })
 
-  it('keeps the value the agent was created with until a restart', async () => {
+  it('reads the relay at each container start, so a relay switched meanwhile reaches the next start', async () => {
     await start('platform')
     const runtime = agents.runtime('test-agent')
 
     relayState.kind = 'unavailable'
     runtime.updateCachedStatus('stopped', null)
     await runtime.ensureRunning()
-    expect(mockStart.mock.calls.at(-1)![0].envVars.WEBHOOK_RELAY_AVAILABLE).toBe('true')
+    expect(mockStart.mock.calls.at(-1)![0].envVars.WEBHOOK_RELAY_AVAILABLE).toBe('false')
   })
 })
 
@@ -412,7 +446,7 @@ describe('ContainerHost.watchWebhookRelay', () => {
 
     expect(globalFeed.publish).toHaveBeenCalledWith({
       type: 'webhook_relay_changed',
-      status: { available: false, unavailableReason: 'platform_disconnected', transport: 'idle', lastClaimAt: null },
+      status: { kind: 'platform', available: false, unavailableReason: 'platform_disconnected', transport: 'idle', lastClaimAt: null },
     })
     expect(runtime.isStale()).toBe(false)
   })

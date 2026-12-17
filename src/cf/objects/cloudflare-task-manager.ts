@@ -37,6 +37,7 @@ import { nearStorage } from '../lib/object-location'
 import { isOlder, reachCurrentCode, restartIfOlder, type VersionMetadata } from '../lib/object-version'
 import { Task, TaskManager, type PeriodicOptions, type RetryPolicy, type TaskContext, type TaskSpec } from '@shared/lib/background-work'
 import { captureException } from '@shared/lib/error-reporting'
+import { isWebhookPath } from '../lib/webhook-path'
 import type { HostToolRequest, HostToolResult, LoginDecision, LoginRequestCall } from '@shared/lib/agent-actor/host-port'
 
 /** The name of the org's one task manager object. */
@@ -134,6 +135,8 @@ const LIVE_CONNECTION_ROUTES = [
 const LIVE_CONNECTION_DELETES = [
   // Deleting an agent pauses its integrations and cancels its webhook triggers before it removes their rows.
   /^\/api\/agents\/[^/]+$/,
+  // Cancelling a trigger updates the live registrations and can disable its relay endpoint.
+  /^\/api\/webhook-triggers\/[^/]+$/,
   // Deleting a saved account, forgetting its sessions or revoking it from an agent ends the watches that save to it.
   /^\/api\/browser-accounts\/[^/]+(\/sessions|\/agents\/[^/]+)?$/,
 ]
@@ -378,9 +381,14 @@ export class TaskManagerDurableObject extends DurableObject<Env> {
     return serving.run(this, async () => (await import('@shared/lib/browser-vault/login-host')).decideLoginRequest(request))
   }
 
-  /** An API request that needs the services running here (serveInTaskManager). */
+  /** An API request that needs the services running here (serveInTaskManager), or a webhook for the relay running here. */
   async fetch(request: Request): Promise<Response> {
     await this.start()
+    // eslint-disable-next-line local-rules/no-unhandled-throwing-builtins -- a served request's URL always parses
+    if (isWebhookPath(new URL(request.url).pathname)) {
+      const { serveWebhook } = await import('../lib/webhook-inbound')
+      return serving.run(this, () => serveWebhook(request))
+    }
     const app = await import('../boot')
     return serving.run(this, () => app.serveInObject(request, this.env))
   }

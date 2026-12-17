@@ -1,0 +1,14 @@
+{
+  "status": 200,
+  "responseBody": "filterproof123",
+  "insert": {
+    "count": 1,
+    "envelope": {
+      "kind": "handshake",
+      "handshake_type": "slack_url_verification"
+    },
+    "absentKeys": [
+      "filter"
+    ]
+  }
+}

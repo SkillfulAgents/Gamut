@@ -23,6 +23,7 @@ describe('watchWebhookRelay', () => {
 
     relay.setSnapshot(available)
     expect(broadcast).toHaveBeenLastCalledWith({
+      kind: 'platform',
       available: true,
       unavailableReason: null,
       transport: 'realtime',

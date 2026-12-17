@@ -1,0 +1,14 @@
+{
+  "id": "whep_1aa3eea7-15ed-4bbc-86e9-813eeb5748e8",
+  "member_id": "sub_00000000-0000-4000-8000-000000000001",
+  "org_id": "org_00000000-0000-4000-8000-000000000001",
+  "name": "harness: empty-signature-header",
+  "status": "active",
+  "verification": {
+    "algorithm": "hmac-sha256",
+    "encoding": "hex",
+    "header": "x-harness-signature",
+    "template": "{body}",
+    "secret": "harness-signing-secret"
+  }
+}

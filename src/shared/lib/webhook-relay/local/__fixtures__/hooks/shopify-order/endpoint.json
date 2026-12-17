@@ -1,0 +1,14 @@
+{
+  "id": "whep_25d98b8f-e4e4-4001-8cd9-e943db9ffa81",
+  "member_id": "sub_00000000-0000-4000-8000-000000000001",
+  "org_id": "org_00000000-0000-4000-8000-000000000001",
+  "name": "harness: shopify-order",
+  "status": "active",
+  "verification": {
+    "algorithm": "hmac-sha256",
+    "encoding": "base64",
+    "header": "x-shopify-hmac-sha256",
+    "template": "{body}",
+    "secret": "harness_shopify_shared_secret"
+  }
+}

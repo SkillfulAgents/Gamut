@@ -28,7 +28,7 @@ import { agentConnectedAccounts, connectedAccounts } from '@shared/lib/db/schema
 import { eq } from 'drizzle-orm'
 import { getOrCreateProxyToken } from '@shared/lib/proxy/token-store'
 import { getOrCreateHostToken } from '@shared/lib/container/host-token-store'
-import { getSettings } from '@shared/lib/config/settings'
+import { getSettings, type AppSettings } from '@shared/lib/config/settings'
 import { displayNameFromInstructions } from '@shared/lib/utils/agent-display-name'
 import type { ContainerSessionOwner, RuntimeSessions } from './agent-sessions-access'
 import type { RuntimeFatalKind } from './runtime-death'
@@ -185,7 +185,8 @@ export class ContainerRuntime {
     readonly slug: string,
     private readonly host: RuntimeHost,
     private readonly agent: RuntimeAgent,
-    private readonly webhookRelayAvailable: boolean,
+    /** Read at each container start: an admin can switch the host's relay while the agent sleeps. */
+    private readonly webhookRelayAvailable: (settings: AppSettings['webhookRelay']) => boolean,
   ) {}
 
   /**
@@ -897,7 +898,7 @@ export class ContainerRuntime {
     // above) follow the relay, not Composio mode: a personal Composio key
     // must not take the endpoint tools away.
     // Always set, so a container can tell "unavailable" from a host too old to say.
-    envVars['WEBHOOK_RELAY_AVAILABLE'] = String(this.webhookRelayAvailable)
+    envVars['WEBHOOK_RELAY_AVAILABLE'] = String(this.webhookRelayAvailable(settings.webhookRelay))
 
     // Platform services (media, enrichment, search) only need the token.
     if (platformAccessTokenFrom(settings)) {

@@ -1,0 +1,9 @@
+{
+  "method": "POST",
+  "path": "/v1/hooks/whep_a50966cc-8b15-48d3-8b58-b037e8df2e2c",
+  "headers": {
+    "content-type": "application/json"
+  },
+  "bodyBase64": "eyJ0b2tlbiI6Imhhcm5lc3Mtc2xhY2stdG9rZW4iLCJjaGFsbGVuZ2UiOiJmaWx0ZXJwcm9vZjEyMyIsInR5cGUiOiJ1cmxfdmVyaWZpY2F0aW9uIn0=",
+  "nowSecs": 1720000000
+}

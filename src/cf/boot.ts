@@ -49,6 +49,7 @@ import { objectActor } from './objects/object-actors'
 import type { AgentDurableObject } from './objects/cloudflare-agent'
 import { seedSettings } from './lib/seed-settings'
 import { PurgeWorkspaceTask } from './lib/purge-workspace-task'
+import { installCloudflareWebhookInbound } from './lib/webhook-inbound'
 import type { Env } from './index'
 
 let booted: Promise<void> | undefined
@@ -179,6 +180,8 @@ async function start(env: Env): Promise<void> {
   setImageService(new CloudflareImageService(env.IMAGES))
   // A Worker starts no child processes: proxy rules run as Dynamic Workers.
   setRuleRunner(createCloudflareRuleRunner(env.RULE_LOADER))
+  // A Worker opens no port: a local webhook relay answers at the Worker's own address.
+  installCloudflareWebhookInbound()
   // The deploy step migrated the database (prepareDeploy); a boot neither migrates nor checks it.
   await openDatabase({ driver: d1(env.DB), migrate: false })
   // A boot retried after a later step failed finds AppState installed.

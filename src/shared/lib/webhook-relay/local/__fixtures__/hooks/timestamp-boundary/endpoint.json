@@ -1,0 +1,16 @@
+{
+  "id": "whep_ced51cae-1810-4de9-8244-755402867c6b",
+  "member_id": "sub_00000000-0000-4000-8000-000000000001",
+  "org_id": "org_00000000-0000-4000-8000-000000000001",
+  "name": "harness: timestamp-boundary",
+  "status": "active",
+  "verification": {
+    "algorithm": "hmac-sha256",
+    "encoding": "hex",
+    "header": "x-slack-signature",
+    "prefix": "v0=",
+    "template": "v0:{timestamp}:{body}",
+    "timestamp_header": "x-slack-request-timestamp",
+    "secret": "8f742231b10e8888abcd99yyyzzz85a5"
+  }
+}
