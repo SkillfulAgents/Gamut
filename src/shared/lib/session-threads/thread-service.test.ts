@@ -19,7 +19,7 @@ vi.mock('@shared/lib/db', () => ({
 import {
   addThreadReply as saveReply,
   findQueuedReply, settleQueuedReply, recordThreadCommand,
-  getThread, getThreadReply, bindThreadChild, finishThreadInvocation, failInterruptedJoin,
+  getThread, getThreadReply, bindThreadChild, finishThreadInvocation, failInterruptedJoin, markThreadReserved, failUnreservedJoin, hasPendingJoin,
   deleteAgentThreadsStatements,
   deleteSessionThreads,
   getMessageAuthorUserId,
@@ -167,6 +167,22 @@ describe('session threads', () => {
     await finishThreadInvocation(key, requestId, 'delivered')
     expect(await send()).toMatchObject({ replayed: true, invoke: false, invocationStatus: 'delivered' })
     expect((await threadReplyPage(key)).replies).toHaveLength(1)
+  })
+
+  it('only releases an unreserved opening before the reservation transition', async () => {
+    const requestId = crypto.randomUUID()
+    const send = () => addThreadReply({
+      ...key, requestId, userId: WEST, text: '@Scout go', taggedUserIds: [], invokeAgent: true,
+    })
+    await send()
+    expect(await hasPendingJoin(key)).toBe(true)
+    expect((await threadReplyPage(key)).replies[0].invocationStatus).toBe('pending')
+    expect(await failUnreservedJoin(key, requestId)).toBe(true)
+    await expect(markThreadReserved(key, requestId)).rejects.toThrow()
+    expect(await send()).toMatchObject({ replayed: true, invoke: true })
+    await markThreadReserved(key, requestId)
+    expect(await failUnreservedJoin(key, requestId)).toBe(false)
+    expect(await send()).toMatchObject({ invoke: false })
   })
 
   it('persists standalone replies without a synthetic account', async () => {
