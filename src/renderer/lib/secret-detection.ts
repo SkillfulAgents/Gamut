@@ -5,8 +5,8 @@ const MIN_SECRET_LENGTH = 20
 export interface PotentialSecret {
   id: string
   value: string
-  /** A quoted key can only be replaced by replacing its entire chip. */
-  chipMarker?: string
+  /** When a key is inside a chip, replace the whole marker. */
+  chip?: { marker: string; name: string }
   start: number
   end: number
 }
@@ -62,8 +62,8 @@ function looksLikeSecret(value: string, precedingText: string): boolean {
  */
 export function findPotentialSecrets(text: string, { literal = false } = {}): PotentialSecret[] {
   const protectedRanges: Array<{ start: number; end: number }> = []
-  // Skip encoded metadata in a draft. Decoded excerpts are literal text,
-  // even when an assistant described the syntax of a chip.
+  // Skip encoded metadata in a draft. Decoded chip text stays literal, even if
+  // it contains an example of the marker syntax.
   if (!literal) {
     for (const match of text.matchAll(CHIP_MARKER)) {
       protectedRanges.push({ start: match.index, end: match.index + match[0].length })

@@ -32,12 +32,13 @@ import { cn } from '@shared/lib/utils'
 import { Popover, PopoverAnchor, PopoverContent } from '@renderer/components/ui/popover'
 import { openExternalUrl } from '@renderer/lib/open-external'
 import { findPotentialSecrets, type PotentialSecret } from '@renderer/lib/secret-detection'
+import { chipViews } from './chip-views'
+import { chipKinds } from '@shared/lib/user-message/registry'
 import { CHIP_MARKER, formatChipMarker, type Chip } from '@renderer/lib/chip-marker'
 import {
   COMPOSER_CHIP_TRIGGERS,
   chipAt,
   escapeRegExp,
-  getChipKind,
   isChipBacked,
   registeredChip,
   type ChipContext,
@@ -87,7 +88,7 @@ const chipNodeSpec: NodeSpec = {
   }],
   toDOM: (node) => {
     const chip = chipOf(node)
-    return ['span', { 'data-chip': formatChipMarker(chip) }, getChipKind(chip)!.render(chip)]
+    return ['span', { 'data-chip': formatChipMarker(chip) }, chipViews.get(chip.kind)!.render(chip)]
   },
   leafText: (node) => formatChipMarker(chipOf(node)),
 }
@@ -748,7 +749,7 @@ function findPotentialSecretRanges(
 ): Array<{ from: number; to: number }> {
   const matches: Array<{ from: number; to: number }> = []
   for (const candidate of potentialSecrets) {
-    if (!candidate.value || candidate.chipMarker) continue
+    if (!candidate.value || candidate.chip) continue
     doc.descendants((node, pos) => {
       if (!node.isText || !node.text) return
       let index = node.text.indexOf(candidate.value)
@@ -777,14 +778,14 @@ function buildComposerDecorations(
       class: 'rounded-[3px] outline outline-1 outline-dotted outline-amber-500/90',
     })
   )
-  const flaggedChips = new Set(potentialSecrets.flatMap(candidate => candidate.chipMarker ? [candidate.chipMarker] : []))
+  const flaggedChips = new Set(potentialSecrets.flatMap(candidate => candidate.chip ? [candidate.chip.marker] : []))
   doc.descendants((node, pos) => {
     if (node.type !== markdownSchema.nodes.chip) return
     if (flaggedChips.size && flaggedChips.has(formatChipMarker(chipOf(node)))) {
       decorations.push(Decoration.node(pos, pos + node.nodeSize, { 'data-chip-warning': '', 'data-testid': 'potential-secret' }))
     }
     if (isChipBacked(chipOf(node), chipContext)) return
-    const fix = getChipKind(chipOf(node))?.Menu ? '. Right-click to fix it' : ''
+    const fix = chipViews.get(chipOf(node).kind)?.Menu ? '. Right-click to fix it' : ''
     decorations.push(Decoration.node(pos, pos + node.nodeSize, {
       'data-unbacked': 'true',
       class: 'opacity-60 line-through',
@@ -795,7 +796,7 @@ function buildComposerDecorations(
 }
 
 function chipActivation(node: ProseMirrorNode | null) {
-  return node?.type === markdownSchema.nodes.chip ? getChipKind(chipOf(node))?.activate : undefined
+  return node?.type === markdownSchema.nodes.chip ? chipViews.get(chipOf(node).kind)?.activate : undefined
 }
 
 interface ChipTarget { chip: Chip; pos: number }
@@ -1040,7 +1041,7 @@ export function MarkdownComposerEditor({
     const chipView: NodeViewConstructor = (node) => {
       const { dom } = DOMSerializer.renderSpec(document, chipNodeSpec.toDOM!(node))
       const slot = (dom as HTMLElement).querySelector<HTMLElement>('[data-chip-content]')
-      if (slot && getChipKind(chipOf(node))?.Content) {
+      if (slot && chipViews.get(chipOf(node).kind)?.Content) {
         slot.replaceChildren()
         setChipSlots((slots) => new Map(slots).set(slot, chipOf(node)))
       }
@@ -1065,8 +1066,7 @@ export function MarkdownComposerEditor({
       clipboardTextSerializer: slice => slice.content.textBetween(0, slice.content.size, '\n\n', node => {
         if (node.type === markdownSchema.nodes.chip) {
           const chip = chipOf(node)
-          const kind = getChipKind(chip)
-          return kind?.carriesText ? kind.presentationString(chip) : formatChipMarker(chip)
+          return chipKinds.get(chip.kind)?.clipboardText?.(chip) ?? formatChipMarker(chip)
         }
         return node.type.spec.leafText?.(node) ?? ''
       }),
@@ -1103,7 +1103,7 @@ export function MarkdownComposerEditor({
         contextmenu: (editorView, event) => {
           const dom = editorView.editable && event.target instanceof Element ? event.target.closest('[data-chip]') : null
           const target = dom && chipForDOM(editorView, dom)
-          if (!target || !getChipKind(target.chip)?.Menu) return false
+          if (!target || !chipViews.get(target.chip.kind)?.Menu) return false
           event.preventDefault()
           setChipMenu({ ...target, anchor: { x: event.clientX, y: event.clientY } })
           return true
@@ -1292,7 +1292,7 @@ export function MarkdownComposerEditor({
     const pos = locateChip(view.state.doc, target)
     if (pos !== null) view.dispatch(view.state.tr.setNodeMarkup(pos, undefined, next))
   }
-  const ChipMenu = chipMenu && getChipKind(chipMenu.chip)?.Menu
+  const ChipMenu = chipMenu && chipViews.get(chipMenu.chip.kind)?.Menu
 
   const insertPicked = (chip: Chip) => {
     const view = viewRef.current
@@ -1316,7 +1316,7 @@ export function MarkdownComposerEditor({
     <>
       <div ref={hostRef} className="contents" />
       {[...chipSlots].map(([slot, chip]) => {
-        const Content = getChipKind(chip)?.Content
+        const Content = chipViews.get(chip.kind)?.Content
         return Content && createPortal(<Content chip={chip} context={chipContext} />, slot, chipSlotKey(slot))
       })}
       {openPick && (

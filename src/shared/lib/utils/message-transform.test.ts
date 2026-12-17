@@ -11,6 +11,7 @@ import { appendAttachedFiles } from './attached-files'
 import { appendCitations } from './citations'
 import { appendMentions } from './mentions'
 import { UserMessage } from '../user-message'
+import { readCitation } from '../user-message/citation'
 import { userRequestText } from './user-request-text'
 import { buildOutboundChatNotice } from './outbound-chat-message'
 
@@ -299,7 +300,10 @@ describe('transformMessages', () => {
       expect(content.text).toBe(blocks.join(''))
       expect(userRequestText(entry)).toBe('@Sam check “Monday”\nLiteral 〔quote-1〕\n@Sam check “Tuesday”')
       const parts = UserMessage.fromContent(content).sends
-      expect(parts.map(p => p.citations?.get('〔quote-1〕')?.messageId)).toEqual(['a', undefined, 'b'])
+      expect(parts.map(send => {
+        const [part] = send.inline.split('〔quote-1〕')
+        return typeof part === 'string' ? undefined : readCitation(part.chip)?.messageId
+      })).toEqual(['a', undefined, 'b'])
       expect(parts.map(p => p.attachedFiles)).toEqual([['/a'], [], ['/b']])
       expect(parts.map(p => p.mentions)).toMatchObject([[{ id: 'a' }], [], [{ id: 'b' }]])
     })

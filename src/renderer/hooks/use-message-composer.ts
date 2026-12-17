@@ -136,7 +136,7 @@ export function useMessageComposer(options: UseMessageComposerOptions) {
     savedSecret: { key: string; envVar: string }
   ) => {
     setMessage((current) => {
-      if (current.slice(candidate.start, candidate.end) !== (candidate.chipMarker ?? candidate.value)) return current
+      if (current.slice(candidate.start, candidate.end) !== (candidate.chip?.marker ?? candidate.value)) return current
       return `${current.slice(0, candidate.start)}${secretMarker(savedSecret)}${current.slice(candidate.end)}`
     })
   }, [])

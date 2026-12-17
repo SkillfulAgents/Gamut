@@ -674,11 +674,11 @@ describe('Auto agent', () => {
     expect(agentTrigger()).toHaveTextContent('Ops')
   })
 
-  it('uses readable quotes for suggestions and keeps the chosen agent when a quoted draft is reopened', () => {
-    const plain = vi.spyOn(composerMock, 'plainText', 'get').mockImplementation(() => composerMock.message.replace('[[marker]]', '“Monday”'))
+  it('uses readable chip text for suggestions and preserves the chosen agent when reopened', () => {
+    const plain = vi.spyOn(composerMock, 'plainText', 'get').mockImplementation(() => composerMock.message.replace('[[marker]]', '@Sam'))
     try {
       const { listeners, update, choose } = mount('Check [[marker]]')
-      expect(state.suggestAsked?.text).toEqual({ message: 'Check “Monday”' })
+      expect(state.suggestAsked?.text).toEqual({ message: 'Check @Sam' })
       choose('Ops')
       act(() => listeners.shown())
       update({ message: 'Check [[marker]] today' })

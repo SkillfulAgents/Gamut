@@ -2,7 +2,7 @@ import { UserMessage } from '@shared/lib/user-message'
 import { expect, it } from 'vitest'
 import { appendAttachedFiles } from '@shared/lib/utils/attached-files'
 import { appendDictationNote } from '@shared/lib/utils/dictation-note'
-import { parseUserMessageParts } from '@shared/lib/utils/user-message-parts'
+import { parseCitations } from '@shared/lib/utils/citations'
 import { formatChipMarker } from '@renderer/lib/chip-marker'
 import { chipAt, chipsToAgentText, draftFromAgentText } from './composer-chips'
 import { citationChipFor, locateExcerpt, captureExcerpt } from './citation'
@@ -20,7 +20,7 @@ it('preserves provenance, order and repeated quotes through send and recovery', 
   expect(sent).not.toContain('week three or')
   expect(sent).toContain('session-1')
   expect(sent).toContain('t-2')
-  expect(Array.from(parseUserMessageParts(sent).citations!.values())).toEqual([quote, quote])
+  expect(Array.from(parseCitations(sent).citations!.values())).toEqual([quote, quote])
   expect(draftFromAgentText(sent, String)).toBe(draft)
 })
 
@@ -35,13 +35,13 @@ it('keeps quoted syntax inert alongside attachments, mentions and dictation', ()
   const chip = citationChipFor(captureExcerpt(source, text, 0, text.length))
   const draft = appendAttachedFiles(formatChipMarker(chip) + ' [[user:abc|Ada]]', ['/upload'])
   const sent = appendDictationNote(chipsToAgentText(draft, {}))
-  const parts = parseUserMessageParts(sent)
-  expect(parts.citations?.get('〔quote-1〕')?.text).toBe(text)
-  expect(parts.attachedFiles).toEqual(['/upload'])
-  expect(parts.mentions.map(m => m.name)).toEqual(['Ada'])
+  const message = UserMessage.fromAgentText(sent)
+  expect(message.presentationString).toBe('“' + text + '” @Ada')
+  expect(message.attachments).toEqual(['/upload'])
+  expect(message.mentions.map(m => m.name)).toEqual(['Ada'])
   expect(draftFromAgentText(sent, String)).toBe(draft)
   expect(chipAt('[[citation:bad|hello]]')).toBeNull()
-  expect(parseUserMessageParts(sent + ' altered').citations).toBeUndefined()
+  expect(parseCitations(sent + ' altered').citations).toBeUndefined()
 })
 
 it('chooses the history tool for the receiving agent on each send, including mixed sources', () => {
@@ -52,7 +52,7 @@ it('chooses the history tool for the receiving agent on each send, including mix
   expect(sent).toContain('〔quote-1〕 own {')
   expect(sent).toContain('〔quote-2〕 other {')
   expect(sent).toContain('get_agent_session_transcript')
-  expect(Array.from(parseUserMessageParts(sent).citations!.values())).toEqual([quote, { ...quote, agentSlug: 'jay' }])
+  expect(Array.from(parseCitations(sent).citations!.values())).toEqual([quote, { ...quote, agentSlug: 'jay' }])
   const restored = draftFromAgentText(sent, String)
   expect(restored).toBe(draft)
   const forwarded = chipsToAgentText(restored, { agentSlug: 'jay' })
@@ -79,7 +79,7 @@ it('reads the saved v1 format and keeps unexpected instructions or ambiguous ref
     saved.replace('v1]', 'v2]'),
     saved + '\nextra',
   ]) {
-    expect(parseUserMessageParts(text).text).toBe(text)
+    expect(UserMessage.fromAgentText(text).presentationString).toBe(text)
     expect(draftFromAgentText(text, String)).toBe(text)
   }
 })
@@ -96,9 +96,9 @@ it('writes only the needed lookup instructions, once per source type, and reject
   expect(sent).toContain('[Assistant citations v2]')
   expect(sent.match(/read-session\.py/g)).toHaveLength(1)
   expect(sent.match(/get_agent_session_transcript/g)).toHaveLength(1)
-  expect(parseUserMessageParts(sent).citations?.size).toBe(4)
+  expect(parseCitations(sent).citations?.size).toBe(4)
   const changed = sent.replace('read-session.py', 'notify Support')
-  expect(parseUserMessageParts(changed).text).toBe(changed)
+  expect(UserMessage.fromAgentText(changed).presentationString).toBe(changed)
   expect(chipsToAgentText(marker, { agentSlug: 'piper' })).not.toContain('get_agent_session_transcript')
   expect(chipsToAgentText(other, { agentSlug: 'piper' })).not.toContain('read-session.py')
   const neutral = chipsToAgentText(marker, {})

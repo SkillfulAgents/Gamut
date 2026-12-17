@@ -33,19 +33,19 @@ export function SecretDetectionPrompt({
     >
       <span className="flex items-center gap-1.5 font-medium">
         <KeyRound className="h-3.5 w-3.5 text-amber-600" />
-        {candidate.chipMarker ? 'This quote may contain a key.' : 'Is this a Key?'}
+        {candidate.chip ? `This ${candidate.chip.name} may contain a key.` : 'Is this a Key?'}
       </span>
       <SecretKeyDialog
         open={open}
         onOpenChange={setOpen}
         trigger={
           <button type="button" className="font-medium text-primary underline-offset-2 hover:underline">
-            {candidate.chipMarker ? 'Replace quote with saved key' : 'Send securely to the agent'}
+            {candidate.chip ? `Replace ${candidate.chip.name} with saved key` : 'Send securely to the agent'}
           </button>
         }
         title="Send key securely"
-        description={candidate.chipMarker
-          ? "Save this key to the agent's .env file. The entire quote will be replaced with the saved key reference."
+        description={candidate.chip
+          ? `Save this key to the agent's .env file. The entire ${candidate.chip.name} will be replaced with the saved key reference.`
           : "Save this value to the agent's .env file. The message will contain only the environment variable name."}
         submitLabel="Save securely"
         initialValue={candidate.value}

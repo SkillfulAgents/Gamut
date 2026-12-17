@@ -8,6 +8,7 @@ import { formatChipMarker, type Chip } from '@renderer/lib/chip-marker'
 import type { Citation } from '@shared/lib/utils/citations'
 import { quoteText } from '@shared/lib/user-message/citation'
 import { citationChipFor, readCitation } from './citation'
+import type { ComposerChipKind } from './composer-chips'
 import { excerptContext } from './citation-selection'
 
 declare module '@tanstack/history' {
@@ -66,19 +67,23 @@ function Preview({ quote, close }: { quote: Citation; close: () => void }) {
   )
 }
 
-export function CitationChip({ chip }: { chip: Chip }) {
-  const quote = readCitation(chip)
-  return quote ? <QuotePreview quote={quote} /> : null
+export const citationChip: ComposerChipKind = {
+  render: chip => ['span', { 'data-chip-content': '', class: 'select-none' }, chip.label],
+  Content: CitationChip,
+  Sent: ({ chip }) => <CitationChip chip={chip} sent />,
+  activate: element => element.querySelector<HTMLButtonElement>('[data-citation]')?.click(),
 }
 
-export function QuotePreview({ quote, sent }: { quote: Citation; sent?: boolean }) {
+function CitationChip({ chip, sent }: { chip: Chip; sent?: boolean }) {
+  const quote = readCitation(chip)
   const [open, setOpen] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
   const returnToEditor = useRef(false)
+  if (!quote) return null
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <button ref={trigger} type="button" tabIndex={sent ? 0 : -1} data-citation="" data-chip={sent ? formatChipMarker(citationChipFor(quote)) : undefined}
+        <button ref={trigger} type="button" tabIndex={sent ? 0 : -1} data-citation="" data-chip={sent ? formatChipMarker(chip) : undefined}
           className={cn(
             'not-prose mx-0.5 inline-flex h-[18px] max-w-[min(224px,100%_-_4px)] cursor-pointer select-none items-center gap-1 rounded-[6px] border border-foreground/10 bg-muted px-1.5 align-middle text-xs font-medium text-foreground hover:bg-accent data-[state=open]:border-foreground/40',
             '[[data-chip-selected]_&]:bg-foreground [[data-chip-selected]_&]:text-background',

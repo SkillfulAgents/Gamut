@@ -1,9 +1,8 @@
 import type { DOMOutputSpec } from 'prosemirror-model'
-import { agentKind, userKind } from '@shared/lib/user-message/draft'
 import { mentionName } from '@shared/lib/utils/mentions'
 import type { Chip } from '@renderer/lib/chip-marker'
 import type { ComposerChipKind, ComposerChipTrigger } from './composer-chips'
-import { AgentMentionIcon, MENTION_AT_CLASS, MENTION_CHIP_CLASS } from './mention-chip'
+import { AgentMentionIcon, MentionChip, MENTION_AT_CLASS, MENTION_CHIP_CLASS } from './mention-chip'
 import { offerReach, offerShare } from './mention-access-gate'
 import { MentionMenu } from './mention-menu'
 
@@ -18,14 +17,14 @@ function renderMention(testId: string, { icon }: { icon: boolean }) {
 
 /** A teammate: the referent is their user id, the label their name. */
 export const userChip: ComposerChipKind = {
-  ...userKind,
+  Sent: MentionChip,
   render: renderMention('user-mention', { icon: false }),
   beforeSend: offerShare,
 }
 
 /** Another agent: the referent is its id, the label its name. */
 export const agentChip: ComposerChipKind = {
-  ...agentKind,
+  Sent: MentionChip,
   render: renderMention('agent-mention', { icon: true }),
   Content: AgentMentionIcon,
   beforeSend: offerReach,
