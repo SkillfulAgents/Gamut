@@ -4,15 +4,16 @@ import { z } from 'zod'
 
 /** Shared threads on messages by either a teammate or the session's agent. */
 
-// A child is valid only for this particular thread on this source. During
-// the first turn the mention reader can prove acceptance before the host
-// finishes binding, so it checks pending status against its own receipt.
+// Only the first tool call can race the host's acknowledgment. Its reader
+// also verifies the creation receipt. Everyone else needs an accepted child.
 export function belongsToThread(
   side: SessionMetadata['sideChat'],
   key: { sessionId: string; discussionId: string },
   anchorMessageUuid: string,
+  purpose: 'accepted' | 'opening' = 'accepted',
 ) {
-  return !!side && !side.preparing && side.parentSessionId === key.sessionId &&
+  return !!side && !side.preparing && (!side.pending || purpose === 'opening') &&
+    side.parentSessionId === key.sessionId &&
     side.discussionId === key.discussionId && side.anchorMessageUuid === anchorMessageUuid
 }
 

@@ -18,7 +18,7 @@ function fixture() {
     metadata[id] = { creationSetup: receipt }
     return { id }
   })
-  return { actor, start }
+  return { actor, start, metadata }
 }
 
 it('concurrent starts with the same wizard request share the accepted session and message UUID', async () => {
@@ -32,4 +32,16 @@ it('concurrent starts with the same wizard request share the accepted session an
   expect(start).toHaveBeenCalledTimes(1)
   const other = await startWithCreationSetup(actor, { ...options, userId: 'bob' }, start)
   expect(other.id).not.toBe(first.id)
+})
+
+it('never opens a thread as an ordinary session even when the request IDs match', async () => {
+  const { actor, start, metadata } = fixture()
+  const options = { userId: 'alice', requestId: randomUUID() }
+  metadata.child = {
+    creationSetup: { ...options, initialMessageUuid: randomUUID() },
+    sideChat: { parentSessionId: 'parent', anchorMessageUuid: randomUUID(), discussionId: randomUUID(), pending: false },
+  }
+  const main = await startWithCreationSetup(actor, options, start)
+  expect(main.id).not.toBe('child')
+  expect(start).toHaveBeenCalledOnce()
 })

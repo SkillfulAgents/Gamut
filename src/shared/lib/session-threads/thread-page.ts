@@ -15,7 +15,7 @@ async function withActivity<T extends Omit<ThreadAnchor, 'childId' | 'model'> & 
   return threads.map(thread => {
     const { discussionId, anchorMessageUuid, childId } = thread
     const meta = childId ? children[childId] : undefined
-    const child = !meta?.sideChat?.pending && belongsToThread(meta?.sideChat, { sessionId, discussionId }, anchorMessageUuid) ? meta : undefined
+    const child = belongsToThread(meta?.sideChat, { sessionId, discussionId }, anchorMessageUuid) ? meta : undefined
     const activity = child?.sideChatActivity
     const count = activity?.replyCount ?? 0
     const agentUnreadCount = child ? Math.max(0, count - thread.agentReadCount) : 0

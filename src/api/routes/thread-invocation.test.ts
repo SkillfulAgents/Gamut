@@ -169,3 +169,20 @@ it.each(['rejected', 'unknown'] as const)('attributes a follow-up before dispatc
     auth.mockReturnValue(false)
   }
 })
+
+it('recovers a bound first mention from its committed receipt even when the transcript is unavailable', async () => {
+  getThread.mockResolvedValue({ anchorMessageUuid, childId, runtime: {} })
+  getThreadReply.mockResolvedValue({ ...pending, deliveryUuid: null })
+  const sideChat = { parentSessionId: key.sessionId, anchorMessageUuid, discussionId: key.discussionId, pending: false }
+  const creationSetup = { initialMessageUuid: randomUUID(), requestId: replyId, userId: 'local' }
+  actor.sessions.metadata.mockResolvedValue({ sideChat, creationSetup })
+  actor.messages.sideChatTurns.mockClear().mockResolvedValue([])
+  expect(await check()).toBe('delivered')
+  for (const mismatch of [{ requestId: randomUUID() }, { userId: 'other' }]) {
+    actor.sessions.metadata.mockResolvedValue({ sideChat, creationSetup: { ...creationSetup, ...mismatch } })
+    expect(await check()).toBe('uncertain')
+  }
+  actor.sessions.metadata.mockResolvedValue({ sideChat: { ...sideChat, pending: true }, creationSetup })
+  expect(await check()).toBe('uncertain')
+  expect(actor.messages.sideChatTurns).not.toHaveBeenCalled()
+})

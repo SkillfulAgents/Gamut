@@ -21,10 +21,6 @@ import datetime as dt
 import json
 import os
 import re
-import sys
-
-sys.dont_write_bytecode = True
-from gamut_host import session_history  # noqa: E402
 
 DEFAULT_CONFIG_DIR = os.environ.get("CLAUDE_CONFIG_DIR", "/workspace/.claude")
 
@@ -96,10 +92,8 @@ def resolve_session(directory, wanted, allow_current=False):
     would hand the agent its own in-progress conversation — and naming it
     outright is an error unless the caller opts in with --allow-current.
     """
-    _, eligible = session_history()
     try:
-        names = [n for n in os.listdir(directory)
-                 if n.endswith(".jsonl") and (eligible is None or n in eligible)]
+        names = [n for n in os.listdir(directory) if n.endswith(".jsonl")]
     except OSError:
         raise SystemExit(f"No transcript directory at {directory}")
     if not names:

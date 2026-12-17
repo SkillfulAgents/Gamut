@@ -36,15 +36,14 @@ xAgentSessions.get('/:sessionId/side-chat-references/:messageUuid', async c => {
 // the app's to say, not the agent's.
 const renameSchema = z.object({ name: z.string().trim().min(1).max(200) }).strict()
 
-// Use an allowlist so a side chat created between this read and a helper's
-// directory scan cannot expose its copied prefix through grep or "latest".
+// GET /api/x-agent/sessions - the names of the caller's sessions, by session id
 xAgentSessions.get('/', async (c) => {
-  const { metadata, sessionIds } = await (await agents.require(c.get('callerSlug'))).sessions.summary()
+  const metadata = await (await agents.require(c.get('callerSlug'))).sessions.readMetadata()
   const names: Record<string, string> = {}
-  for (const [sessionId, { name, sideChat }] of Object.entries(metadata)) {
-    if (!sideChat && typeof name === 'string' && name !== '') names[sessionId] = name
+  for (const [sessionId, { name }] of Object.entries(metadata)) {
+    if (typeof name === 'string' && name !== '') names[sessionId] = name
   }
-  return c.json({ names, sessionIds })
+  return c.json({ names })
 })
 
 // PATCH /api/x-agent/sessions/:sessionId - rename one of the caller's sessions

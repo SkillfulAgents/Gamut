@@ -121,7 +121,7 @@ sessionThreadRoutes.post('/:discussionId/read', AgentRead(), bodyLimit({ maxSize
       const thread = await getThread(key)
       if (!thread?.childId) return c.json({ error: 'Thread not found' }, 404)
       const child = await actor.sessions.metadata(thread.childId)
-      if (child?.sideChat?.pending || !belongsToThread(child?.sideChat, key, thread.anchorMessageUuid)) {
+      if (!belongsToThread(child?.sideChat, key, thread.anchorMessageUuid)) {
         return c.json({ error: 'Thread not found' }, 404)
       }
       const activity = child?.sideChatActivity

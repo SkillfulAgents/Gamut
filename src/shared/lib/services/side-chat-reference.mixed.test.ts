@@ -78,6 +78,7 @@ afterEach(async () => {
 })
 
 async function fixture() {
+  const sideChat = { parentSessionId: parent, anchorMessageUuid: source, pending: false, discussionId }
   let known = true
   let current = child
   const messageUuid = randomUUID()
@@ -116,7 +117,7 @@ async function fixture() {
           id === current
             ? {
                 creationSetup: { requestId: invocation.id, userId: 'maya', initialMessageUuid: messageUuid },
-                sideChat: { parentSessionId: parent, anchorMessageUuid: source, pending: false, discussionId },
+                sideChat,
               }
             : null,
       },
@@ -143,6 +144,7 @@ async function fixture() {
   rows.set(messageUuid, initial.message.content)
   return {
     actor,
+    sideChat,
     rows,
     messageUuid,
     answer,
@@ -188,7 +190,7 @@ it('binds paged history to the exact stored mention, leaving the visible message
 })
 
 it('keeps earlier cutoffs fixed when a plain follow-up reads newer conversation', async () => {
-  const { actor, rows, messageUuid } = await fixture()
+  const { actor, rows, messageUuid, sideChat } = await fixture()
   const next = await addThreadReply({
     ...key,
     requestId: randomUUID(),
@@ -203,6 +205,9 @@ it('keeps earlier cutoffs fixed when a plain follow-up reads newer conversation'
   const suffix = await mentionContext(actor, parent, discussionId, next.id, uuid)
   expect(suffix).toContain('Only the current reply requests action')
   rows.set(uuid, 'What changed?' + suffix)
+  sideChat.pending = true
+  expect(await readSharedSideChat(actor, child, uuid)).toBeNull()
+  sideChat.pending = false
   const recent = await readSharedSideChat(actor, child, uuid)
   expect(recent?.turns.at(-2)?.uuid).toBe(later.id)
   expect((await readSharedSideChat(actor, child, messageUuid))?.turns.at(-1)?.uuid).toBe(invocation.id)
@@ -407,7 +412,8 @@ it('rechecks parent access on every page of a live link and of an in-thread requ
 })
 
 it('permits an opening before acknowledgment only while the exact posted request is still pending', async () => {
-  const { actor, rows, messageUuid } = await fixture()
+  const { actor, rows, messageUuid, sideChat } = await fixture()
+  sideChat.pending = true
   await database.db.update(sessionThreads).set({ childId: null })
   expect(await readSharedSideChat(actor, child, messageUuid)).toBeNull()
   await database.db

@@ -6,7 +6,6 @@ import { isAuthMode } from '@shared/lib/auth/mode'
 import type { RuntimeOptions } from '@shared/lib/container/runtime-options'
 import { captureException } from '@shared/lib/error-reporting'
 import { deliverHumanMessage } from '@shared/lib/services/human-message-delivery'
-import { ThreadAcceptancePending } from '@shared/lib/services/session-creation-setup'
 import { tagSessionSend } from '@shared/lib/services/session-send-identity'
 import { withSessionLifecycle } from '@shared/lib/services/side-chat-lifecycle'
 import { mentionContext } from '@shared/lib/services/side-chat-reference'
@@ -40,63 +39,46 @@ export function threadInvocation(handlers: ThreadHandlers) {
       const { anchorMessageUuid, runtime } = thread
       const suffix = (uuid: string) => mentionContext(actor, parentSessionId, discussionId, replyId, uuid)
       let id = thread.childId
-      let uuid: string
-      let queued = false
-      if (!id) {
-        if (reply.deliveryUuid) return mode === 'dispatch' ? 'failed' : 'uncertain'
-        const request = {
-          userId,
-          agentName: actor.name,
-          anchorMessageUuid,
-          parentSessionId,
-          discussionId,
-          requestId: replyId,
+      let queuedUuid: string | undefined
+      const messageId = reply.deliveryUuid
+      if (!messageId) {
+        // A bound child already recorded acceptance. A crash before updating
+        // the reply row does not require a transcript scan or another send.
+        if (id) {
+          const child = await actor.sessions.metadata(id)
+          const receipt = child?.creationSetup
+          return receipt?.requestId === replyId && receipt.userId === userId &&
+            belongsToThread(child?.sideChat, key, anchorMessageUuid)
+            ? 'delivered' : 'uncertain'
         }
-        const start = async () => {
-          if (mode === 'check') return startSideChat(actor, { ...request, reconcileOnly: true })
+        const request = { userId, agentName: actor.name, anchorMessageUuid, parentSessionId, discussionId, requestId: replyId }
+        if (mode === 'check') {
+          id = (await startSideChat(actor, { ...request, mode })).id
+        } else {
           const launch = await handlers.prepare(c, reply.text, runtime)
           if (isAuthMode()) {
             const device = getRequestDeviceId(c)
             launch.metadata = { createdByUserId: userId, ...(device && { createdByDeviceId: device }) }
           }
-          try {
-            return await startSideChat(actor, { ...request, launch, question: reply.text, suffix })
-          } catch (error) {
-            if (deliveryFailure(error)?.accepted !== 'unknown') throw error
-            dispatched = true
-            // A lost response may still have a persisted turn. Never resubmit it.
-            return startSideChat(actor, { ...request, reconcileOnly: true })
-          }
+          id = (await startSideChat(actor, { ...request, mode, launch, question: reply.text, suffix })).id
         }
-        const created = await start()
         dispatched = true
-        id = created.id
-        uuid = created.initialMessageUuid
-        await withSessionLifecycle(actor, created.id, async () => {
-          const child = await actor.sessions.metadata(created.id)
-          if (
-            !belongsToThread(child?.sideChat, key, anchorMessageUuid) ||
-            child?.sideChat?.pending ||
-            !(await bindThreadChild(key, created.id))
-          )
-            throw new Error('Thread binding unavailable')
+        const childId = id
+        await withSessionLifecycle(actor, childId, async () => {
+          const child = await actor.sessions.metadata(childId)
+          if (!belongsToThread(child?.sideChat, key, anchorMessageUuid) ||
+              !(await bindThreadChild(key, childId))) throw new Error('Thread binding unavailable')
         })
       } else {
+        if (!id) return mode === 'dispatch' ? 'failed' : 'uncertain'
         const childId = id
         if (mode === 'check') {
-          // An ambiguous follow-up must never submit another request. A matching
-          // host-stamped turn is positive evidence. Absence proves nothing.
-          const messageId = reply.deliveryUuid ?? (await actor.sessions.metadata(childId))?.creationSetup?.initialMessageUuid
-          if (!messageId) return 'uncertain'
           const turns = await actor.messages.sideChatTurns(childId, parentSessionId, messageId)
           return threadDeliveryReceipt(turns, messageId, replyId) ? 'delivered' : 'uncertain'
         }
-        const messageId = reply.deliveryUuid
-        if (!messageId) return 'uncertain'
-        uuid = messageId
         await withSessionLifecycle(actor, childId, async () => {
           const lineage = (await actor.sessions.metadata(childId))?.sideChat
-          if (lineage?.pending || !belongsToThread(lineage, key, anchorMessageUuid))
+          if (!belongsToThread(lineage, key, anchorMessageUuid))
             throw new Error('Thread unavailable')
           const text = await handlers.attribute(c, actor.slug, reply.text)
           const content = tagSessionSend(messageId, text + (await suffix(messageId)))
@@ -109,13 +91,13 @@ export function threadInvocation(handlers: ThreadHandlers) {
             ...(isAuthMode() && { author: { userId, deviceId: getRequestDeviceId(c) } }),
           })
           dispatched = true
-          queued = delivery.status !== 'sent' || delivery.queued
+          if (delivery.status !== 'sent' || delivery.queued) queuedUuid = messageId
         })
       }
       await actor.sessions.notifySideChat(parentSessionId, id).catch((error) => {
         captureException(error, { tags: { service: 'thread-invocation', operation: 'notify' } })
       })
-      return queued ? { queuedUuid: uuid } : 'delivered'
+      return queuedUuid ? { queuedUuid } : 'delivered'
     } catch (error) {
       if (error instanceof InterruptedThreadPreparation) return 'failed'
       captureException(error, {
@@ -124,9 +106,7 @@ export function threadInvocation(handlers: ThreadHandlers) {
       if (mode === 'check') return 'uncertain'
       const failure = deliveryFailure(error)
       if (failure?.accepted === false) return 'failed'
-      if (dispatched || failure || error instanceof ThreadAcceptancePending)
-        return 'uncertain'
-      return 'failed'
+      return dispatched || failure ? 'uncertain' : 'failed'
     }
   }
 }
