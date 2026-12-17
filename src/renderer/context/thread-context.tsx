@@ -6,7 +6,7 @@ import { toast } from 'sonner'
 import { useSideChats } from '@renderer/hooks/use-side-chats'
 import { ThreadContext } from './thread-selection'
 import type { Citation } from '@shared/lib/utils/citations'
-import { useEffect, useMemo, useRef, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { MessagesCircleIcon } from '@renderer/components/threads/messages-circle-icon'
 import type { ApiMessage } from '@shared/lib/types/api'
@@ -116,32 +116,52 @@ function ThreadScope(props: Scope) {
   const navigate = useNavigate()
   const { childSessionId, discussionId, threadReplyId } = useSearch({ strict: false })
   const quote = useLocation({ select: (location) => location.state.citation })
-  const consumed = useRef<string | undefined>(undefined)
+  const id = childSessionId ?? discussionId
+  const token = id && props.sessionId
+    ? JSON.stringify([model.me.id, props.agentSlug, props.sessionId, childSessionId, discussionId, threadReplyId])
+    : undefined
+  const target = id && (childSessionId ? model.byChild.get(id) : model.summaries.get(id))
+  const { retryThreads } = model
+  const [missing, setMissing] = useState<string>()
+  const consumed = useRef<string>()
+
+  // A notification can beat the summary event. Join a running refresh or
+  // fetch once on a cache miss, even during the query's freshness window.
   useEffect(() => {
-    const id = childSessionId ?? discussionId
-    if (!id || !props.sessionId) {
+    if (!token || !id || target) return
+    let active = true
+    const check = async () => {
+      if (!active) return
+      const result = await retryThreads({ cancelRefetch: false })
+      if (!active) return
+      if (!result.isSuccess) {
+        toast('Could not load thread', { action: { label: 'Retry', onClick: check } })
+        return
+      }
+      const found = childSessionId
+        ? [...result.data.values()].some(row => row.childId === childSessionId)
+        : result.data.has(id)
+      if (!found) setMissing(token)
+    }
+    void check()
+    return () => { active = false }
+  }, [token, target, retryThreads, childSessionId, id])
+
+  useEffect(() => {
+    if (!token) {
       consumed.current = undefined
+      setMissing(undefined)
       return
     }
-    const token = JSON.stringify([props.sessionId, childSessionId, discussionId, threadReplyId])
-    if (consumed.current === token || model.loadingThreads) return
+    if (consumed.current === token || (!target && missing !== token)) return
     consumed.current = token
-    const child = childSessionId && model.byChild.get(childSessionId)
-    const discussion = model.summaries.get(id)
-    if (child)
+    if (target)
       model.open({
         kind: 'chat',
-        id: child.discussionId,
-        parent: model.side.parentFor(child.anchorMessageUuid),
-        excerpt: quote?.threadId === id ? quote : undefined,
-        reply: threadReplyId ? { kind: 'agent', id: threadReplyId } : undefined,
-      })
-    else if (discussion)
-      model.open({
-        kind: 'chat',
-        id,
-        parent: model.side.parentFor(discussion.anchorMessageUuid),
-        reply: threadReplyId ? { kind: 'teammate', id: threadReplyId } : undefined,
+        id: target.discussionId,
+        parent: model.side.parentFor(target.anchorMessageUuid),
+        excerpt: childSessionId && quote?.threadId === childSessionId ? quote : undefined,
+        reply: threadReplyId ? { kind: childSessionId ? 'agent' : 'teammate', id: threadReplyId } : undefined,
       })
     else toast('Thread unavailable')
     void navigate({
@@ -155,7 +175,7 @@ function ThreadScope(props: Scope) {
       }),
       state: (prev) => ({ ...prev, citation: undefined }),
     })
-  }, [props.sessionId, childSessionId, discussionId, threadReplyId, model, quote, navigate])
+  }, [token, target, missing, childSessionId, threadReplyId, model, quote, navigate])
   return (
     <ThreadContext.Provider value={props.sessionId ? model : null}>
       {props.sessionId &&

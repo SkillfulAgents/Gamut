@@ -1,4 +1,4 @@
-import { refreshThreads, threadsQueryKey } from '@renderer/lib/thread-queries'
+import { refreshThreads, threadRepliesKey } from '@renderer/lib/thread-queries'
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode, type RefObject } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
@@ -207,7 +207,7 @@ function ThreadAgentHistory({ discussionId, childId, model, data, rows, delivere
                       { ...session, uuid },
                       {
                         onSuccess: ({ cancelled }) => {
-                          void refreshThreads(cache, [...threadsQueryKey(model.sessionId), 'replies', agentSlug, discussionId])
+                          void refreshThreads(cache, threadRepliesKey(model.sessionId, agentSlug, discussionId))
                           toast(cancelled ? 'Agent request canceled' : 'Agent already picked up the request')
                         },
                       },

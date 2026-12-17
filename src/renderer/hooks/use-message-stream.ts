@@ -1,4 +1,4 @@
-import { refreshThreads, threadsQueryKey } from '@renderer/lib/thread-queries'
+import { refreshThreadIndex, refreshThreadReply, refreshThreads, threadsQueryKey } from '@renderer/lib/thread-queries'
 import { publishSubagentSnapshot } from './use-session-subagents'
 import { receiveAgentInvocation } from './use-invocations'
 
@@ -601,12 +601,14 @@ function getOrCreateEventSource(
           streamStates.set(sessionId, { ...current, typingUsers: withoutTypingUser(current.typingUsers, data.userId) })
           streamListeners.get(sessionId)?.forEach((listener) => listener())
         }
+        if (data.type === 'thread_replies_updated') {
+          void refreshThreadReply(queryClient, sessionId, agentSlug, data.discussionId)
+          return
+        }
         void refreshThreads(queryClient, threadsQueryKey(sessionId))
-        if (data.type === 'thread_replies_updated') return
       }
       if (data.type === 'side_chats_updated') {
-        void refreshThreads(queryClient, [...threadsQueryKey(sessionId), 'summaries'])
-        void refreshThreads(queryClient, [...threadsQueryKey(sessionId), 'list'])
+        void refreshThreadIndex(queryClient, sessionId)
         return
       }
       if (data.type === 'connected') {

@@ -82,7 +82,7 @@ export function ThreadTrayContent({
   const drafts = useDraftsStore()
   const [savedDraft, setDraft] = useDraftText(draftKey)
   // Leave the suggestion out of the draft until the user actually sends it.
-  const [edited, setEdited] = useState(() => !!drafts.get(draftKey))
+  const [edited, setEdited] = useState(() => !!savedDraft || !!drafts.get(draftKey)?.threadMentionDismissed)
   const replyingToAgent = !summary && !childId && hasThreadSource(parent) && parent.type === 'assistant'
   const agentChip = model.agentName
     ? formatChipMarker({ kind: 'agent', referent: agentSlug, label: model.agentName })
@@ -168,7 +168,7 @@ export function ThreadTrayContent({
       const current = drafts.get(draftKey)
       if (current?.text === sentDraft) setEdited(false)
       drafts.update(draftKey, {
-        ...(current?.text === sentDraft ? { text: undefined } : {}),
+        ...(current?.text === sentDraft ? { text: undefined, threadMentionDismissed: undefined } : {}),
         attachments: current?.attachments?.filter((a) => !sent.has(a.id)),
       })
     } catch (error) {
@@ -214,14 +214,14 @@ export function ThreadTrayContent({
           joined={!!childId}
           retrying={sendReply.isPending}
           retry={
-            canReply && (reply.sender?.id === me.id || me.id === 'local')
+            canReply && (reply.sender?.id === me.id || (!reply.sender && me.id === 'local'))
               ? () =>
                   sendReply.mutate(
                     {
                       discussionId,
                       anchorMessageUuid: parent.id,
                       requestId: reply.id,
-                      invokeAgent: true,
+                      ...(reply.invocationStatus === 'failed' ? { invokeAgent: true } : { checkOnly: true as const }),
                       text: reply.text,
                     },
                     { onError: () => toast.error('Could not retry. Try again.') },
@@ -348,7 +348,7 @@ export function ThreadTrayContent({
                   value={draft}
                   onChange={(value) => {
                     setEdited(true)
-                    setDraft(value)
+                    drafts.update(draftKey, { text: value, threadMentionDismissed: replyingToAgent && !value ? true : undefined })
                     if (summary) reportTyping(value)
                   }}
                   onKeyDown={onKeyDown}

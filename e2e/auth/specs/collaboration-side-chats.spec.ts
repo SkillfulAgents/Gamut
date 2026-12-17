@@ -117,6 +117,12 @@ test('teammates open an agent reply, send and share a scoped side chat', async (
     await expect(panel.getByRole('heading', { name: 'New thread' })).toBeVisible()
     await expect(input.locator('[data-chip]')).toContainText(agent.name)
     await expect(panel.getByTestId('send-button')).toBeDisabled()
+    await input.fill('')
+    await expect(input.locator('[data-chip]')).toHaveCount(0)
+    await panel.getByRole('button', { name: 'Close thread panel' }).click()
+    await start.click()
+    await expect(input).toBeVisible()
+    await expect(input.locator('[data-chip]')).toHaveCount(0)
     await input.fill('How should we measure activation?')
     await input.press('Enter')
     await expect(panel.getByTestId('thread-reply')).toContainText('measure activation')
@@ -780,6 +786,9 @@ test('retrying a file-only invitation after a lost response keeps one request ac
       await expect(panel.getByTestId('attachment-preview')).toHaveAttribute('data-attachment-status', 'done')
     }
     await attach()
+    await panel.getByRole('button', { name: 'Close thread panel' }).click()
+    await answer.getByTestId('reply-in-thread').click()
+    await expect(panel.getByTestId('attachment-preview')).toHaveAttribute('data-attachment-status', 'done')
     await expect(input.locator('[data-chip]')).toContainText(agent.name)
 
     const statuses: number[] = []

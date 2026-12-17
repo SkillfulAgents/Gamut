@@ -1,4 +1,4 @@
-import { refreshThreads, threadsQueryKey } from '@renderer/lib/thread-queries'
+import { refreshThreadReply, threadRepliesKey, threadsQueryKey } from '@renderer/lib/thread-queries'
 import { z } from 'zod'
 import type { threadReplyBodySchema, ThreadAnchor, ThreadReadBody } from '@shared/lib/session-threads/thread-schema'
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -61,7 +61,7 @@ export function useThreadSource(agentSlug: string, sessionId: string, anchorMess
 export function useThreadReplies(agentSlug: string, sessionId: string, discussionId: string | null) {
   const { user } = useUser()
   const query = useInfiniteQuery({
-    queryKey: [...threadsQueryKey(sessionId), 'replies', agentSlug, discussionId, user?.id],
+    queryKey: [...threadRepliesKey(sessionId, agentSlug, discussionId), user?.id],
     initialPageParam: null as string | null,
     queryFn: async ({ pageParam, signal }) => {
       const path = threadsPath(agentSlug, sessionId) + '/' + encodeURIComponent(discussionId!)
@@ -152,6 +152,6 @@ export function useSendThreadReply(agentSlug: string, sessionId: string) {
       if (!res.ok) throw new Error(uncertainThreadDelivery)
       return threadReplyAcceptedSchema.parse(await res.json())
     },
-    onSettled: () => refreshThreads(queryClient, threadsQueryKey(sessionId)),
+    onSettled: (_, __, { discussionId }) => refreshThreadReply(queryClient, sessionId, agentSlug, discussionId),
   })
 }

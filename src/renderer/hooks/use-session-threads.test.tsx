@@ -53,6 +53,7 @@ it('prepends older pages and acknowledges only the visible cutoff without refetc
     () => ({
       data: useThreadReplies('agent', 'main', 'discussion'),
       summary: useThreadSummaryQuery('agent', 'main').data?.get('discussion'),
+      send: useSendThreadReply('agent', 'main'),
       read: useMarkThreadRead('agent', 'main'),
     }),
     { wrapper },
@@ -65,6 +66,10 @@ it('prepends older pages and acknowledges only the visible cutoff without refetc
     })
     await waitFor(() => expect(result.current.data.data?.map((row) => row.id)).toEqual(['first', 'second', 'third']))
     expect(result.current.data.hasPreviousPage).toBe(false)
+    const input = { requestId: crypto.randomUUID(), text: 'hello', anchorMessageUuid: crypto.randomUUID() }
+    vi.mocked(apiFetch).mockResolvedValueOnce(Response.json({ id: input.requestId, createdAt: new Date().toISOString() }))
+    await act(async () => { await result.current.send.mutateAsync({ discussionId: 'sibling', ...input }) })
+    expect(pageRequests).toHaveLength(2)
     await act(async () => {
       await result.current.read.mutateAsync({ discussionId: 'discussion', cursor: { throughReplyId: 'third' } })
     })
