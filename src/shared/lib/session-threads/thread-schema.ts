@@ -93,16 +93,6 @@ export const threadAnchorSchema = z.object({
 })
 export type ThreadAnchor = z.infer<typeof threadAnchorSchema>
 
-export const threadSummarySchema = threadAnchorSchema.extend({
-  lastReplyId: z.string(),
-  lastReplyAt: z.string(),
-  /** A bounded preview of the latest reply. */
-  lastReplyText: z.string(),
-  /** The latest people to reply, newest first, at most THREAD_SUMMARY_FACES. */
-  repliers: z.array(threadPersonSchema),
-})
-export type ThreadSummary = z.infer<typeof threadSummarySchema>
-
 export const threadSummariesResponseSchema = z.object({ threads: z.array(threadAnchorSchema) })
 export const threadRepliesResponseSchema = z.object({ replies: z.array(threadReplySchema), before: z.string().nullable() })
 export const threadReplyQuerySchema = z.object({ before: z.uuid().optional() })

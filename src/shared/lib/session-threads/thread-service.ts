@@ -16,7 +16,7 @@ import {
   type ThreadInvocationStatus,
   type ThreadPerson,
   type ThreadReply,
-  type ThreadSummary,
+  type ThreadAnchor,
 } from './thread-schema'
 
 /**
@@ -149,7 +149,6 @@ export function threadSummariesQuery(agentSlug: string, sessionId: string, viewe
     anchorMessageUuid: sessionThreads.anchorMessageUuid,
     model: sessionThreads.model,
     childId: sessionThreads.childId,
-    lastReplyId: r.id,
     lastReplyAt: r.createdAt,
     lastReplyText: sql<string>`substr(${r.text}, 1, 240)`,
     replyCount: ranked.replyCount,
@@ -165,7 +164,12 @@ export function threadSummariesQuery(agentSlug: string, sessionId: string, viewe
     .orderBy(desc(r.position), asc(ranked.rank))
 }
 
-type StoredSummary = ThreadSummary & { agentReadCount: number }
+type StoredSummary = ThreadAnchor & {
+  agentReadCount: number
+  lastReplyAt: string
+  lastReplyText: string
+  repliers: ThreadPerson[]
+}
 
 export async function listThreadSummaries(agentSlug: string, sessionId: string, viewerId: string): Promise<StoredSummary[]> {
   const rows = await threadSummariesQuery(agentSlug, sessionId, viewerId).all()
