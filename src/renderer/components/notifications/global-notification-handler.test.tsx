@@ -320,7 +320,7 @@ describe('GlobalNotificationHandler — pending-request SSE pathway', () => {
     click?.()
     expect(mockNavigate).toHaveBeenCalledWith({
       to: '/agents/$slug/sessions/$sessionId', params: { slug: 'my-agent', sessionId: 'main' },
-      search: { threadMessageId: 'm1', threadReplyId: 'r1' },
+      search: { discussionId: 'm1', threadReplyId: 'r1' },
     })
   })
 
@@ -398,7 +398,7 @@ describe('GlobalNotificationHandler — pending-request SSE pathway', () => {
       render(<QueryClientProvider client={queryClient}><GlobalNotificationHandler /></QueryClientProvider>)
       await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith({
         to: '/agents/$slug/sessions/$sessionId', params: { slug: 'agent', sessionId: 'parent' },
-        search: { sideChatId: 'child', threadReplyId: 'reply' },
+        search: { childSessionId: 'child', threadReplyId: 'reply' },
       }))
       expect(mockNavigate).toHaveBeenCalledOnce()
       expect(apiFetch).not.toHaveBeenCalled()
