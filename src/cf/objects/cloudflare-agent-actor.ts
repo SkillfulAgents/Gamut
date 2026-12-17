@@ -342,6 +342,7 @@ export class CloudflareAgentActor implements AgentActor {
   readonly volumeUploads: VolumeUploadOps = {
     begin: this.rpc('volumeUploads.begin'),
     end: this.rpc('volumeUploads.end'),
+    interrupted: this.rpc('volumeUploads.interrupted'),
     allowDelete: this.rpc('volumeUploads.allowDelete'),
   }
 

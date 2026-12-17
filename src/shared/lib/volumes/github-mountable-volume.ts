@@ -73,11 +73,11 @@ export class GithubMountableVolume extends BaseMountableVolume<GithubVolumeConfi
   }
 
   async write(name: string, body: ReadableStream<Uint8Array>, signal?: AbortSignal): Promise<void> {
-    return guardedUpload(this.agentSlug, JSON.stringify([this.id, name]), body, signal, () => this.sync.write(this.id, this.agentSlug ?? '', name, body, signal))
+    return guardedUpload(this.agentSlug, this.uploadKey(name), body, signal, () => this.sync.write(this.id, this.agentSlug ?? '', name, body, signal))
   }
 
   async delete(name: string): Promise<void> {
-    await guardDelete(this.agentSlug, JSON.stringify([this.id, name]))
+    await guardDelete(this.agentSlug, this.uploadKey(name))
     return this.sync.delete(this.id, this.agentSlug ?? '', name)
   }
 

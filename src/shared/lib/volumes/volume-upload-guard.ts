@@ -28,8 +28,17 @@ export class VolumeUploadGuard {
     if (!state) return
     if (outcome === 'failed') state.failed++
     else if (outcome === 'cancelled' && upload === state.latest) state.cancelled = true
-    state.active--
+    state.active = Math.max(0, state.active - 1)
     this.forgetIfSettled(key)
+  }
+
+  /** An upload of `key` ended with the host that ran it, so its `end` may never come. What it stored is unknown:
+   * the delete that follows is refused as after a failed one. */
+  interrupted(key: string): void {
+    const state = this.paths.get(key) ?? { active: 0, failed: 0, cancelled: false, latest: 0 }
+    this.paths.set(key, state)
+    state.active = Math.max(0, state.active - 1)
+    state.failed++
   }
 
   /** Whether a delete of `key` may go ahead. A refusal consumes what one unfinished upload left. */
