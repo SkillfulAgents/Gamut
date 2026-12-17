@@ -3,7 +3,7 @@ import type { DurableObjectState } from 'cloudflare:workers'
 import { scoped, requestLifetime } from '@shared/lib/execution-scope'
 
 const kept = scoped(() => new Set<string>())
-const app = vi.hoisted(() => ({ boot: vi.fn(async () => {}), serveInObject: vi.fn(), serveContainerRequest: vi.fn(async () => new Response('worker')) }))
+const app = vi.hoisted(() => ({ boot: vi.fn(async () => {}), serveInObject: vi.fn(), serveContainerRequest: vi.fn(async () => new Response('worker')), runAsDrive: (_drive: string, _disk: unknown, work: () => unknown) => work() }))
 vi.mock('../boot', () => app)
 const interrupted = vi.hoisted(() => ({ noteInterruptedUpload: vi.fn(async (_request: Request) => {}) }))
 vi.mock('../lib/interrupted-upload', () => interrupted)

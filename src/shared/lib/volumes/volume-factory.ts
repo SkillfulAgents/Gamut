@@ -93,9 +93,21 @@ function isVolumeType(type: string): type is VolumeType {
   return VOLUME_TYPES.some((known) => known === type)
 }
 
+/** For a runtime where a drive can be kept somewhere else than in the code that asks for it. */
+export interface DriveHost {
+  /** The volume as this code reaches it: `volume` itself, or one that does each operation where the drive is. */
+  reach(volume: BaseMountableVolume<unknown>, row: StoredVolume, agentSlug?: string): BaseMountableVolume<unknown>
+  /** Removes what a deleted drive keeps there. */
+  remove(type: VolumeType, id: string): Promise<void>
+}
+
+let driveHost: DriveHost | null = null
+export function setDriveHost(host: DriveHost | null): void { driveHost = host }
+
 /** The volume a stored row describes, or null when its config is not that type's. */
 export function instantiateVolume(row: StoredVolume, agentSlug?: string): BaseMountableVolume<unknown> | null {
-  return volumeTypes[row.type].instantiate(row, agentSlug)
+  const volume = volumeTypes[row.type].instantiate(row, agentSlug)
+  return volume && driveHost ? driveHost.reach(volume, row, agentSlug) : volume
 }
 
 /** Equal for two drives of a type that read the same files; null for a config that is not the type's. */
@@ -134,5 +146,7 @@ export async function validateVolumeSource(type: string, config: unknown, viewer
 }
 
 export async function removeVolume(type: string, id: string): Promise<void> {
-  if (isVolumeType(type)) await volumeTypes[type].remove?.(id)
+  if (!isVolumeType(type)) return
+  if (driveHost) await driveHost.remove(type, id)
+  else await volumeTypes[type].remove?.(id)
 }

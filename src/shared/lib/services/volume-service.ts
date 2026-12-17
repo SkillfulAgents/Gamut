@@ -51,6 +51,12 @@ export function storedDefinition(row: Pick<VolumeRow, 'id' | 'name' | 'type' | '
   return { id: row.id, name: row.name, type: type.data, config }
 }
 
+/** The drive under this id, for the app's own work on it: this checks no one's access. */
+export async function storedDrive(id: string): Promise<StoredVolume | null> {
+  const row = await db.select().from(volumeDefinitions).where(eq(volumeDefinitions.id, id)).get()
+  return row ? storedDefinition(row) : null
+}
+
 function requirePrivateDriveOwner(visibility: VolumeRow['visibility'] | undefined, viewer: VolumeViewer) {
   if (visibility === 'private' && !viewer.userId) throw new VolumeError('Private drives require a signed-in user', 400)
 }

@@ -5,7 +5,7 @@ vi.mock('@shared/lib/db', () => ({ db: { select: () => ({ from: () => ({ where: 
 vi.mock('@shared/lib/account-providers/provider-factory', () => ({ getAccountProviderByName: () => ({ makeApiCall: forward }) }))
 vi.mock('@shared/lib/platform-attribution', () => ({ attribution: { fromResourceCreator: owner }, runWithAttribution: (_owner: unknown, run: () => unknown) => run() }))
 vi.mock('@shared/lib/proxy/audit', () => ({ writeProxyAuditEntry: audit }))
-import { githubBlob, githubBranches, githubCommit, githubCreateRepo, githubFolder, githubHead, githubRepo, githubRepos, githubRequest, githubTree, requireGithubAccount, type GithubTrees } from './github-client'
+import { githubBlob, githubBlobStream, githubBranches, githubCommit, githubCreateRepo, githubFolder, githubHead, githubRepo, githubRepos, githubRequest, githubTree, requireGithubAccount, type GithubTrees } from './github-client'
 import { GithubMountableVolume, prepareGithubVolume } from './github-mountable-volume'
 import { withRemoteAccount } from './remote-account'
 import { githubVolumeConfigSchema } from './github-schema'
@@ -188,6 +188,27 @@ describe('GitHub responses', () => {
     for (let i = 0; i < 20; i++) await Promise.resolve()
     releaseA()
     expect((await walk).map(entry => entry.path).sort()).toEqual(['a', 'a/one', 'b', 'b/two'])
+  })
+
+  it('refuses a folder of too many entries, listed at once or folder by folder, before it asks for the rest', async () => {
+    const file = (path: string) => ({ path, sha, mode: '100644', type: 'blob' })
+    const refusal = { code: 'not-accessible', message: expect.stringContaining('more than 2 files and folders') }
+    forward.mockResolvedValueOnce(Response.json({ tree: [file('a'), file('b'), file('c')], truncated: true }))
+    await expect(githubTree(config, sha, new Map(), 2)).rejects.toMatchObject(refusal)
+    expect(forward).toHaveBeenCalledTimes(1)
+    const folders = ['c', 'd'].map(name => ({ path: name, sha: name.repeat(40), mode: '040000', type: 'tree' }))
+    forward.mockImplementation(async ({ targetUrl }: { targetUrl: string }) => targetUrl.endsWith('?recursive=1') ? Response.json({ tree: [], truncated: true })
+      : Response.json({ tree: targetUrl.endsWith(`/git/trees/${sha}`) ? folders : [file('one')], truncated: false }))
+    await expect(githubTree(config, sha, new Map(), 2)).rejects.toMatchObject(refusal)
+    expect(await githubTree(config, sha, new Map(), 4)).toHaveLength(4)
+  })
+
+  it('asks for a file’s raw bytes to stream them, and answers an empty file', async () => {
+    forward.mockResolvedValueOnce(new Response('raw')).mockResolvedValueOnce(new Response(null))
+    expect(await new Response(await githubBlobStream(config, sha)).text()).toBe('raw')
+    const [call] = forward.mock.calls[0]
+    expect([call.targetUrl, call.method, call.headers.get('Accept')]).toEqual([`https://api.github.com/repositories/123/git/blobs/${sha}`, 'GET', 'application/vnd.github.raw+json'])
+    expect(await new Response(await githubBlobStream(config, sha)).text()).toBe('')
   })
 
   it('stops listing folders of a truncated tree once one listing fails', async () => {

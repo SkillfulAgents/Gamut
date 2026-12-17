@@ -36,8 +36,8 @@ async function responseError(response: Response): Promise<Error> {
 }
 
 /** A request with a body is a mutation, so the pacer never replays it. `observe` sees each answer's HTTP status. */
-export async function githubRequest(accountId: string, path: string, body?: unknown, observe?: (status: number) => void): Promise<Response> {
-  const headers = new Headers({ Accept: 'application/vnd.github+json' })
+export async function githubRequest(accountId: string, path: string, body?: unknown, observe?: (status: number) => void, accept = 'application/vnd.github+json'): Promise<Response> {
+  const headers = new Headers({ Accept: accept })
   if (body !== undefined) headers.set('Content-Type', 'application/json')
   const bytes = body === undefined ? null : new TextEncoder().encode(JSON.stringify(body)).buffer
   return withRemoteAttribution(accountId, 'github', account => pacer.run(accountId, body === undefined, async () => {
@@ -107,8 +107,10 @@ const under = (prefix: string, entry: GithubTreeEntry) => ({ ...entry, path: pre
  * Every entry under the drive's folder, and the entries beside each folder above it. A folder that fits one
  * recursive listing costs one request. A larger one is listed folder by folder, 8 at a time, skipping folders
  * whose listing `known` holds. On return `known` holds this walk's folders, or nothing when one listing sufficed.
+ * Past `maxEntries` it stops and refuses, before the listing fills the memory of a runtime with little.
  */
-export async function githubTree(config: Pick<GithubVolumeConfig, 'accountId' | 'repoId' | 'path'>, sha: string, known: GithubTrees = new Map()): Promise<GithubTreeEntry[]> {
+export async function githubTree(config: Pick<GithubVolumeConfig, 'accountId' | 'repoId' | 'path'>, sha: string, known: GithubTrees = new Map(), maxEntries = Infinity): Promise<GithubTreeEntry[]> {
+  const tooMany = () => new WorkspaceFileError('not-accessible', `This folder has more than ${maxEntries.toLocaleString('en-US')} files and folders, too many for a drive here. Select a smaller folder of the repository.`)
   const seen: GithubTrees = new Map()
   const list = async (folderSha: string) => {
     let children = known.get(folderSha)
@@ -135,6 +137,7 @@ export async function githubTree(config: Pick<GithubVolumeConfig, 'accountId' | 
   // A folder walked before is walked again, without first asking for the listing GitHub truncated last time.
   if (!known.size) {
     const recursive = await tree(config, sha, true)
+    if (entries.length + recursive.tree.length > maxEntries) throw tooMany()
     if (!recursive.truncated) return entries.concat(recursive.tree.map(entry => under(prefix, entry)))
   }
   const limit = pLimit(8)
@@ -143,6 +146,7 @@ export async function githubTree(config: Pick<GithubVolumeConfig, 'accountId' | 
     if (failed) return
     const children = await limit(() => failed ? null : list(folderSha).catch(error => { failed = true; throw error }))
     if (!children) return
+    if (entries.length + children.length > maxEntries) { failed = true; throw tooMany() }
     await Promise.all(children.map(entry => {
       const child = under(path, entry)
       entries.push(child)
@@ -163,6 +167,12 @@ export async function githubBlob(config: Pick<GithubVolumeConfig, 'accountId' | 
   const response = await githubRequest(config.accountId, `repositories/${config.repoId}/git/blobs/${githubOidSchema.parse(sha)}`)
   const blob = await json(response, githubBlobSchema)
   return Buffer.from(blob.content, 'base64')
+}
+
+/** The same bytes as they arrive, for a file too large to hold whole. */
+export async function githubBlobStream(config: Pick<GithubVolumeConfig, 'accountId' | 'repoId'>, sha: string): Promise<ReadableStream<Uint8Array>> {
+  const response = await githubRequest(config.accountId, `repositories/${config.repoId}/git/blobs/${githubOidSchema.parse(sha)}`, undefined, undefined, 'application/vnd.github.raw+json')
+  return response.body ?? new Blob([]).stream()
 }
 
 async function pages<T>(accountId: string, endpoint: string, schema: z.ZodType<T[]>): Promise<T[]> {
