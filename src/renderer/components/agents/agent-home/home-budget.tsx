@@ -20,8 +20,11 @@ const WINDOWS: Record<SpendWindow, { spendLabel: string; option: string; suffix:
   '30d': { spendLabel: 'last 30 days', option: 'Per 30 days', suffix: '/30d' },
 }
 
+/** "of $300/30d": the limit a meter's spend is read against. */
+export const limitCaption = (window: SpendWindow, limitUsd: number) => `of ${formatDollars(limitUsd)}${WINDOWS[window].suffix}`
+
 /** The platform's meterTone: amber from 80% of the limit, red from 95%. */
-const SPEND_METER_THRESHOLDS = { warning: 80, critical: 95, on: 'used' } as const
+export const SPEND_METER_THRESHOLDS = { warning: 80, critical: 95, on: 'used' } as const
 
 /** The agent's spend at API rates over the platform's rolling windows, and the limits that refuse new runs. */
 export function HomeBudget({ agentSlug, className }: { agentSlug: string; className?: string }) {
@@ -66,7 +69,7 @@ export function HomeBudget({ agentSlug, className }: { agentSlug: string; classN
             )
           }
           const pct = (spend[window] / limit) * 100
-          const caption = `of ${formatDollars(limit)}${WINDOWS[window].suffix}`
+          const caption = limitCaption(window, limit)
           const meter = (
               <div className="min-w-0 flex-1 space-y-1.5 py-2.5">
                 <p className="flex items-baseline justify-between gap-2 text-[12px]/4">
