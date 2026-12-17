@@ -1,5 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk'
-import { startLlmProxy } from '../../../../agent-container/src/llm-proxy'
+import { startLlmProxy } from './test-message-server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createServer } from 'node:http'
 import { GenericLlmProvider } from './generic-provider'
@@ -55,7 +55,7 @@ describe('generic OpenAI connection', () => {
     expect(mergeConnectionConfig(previous, { apiKeys: { genericApiKey: 'new' }, env: {} }).apiFormat).toBe('responses')
     expect(mergeConnectionConfig(previous, { apiKeys: {}, env: {} }).chatTokenLimitField).toBe('max_tokens')
     const native = new GenericLlmProvider({ apiKeys: { genericApiKey: 'key', genericBaseUrl: 'https://example.com' }, env: {} })
-    expect(await native.getContainerProxyConfig()).toBeUndefined()
+    expect(await native.getProxyConfig()).toBeUndefined()
     expect(await native.toolSearchEnv()).toBe('false')
   })
 
@@ -75,15 +75,15 @@ describe('generic OpenAI connection', () => {
     expect(await provider.validateKey('')).toEqual({ valid: true })
     expect((await provider.searchModels('test'))[0].id).toBe('test-model')
     expect(upstream.requests.at(-1)?.url).toBe('/v1/models')
-    const runtime = await provider.getContainerProxyConfig()
+    const runtime = await provider.getProxyConfig()
     expect(runtime?.format).toBe(apiFormat)
-    expect(runtime?.baseUrl).toContain('host.docker.internal')
+    expect(runtime?.baseUrl).toBe(`${upstream.url}/v1`)
     expect(await provider.toolSearchEnv()).toBe('true')
   })
 
   it.each(['https://endpoint.example', 'https://endpoint.example/v1/', 'https://endpoint.example/custom'])('uses the configured API path for %s', async baseUrl => {
     const provider = new GenericLlmProvider({ apiFormat: 'responses', apiKeys: { genericApiKey: 'key', genericBaseUrl: baseUrl }, env: {} })
-    expect((await provider.getContainerProxyConfig())?.baseUrl).toBe(baseUrl.endsWith('/custom') ? baseUrl : 'https://endpoint.example/v1')
+    expect((await provider.getProxyConfig())?.baseUrl).toBe(baseUrl.endsWith('/custom') ? baseUrl : 'https://endpoint.example/v1')
   })
 })
 
@@ -91,9 +91,8 @@ it.each(['max_tokens', 'max_completion_tokens'] as const)('uses %s consistently 
   const upstream = await endpoint()
   const provider = new GenericLlmProvider({ apiFormat: 'chat-completions', chatTokenLimitField, apiKeys: { genericApiKey: 'key', genericBaseUrl: upstream.url }, env: {} })
   await (await provider.createClient()).messages.create(prompt)
-  const runtime = (await provider.getContainerProxyConfig())!
-  // Loopback was rewritten for Docker; this test's proxy runs on the host.
-  const handle = await startLlmProxy({ llmProviderId: 'generic', config: { ...runtime, baseUrl: upstream.url + '/v1' } })
+  const runtime = (await provider.getProxyConfig())!
+  const handle = await startLlmProxy({ llmProviderId: 'generic', config: runtime })
   cleanup.push(handle.close)
   await new Anthropic({ baseURL: handle.env.ANTHROPIC_BASE_URL, apiKey: handle.env.ANTHROPIC_API_KEY }).messages.create(prompt)
   expect(upstream.requests).toHaveLength(2)
@@ -111,5 +110,5 @@ it('rejects unsupported SDK endpoints without sending a completion upstream', as
 it.each(['https://endpoint.test/v1?x=y', 'https://endpoint.test/v1#fragment'])('rejects ambiguous base URL %s', async genericBaseUrl => {
   const provider = new GenericLlmProvider({ apiFormat: 'responses', apiKeys: { genericApiKey: 'key', genericBaseUrl }, env: {} })
   await expect(provider.createClient()).rejects.toThrow('without a query string or fragment')
-  await expect(provider.getContainerProxyConfig()).rejects.toThrow('without a query string or fragment')
+  await expect(provider.getProxyConfig()).rejects.toThrow('without a query string or fragment')
 })

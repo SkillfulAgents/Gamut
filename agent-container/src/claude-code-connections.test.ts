@@ -297,29 +297,34 @@ describe('ClaudeCodeProcess runtime connection handling', () => {
     expect(calls).toHaveLength(3)
   })
 
-  it('replaces proxy credentials on account switches and restores the direct path', async () => {
-    const base = { llmProviderId: 'a', generation: 0, provider: 'generic', model: 'model',
-      browserModel: 'model', dashboardBuilderModel: 'model', modelPromptHints: [], subagentModels: [], modelContextWindows: {},
-      env: { ANTHROPIC_API_KEY: 'direct-key', ANTHROPIC_BASE_URL: 'https://direct.example' } }
-    const proxy = { format: 'responses' as const, baseUrl: 'https://upstream.example/v1', headers: {},
-      credential: { accessToken: 'private-upstream-token', generation: 0 } }
-    claudeProcess = new ClaudeCodeProcess({ sessionId: 'proxy-switch', workingDirectory: '/tmp', llmRuntime: { ...base, proxy } })
+  it('keeps the SDK alive on host token refresh but restarts for another account', async () => {
+    vi.stubEnv('SUPERAGENT_HOST_API_URL', 'http://host.test/api')
+    vi.stubEnv('PROXY_TOKEN', 'agent-token')
+    const runtime = { llmProviderId: 'subscription', provider: 'codex-subscription', accountId: 'one', generation: 1,
+      hostProxy: true as const, model: 'model', browserModel: 'model', dashboardBuilderModel: 'model',
+      modelPromptHints: [], subagentModels: [], modelContextWindows: {}, env: {} }
+    claudeProcess = new ClaudeCodeProcess({ sessionId: 'refresh', workingDirectory: '/tmp', llmRuntime: runtime })
     await claudeProcess.start()
-    const first = calls[0].options.env as Record<string, string>
-    expect(first.ANTHROPIC_BASE_URL).toMatch(/^http:\/\/127\.0\.0\.1:/)
-    expect(JSON.stringify(calls[0].options)).not.toContain('private-upstream-token')
-    await claudeProcess.sendMessage('rotated credential', undefined, { llmRuntime: { ...base, generation: 1,
-      proxy: { ...proxy, credential: { accessToken: 'rotated', generation: 1 } } } })
+    const { signal } = calls[0].options.abortController as AbortController
+    await claudeProcess.sendMessage('Continue', undefined, { llmRuntime: { ...runtime, generation: 2 } })
+    expect(signal.aborted).toBe(false)
     expect(calls).toHaveLength(1)
-    expect((calls[0].options.abortController as AbortController).signal.aborted).toBe(false)
-    expect((await fetch(first.ANTHROPIC_BASE_URL)).status).toBe(401)
-    await claudeProcess.sendMessage('switch', undefined, { llmRuntime: { ...base, llmProviderId: 'b', proxy } })
-    const second = calls[1].options.env as Record<string, string>
-    expect(second.ANTHROPIC_API_KEY).not.toBe(first.ANTHROPIC_API_KEY)
-    await expect(fetch(first.ANTHROPIC_BASE_URL)).rejects.toThrow()
-    await claudeProcess.sendMessage('direct', undefined, { llmRuntime: base })
-    expect(calls[2].options.env).toMatchObject(base.env)
-    await expect(fetch(second.ANTHROPIC_BASE_URL)).rejects.toThrow()
+    await claudeProcess.sendMessage('New account', undefined, { llmRuntime: { ...runtime, generation: 3, accountId: 'two' } })
+    expect(signal.aborted).toBe(true)
+    expect(calls).toHaveLength(2)
+  })
+
+  it('keeps the app endpoint and changes the selected connection on switch', async () => {
+    vi.stubEnv('SUPERAGENT_HOST_API_URL', 'http://host.test/api')
+    vi.stubEnv('PROXY_TOKEN', 'agent-token')
+    const base = { llmProviderId: 'a', generation: 0, provider: 'generic', model: 'model', hostProxy: true as const,
+      browserModel: 'model', dashboardBuilderModel: 'model', modelPromptHints: [], subagentModels: [], modelContextWindows: {}, env: {} }
+    claudeProcess = new ClaudeCodeProcess({ sessionId: 'proxy-switch', workingDirectory: '/tmp', llmRuntime: base })
+    await claudeProcess.start()
+    expect(calls[0].options.env).toMatchObject({ ANTHROPIC_BASE_URL: 'http://host.test/api/llm-runtime/s/proxy-switch', ANTHROPIC_AUTH_TOKEN: 'agent-token' })
+    expect((calls[0].options.env as Record<string, string>).ANTHROPIC_CUSTOM_HEADERS).toContain('X-Gamut-Connection: a')
+    await claudeProcess.sendMessage('switch', undefined, { llmRuntime: { ...base, llmProviderId: 'b' } })
+    expect((calls[1].options.env as Record<string, string>).ANTHROPIC_CUSTOM_HEADERS).toContain('X-Gamut-Connection: b')
   })
 
   it('rebuilds LLM credentials and capabilities while preserving Platform service credentials', async () => {

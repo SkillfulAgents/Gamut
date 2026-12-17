@@ -9,10 +9,10 @@ describe('OllamaLlmProvider', () => {
     expect(bound().apiKeyStatusFrom(undefined).isConfigured).toBe(true)
   })
 
-  it('points a container at the host, with the token the CLI insists on', async () => {
+  it('uses the local host endpoint, with the token the CLI insists on', async () => {
     expect(await bound().getContainerEnvVars()).toEqual({
       ANTHROPIC_API_KEY: '',
-      ANTHROPIC_BASE_URL: 'http://host.docker.internal:11434',
+      ANTHROPIC_BASE_URL: 'http://localhost:11434',
       ANTHROPIC_AUTH_TOKEN: 'ollama',
     })
   })

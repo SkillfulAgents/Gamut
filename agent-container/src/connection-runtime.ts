@@ -1,7 +1,6 @@
 import { CredentialRefreshError } from './credential-refresh-error'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import { llmProxyConfigSchema } from './llm-proxy-schema'
 import { subagentModelCatalogSchema, modelContextWindowsSchema } from './subagent-model-catalog-schema'
 
 export const connectionRuntimeSchema = z.object({
@@ -15,7 +14,8 @@ export const connectionRuntimeSchema = z.object({
   subagentModels: subagentModelCatalogSchema,
   modelContextWindows: modelContextWindowsSchema,
   env: z.record(z.string(), z.string()),
-  proxy: llmProxyConfigSchema.optional(),
+  hostProxy: z.literal(true).optional(),
+  accountId: z.string().optional(),
 })
 export type ConnectionRuntime = z.infer<typeof connectionRuntimeSchema>
 
@@ -23,19 +23,15 @@ export function runtimeFingerprint(runtime: ConnectionRuntime): string {
   return createHash('sha256').update(JSON.stringify(runtime)).digest('hex')
 }
 
-// Only memory holds credentials. Warm-profile files contain the connection
-// and generation, so a profile can never claim another account's subprocess.
+// A warm process must match the connection and generation.
 const runtimes = new Map<string, ConnectionRuntime>()
 export function rememberConnectionRuntime(runtime: ConnectionRuntime): void {
   const fingerprint = runtimeFingerprint(runtime)
-  // Bound the credential cache and replace every previous credential for this
-  // account, including environment/Platform changes without a DB generation.
   for (const [key, cached] of runtimes) {
     if (
       cached.llmProviderId === runtime.llmProviderId &&
       (cached.generation !== runtime.generation ||
-        JSON.stringify(cached.env) !== JSON.stringify(runtime.env) ||
-        JSON.stringify(cached.proxy) !== JSON.stringify(runtime.proxy))
+        JSON.stringify(cached.env) !== JSON.stringify(runtime.env) || cached.hostProxy !== runtime.hostProxy)
     )
       runtimes.delete(key)
   }
@@ -63,7 +59,11 @@ export async function resolvePrewarmRuntime(): Promise<ConnectionRuntime> {
   return requestRuntime('prewarm', {})
 }
 
-async function requestRuntime(path: string, body: object): Promise<ConnectionRuntime> {
+export async function bindLaunch(launch: string, sessionId: string): Promise<void> {
+  await postRuntime('bind', { launch, sessionId })
+}
+
+async function postRuntime(path: string, body: object): Promise<Response> {
   const base = process.env.SUPERAGENT_HOST_API_URL
   const token = process.env.PROXY_TOKEN
   if (!base || !token) throw new Error('Host credential service is not configured')
@@ -79,6 +79,11 @@ async function requestRuntime(path: string, body: object): Promise<ConnectionRun
     if (error?.code === 'provider_refresh_unavailable') throw new CredentialRefreshError(503)
     throw new Error(`Cannot resolve LLM provider (${response.status})`)
   }
+  return response
+}
+
+async function requestRuntime(path: string, body: object): Promise<ConnectionRuntime> {
+  const response = await postRuntime(path, body)
   const runtime = connectionRuntimeSchema.parse(await response.json())
   rememberConnectionRuntime(runtime)
   return runtime

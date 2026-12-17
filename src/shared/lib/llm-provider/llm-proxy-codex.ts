@@ -34,7 +34,12 @@ export async function collectCodexResponse(response: Response, abort: AbortContr
   for await (const event of Stream.rawEvents(response, abort)) {
     bytes += Buffer.byteLength(event.data)
     if (bytes > 32 * 1024 * 1024) throw new Error('Codex response too large')
-    const data = JSON.parse(event.data) as Json
+    let data: Json
+    try {
+      data = JSON.parse(event.data) as Json
+    } catch (cause) {
+      throw new Error('Invalid Codex stream event', { cause })
+    }
     if (data.type === 'response.completed' || data.type === 'response.incomplete') {
       if (!data.response || typeof data.response !== 'object') throw new Error('Invalid completed response')
       return data.response as Json

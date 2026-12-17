@@ -2,7 +2,7 @@ import { afterEach, expect, it } from 'vitest'
 import Anthropic from '@anthropic-ai/sdk'
 import { createServer, type ServerResponse } from 'node:http'
 import { normalizeGrokResponses } from './llm-proxy-grok'
-import { startLlmProxy } from './llm-proxy'
+import { startLlmProxy } from './test-message-server'
 
 type Json = Record<string, any>
 const cleanup: Array<() => Promise<void>> = []

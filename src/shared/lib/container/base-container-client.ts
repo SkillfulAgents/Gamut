@@ -1,3 +1,4 @@
+import { issueLaunch } from '../llm-provider/launch-binding'
 import { MessageNotAcceptedError, requestWasNotDispatched } from './message-dispatch-error'
 import { isProviderEnvVar } from '../llm-provider/provider-env'
 import type { ConnectionRuntime } from '@shared/lib/llm-provider/connection-runtime'
@@ -46,8 +47,6 @@ import { captureException, captureMessage, addErrorBreadcrumb } from '@shared/li
 import { background } from '@shared/lib/background'
 import { getOrCreateHostToken } from './host-token-store'
 import { getPlatformContainerToken } from '../platform-attribution/container-token'
-import { getPlatformProxyBaseUrl } from '../platform-auth/config'
-import { rewriteLoopbackForContainer } from '../llm-provider/container-url'
 import { runsInAppSandbox } from '../facts/capabilities'
 import { getServerFacts } from '../facts/server-facts'
 import { contextBreakdownResponseSchema, type RuntimeContext } from './context-breakdown-schema'
@@ -1500,6 +1499,7 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
         headers: { 'Content-Type': 'application/json', ...hostAuthHeaders },
         body: JSON.stringify({
           metadata: options.metadata,
+          llmLaunch: await issueLaunch(this.config.agentId, selected.llmProviderId),
           llmProviderId: selected.llmProviderId,
           llmRuntime,
           systemPrompt: options.systemPrompt,
@@ -2271,8 +2271,9 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
     const settings = startSettings ?? await getSettings()
     const provider = activeLlmProviderFrom(settings)
     const platformToken = await getPlatformContainerToken(this.config.agentId, settings)
+    const host = extra?.SUPERAGENT_HOST_API_URL ?? this.config.envVars?.SUPERAGENT_HOST_API_URL
+    const token = extra?.PROXY_TOKEN ?? this.config.envVars?.PROXY_TOKEN
     const merged: Record<string, string | undefined> = {
-      ...(settings.llmDefault ? {} : await provider.getContainerEnvVars(this.agentIdentityForEnv(agentName), settings)),
       SUPERAGENT_AGENT_ID: this.config.agentId,
       ...(agentName ? { SUPERAGENT_AGENT_NAME: agentName } : {}),
       CLAUDE_CONFIG_DIR: '/workspace/.claude',
@@ -2285,12 +2286,12 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
       ...extra,
       // Platform services stay available with any LLM provider. Pin these after
       // custom config, including clearing stale overrides when disconnected.
-      PLATFORM_BASE_URL: platformToken ? rewriteLoopbackForContainer(getPlatformProxyBaseUrl()) : undefined,
-      PLATFORM_AUTH_TOKEN: platformToken,
+      PLATFORM_BASE_URL: platformToken && host && token ? `${host}/llm-runtime/platform` : undefined,
+      PLATFORM_AUTH_TOKEN: platformToken && host ? token : undefined,
     }
     const out: Record<string, string> = {}
     for (const [key, value] of Object.entries(merged)) {
-      if (value !== undefined && !(settings.llmDefault && isProviderEnvVar(key))) out[key] = value
+      if (value !== undefined && !isProviderEnvVar(key)) out[key] = value
     }
     return out
   }

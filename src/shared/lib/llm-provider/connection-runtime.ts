@@ -118,6 +118,7 @@ export const LLM_ENV_KEYS = [
   'ANTHROPIC_AUTH_TOKEN',
   'ANTHROPIC_BASE_URL',
   'ANTHROPIC_CUSTOM_HEADERS',
+  '_CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL',
   'CLAUDE_CODE_OAUTH_TOKEN',
   'CLAUDE_CODE_USE_BEDROCK',
   'CLAUDE_CODE_USE_VERTEX',
@@ -144,25 +145,26 @@ export async function connectionRuntime(resolved: ResolvedConnection, agentId: s
   const helperModel = (name: string | null) =>
     resolveSelection(name ? { llmProviderId: connection.id, model: name } : null, modelChoices)?.wireModel ?? wireModel
   const env = Object.fromEntries(LLM_ENV_KEYS.map((key) => [key, '']))
-  for (const [key, value] of Object.entries(await provider.getContainerEnvVars({ id: agentId }, settings))) {
-    if (value !== undefined) env[key] = value
-  }
   const runtimeEnv = parseConnectionJson(connectionConfigSchema, connection.config).runtimeEnv
-  Object.assign(env, runtimeEnv)
+  for (const [key, value] of Object.entries(runtimeEnv)) {
+    if (!LLM_ENV_KEYS.includes(key as typeof LLM_ENV_KEYS[number]) && !/^AWS_(ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN)$/.test(key)) env[key] = value
+  }
+  const firstParty = provider.firstPartyAnthropic
+  if (firstParty) env._CLAUDE_CODE_ASSUME_FIRST_PARTY_BASE_URL = '1'
+  // The CLI no longer sees OAuth. Restore the subscription cache default without
+  // putting the app bearer in CLAUDE_CODE_OAUTH_TOKEN (which triggers calls outside the app).
+  if (firstParty === 'subscription') env.CLAUDE_CODE_PROMPT_CACHE_TTL ??= '1h'
   // SDK background calls, including WebFetch extraction, use the chat connection's endpoint.
   if (!env.ANTHROPIC_DEFAULT_HAIKU_MODEL && !env.ANTHROPIC_SMALL_FAST_MODEL) {
     env.ANTHROPIC_DEFAULT_HAIKU_MODEL = helperModel(provider.getDefaultModel('summarizer'))
   }
   env.ENABLE_TOOL_SEARCH =
     settings.enableToolSearch === false ? 'false' : (runtimeEnv.ENABLE_TOOL_SEARCH ?? await provider.toolSearchEnv(wireModel))
-  const configuredProxy = await provider.getContainerProxyConfig()
-  // Static keys rotate with the connection row. Refreshable credentials carry
-  // their own generation, which may be newer than this connection snapshot.
-  const proxy = configuredProxy && configuredProxy.credential.expiresAt === undefined
-    ? { ...configuredProxy, credential: { ...configuredProxy.credential, generation: connection.generation } }
-    : configuredProxy
+  // Resolve expiring accounts before dispatch, but never serialize their credentials.
+  const proxy = await provider.getProxyConfig()
   return {
-    ...(proxy ? { proxy } : {}),
+    accountId: proxy?.credential.accountId,
+    hostProxy: true as const,
     llmProviderId: connection.id,
     generation: connection.generation,
     provider: provider.id,

@@ -1,7 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk'
 import AnthropicBedrock from '@anthropic-ai/bedrock-sdk'
 import { type ApiKeyStatus } from '../config/settings'
-import { BaseLlmProvider, type AgentIdentity, type ProviderSettings } from './base-llm-provider'
+import { BaseLlmProvider, type AgentRequest, type AgentIdentity, type ProviderSettings } from './base-llm-provider'
 import type { ModelDefinition } from './model-catalog-schema'
 import { BEDROCK_CATALOG, CLAUDE_DEFAULT_MODEL_OPTIONS } from './builtin-catalogs'
 import { BEDROCK_CATALOG_DEFAULT_MODELS } from './model-catalog-defaults'
@@ -84,6 +84,34 @@ export class BedrockLlmProvider extends BaseLlmProvider {
 
   getBuiltinCatalog(): ModelDefinition[] {
     return BEDROCK_CATALOG
+  }
+
+  override async sendAgentMessages({ request, settings, countTokens }: AgentRequest) {
+    const body = await request.json().catch(() => null)
+    if (typeof body?.model !== 'string' || !Array.isArray(body.messages)) return new Response(null, { status: 400 })
+    const client = await this.createClientFrom(settings)
+    const options = { signal: request.signal, maxRetries: 0 }
+    const beta = request.headers.get('anthropic-beta')
+    if (!countTokens) {
+      return client.messages.create(body as unknown as Anthropic.MessageCreateParams, {
+        ...options, headers: { 'anthropic-beta': beta },
+      }).asResponse()
+    }
+
+    // Bedrock CountTokens wraps the InvokeModel payload, not an Anthropic count_tokens request.
+    const { model, ...payload } = body
+    const invoke = {
+      anthropic_version: BEDROCK_VERSION['anthropic-version'], max_tokens: 1, ...payload,
+      ...(beta ? { anthropic_beta: beta.split(',').map(value => value.trim()) } : {}),
+    }
+    const encoded = Buffer.from(JSON.stringify(invoke)).toString('base64')
+    const response = await client.post(`/model/${encodeURIComponent(String(model))}/count-tokens`, {
+      ...options, headers: { 'anthropic-version': null }, body: { input: { invokeModel: { body: encoded } } },
+    }).asResponse()
+    if (!response.ok) return response
+    const result = await response.json() as { inputTokens?: number }
+    if (typeof result.inputTokens !== 'number') throw new Error('Missing Bedrock input token count')
+    return Response.json({ input_tokens: result.inputTokens })
   }
 
   async getContainerEnvVars(_agent?: AgentIdentity, given?: ProviderSettings): Promise<Record<string, string | undefined>> {

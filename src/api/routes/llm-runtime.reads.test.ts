@@ -55,6 +55,9 @@ vi.mock('@shared/lib/agent-actor', () => ({
       sessions: {
         isKnown: () => state.wrap('known', state.known),
         metadata: () => state.wrap('metadata', state.metadata),
+        updateMetadata: async (_id: string, selection: Metadata) => {
+          state.metadata = async () => selection
+        },
         recordRuntime: state.recordRuntime,
       },
       config: { get: () => state.wrap('preferences', state.preferences) },
@@ -194,16 +197,34 @@ afterEach(async () => {
   await handle.close()
 })
 
+it('uses the connection saved on resume without selecting again or falling back during a turn', async () => {
+  bind(null, { defaultModel: 'other', defaultLlmProviderId: second })
+  expect(await ask('current', { sessionId: 'session' })).toMatchObject({ status: 200, body: { llmProviderId: second } })
+  const preferences = vi.fn(async () => ({ defaultModel: 'model', defaultLlmProviderId: first }))
+  state.preferences = preferences
+  const upstream = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({ ok: true }))
+  const send = () => app.request('/current/s/session/v1/messages', {
+    method: 'POST', headers: { 'x-gamut-connection': second },
+    body: JSON.stringify({ model: 'other', messages: [{ role: 'user', content: 'Hello' }] }),
+  })
+  expect((await send()).status).toBe(200)
+  expect(String(upstream.mock.calls[0][0])).toBe('https://second.example/v1/messages')
+  await handle.db.delete(llmConnections).where(eq(llmConnections.id, second)).run()
+  expect((await send()).status).toBe(404)
+  expect(upstream).toHaveBeenCalledOnce()
+  expect(preferences).not.toHaveBeenCalled()
+})
+
 describe('the answer is the one the sequential reads gave', () => {
   it('a session with no binding, on an agent with no default, gets the app default', async () => {
     const answer = await both()
-    expect(answer).toMatchObject({ status: 200, cacheControl: 'no-store', body: { llmProviderId: first, model: 'model', env: { ANTHROPIC_AUTH_TOKEN: 'first-key' } } })
+    expect(answer).toMatchObject({ status: 200, cacheControl: 'no-store', body: { llmProviderId: first, model: 'model', hostProxy: true, env: { ANTHROPIC_AUTH_TOKEN: '' } } })
     expect(answer.recorded).toEqual([['session', { provider: expect.any(String) }]])
   })
 
   it('a session with no binding gets the agent default', async () => {
     bind({}, { defaultModel: 'other', defaultLlmProviderId: second })
-    expect(await both()).toMatchObject({ status: 200, body: { llmProviderId: second, model: 'other', env: { ANTHROPIC_AUTH_TOKEN: 'second-key' } } })
+    expect(await both()).toMatchObject({ status: 200, body: { llmProviderId: second, model: 'other', hostProxy: true, env: { ANTHROPIC_AUTH_TOKEN: '' } } })
   })
 
   it('a session bound to a model keeps it over the agent default', async () => {
@@ -267,7 +288,9 @@ describe('the answer is the one the sequential reads gave', () => {
     await handle.db.update(llmConnections).set({ provider: 'grok-subscription', config: JSON.stringify(connectionConfigSchema.parse({
       oauth: { accessToken: 'live-access', refreshToken: 'live-refresh', expiresAt: Date.now() + 3600000 },
     })) }).where(eq(llmConnections.id, second)).run()
-    expect(await both(rejected)).toMatchObject({ status: 200, body: { proxy: { credential: { accessToken: 'live-access' } } } })
+    const live = await both(rejected)
+    expect(live).toMatchObject({ status: 200, body: { hostProxy: true, provider: 'grok-subscription' } })
+    expect(live.body).not.toHaveProperty('proxy')
     await handle.db.update(llmConnections).set({ provider: 'grok-subscription', config: JSON.stringify(connectionConfigSchema.parse({
       oauth: { accessToken: 'revoked', refreshToken: 'revoked-refresh', expiresAt: 0, refreshFailure: { reconnectRequired: true, retryAt: 0 } },
     })) }).where(eq(llmConnections.id, second)).run()

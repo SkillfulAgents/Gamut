@@ -1,11 +1,11 @@
 import Anthropic from '@anthropic-ai/sdk'
-import type { LlmProxyConfig } from '../../../../agent-container/src/llm-proxy-schema'
+import type { LlmProxyConfig } from './llm-proxy-schema'
 import { translatedMessagesFetch } from './translated-messages-fetch'
 import { BaseLlmProvider, type AgentIdentity, type ModelPurpose, type ProviderSettings } from './base-llm-provider'
 import type { ModelCatalogSettings, ModelDefinition, ModelSearchResult } from './model-catalog-schema'
 import type { EffortLevel } from '../container/types'
 import type { ApiKeyStatus } from '../config/settings'
-import { isHostOnlyHostname, rewriteLoopbackForContainer } from './container-url'
+import { isHostOnlyHostname } from './container-url'
 import {
   GENERIC_CATALOG_DEFAULT_MODELS,
   getCatalogDefaultModels,
@@ -151,13 +151,13 @@ export class GenericLlmProvider extends BaseLlmProvider {
     })
   }
 
-  override async getContainerProxyConfig(): Promise<LlmProxyConfig | undefined> {
+  override async getProxyConfig(): Promise<LlmProxyConfig | undefined> {
     if (this.apiFormat === 'messages') return undefined
     const settings = await this.ambientSettings()
     const baseUrl = this.effectiveBaseUrlFrom(settings)
     const accessToken = this.effectiveApiKeyFrom(settings)
     if (!baseUrl || !accessToken) throw new Error('Generic provider URL and API key are required')
-    return { format: this.apiFormat, baseUrl: rewriteLoopbackForContainer(openAiBaseUrl(baseUrl))!,
+    return { format: this.apiFormat, baseUrl: openAiBaseUrl(baseUrl),
       credential: { accessToken, generation: 0 }, headers: {}, chatTokenLimitField: this.configuration?.chatTokenLimitField ?? 'max_completion_tokens' }
   }
 
@@ -177,7 +177,7 @@ export class GenericLlmProvider extends BaseLlmProvider {
     // localhost from inside the agent container; rewrite to the host gateway
     // (same translation the platform provider applies).
     const settings = await this.ambientSettings(given)
-    const containerUrl = rewriteLoopbackForContainer(this.effectiveBaseUrlFrom(settings))
+    const containerUrl = this.effectiveBaseUrlFrom(settings)
     return {
       ANTHROPIC_API_KEY: '',
       ANTHROPIC_BASE_URL: containerUrl,

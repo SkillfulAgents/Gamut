@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import { expandDeferredTools } from '../../../../agent-container/src/llm-proxy-tools'
+import { expandDeferredTools } from './llm-proxy-tools'
 
 interface TranslationOptions {
   headers?: Record<string, string>

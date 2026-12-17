@@ -1,3 +1,4 @@
+import { mediaInstructions, sendMedia } from './agent-media'
 import type { ModelDefinition } from './model-catalog-schema'
 import { QWEN_DEFAULT_MODELS } from './model-catalog-defaults'
 import Anthropic from '@anthropic-ai/sdk'
@@ -6,8 +7,7 @@ import { extractErrorMessage, inferErrorStatus } from './error-presentation'
 
 // Endpoints and request shapes follow Alibaba's Token Plan image, video and speech integration guides.
 const QWEN_MEDIA_PROMPT = `Alibaba Cloud image, video and speech generation is available in this session through the connected Token Plan; it uses the plan's credits. There are no dedicated tools: write Bash scripts (Node or Python) that follow these steps. Never print keys, credentials, base64 or full responses.
-Credential: POST process.env.SUPERAGENT_HOST_API_URL (remove its trailing slash) + "/llm-runtime/resolve" with Authorization: Bearer <process.env.PROXY_TOKEN>, Content-Type: application/json and body {"sessionId": <process.env.GAMUT_SESSION_ID>}. The plan key is env.ANTHROPIC_AUTH_TOKEN in the response.
-Send every request to https://token-plan.ap-southeast-1.maas.aliyuncs.com with headers Authorization: Bearer <plan key>, Content-Type: application/json. HTTP 401 means the plan rejected the key: tell the user to check the Token Plan key in Settings → Model Providers. For other errors, report the response's code and message.
+${mediaInstructions}
 Images: POST /api/v1/services/aigc/multimodal-generation/generation with {"model":"qwen-image-3.0-pro","input":{"messages":[{"role":"user","content":[{"text":"A red square on a white background"}]}]},"parameters":{"size":"1024*1024"}}. Other image models: wan2.7-image, wan2.7-image-pro; Team Edition also has qwen-image-2.0 and qwen-image-2.0-pro. Retry once with wan2.7-image when the model is not supported. Download each URL in output.choices[*].message.content[*].image.
 Videos: POST /api/v1/services/aigc/video-generation/video-synthesis with the extra header X-DashScope-Async: enable and {"model":"happyhorse-1.1-t2v","input":{"prompt":"Ocean waves moving gently"},"parameters":{"resolution":"720P","ratio":"16:9","duration":5}}. The response has output.task_id; save it to a uniquely named file under /workspace/media/ and print it BEFORE polling. Poll GET /api/v1/tasks/<task_id> every 15 seconds until output.task_status is SUCCEEDED (download output.video_url) or FAILED (report output.message). After about 4 minutes, return the saved task_id and resume polling in a later Bash call. Do not submit again after a timeout or network failure: the first request may already be charged. Credits are charged when a task finishes and video uses far more credits than text, so submit one video at a time.
 Speech: POST /api/v1/services/audio/tts/SpeechSynthesizer with {"model":"qwen-audio-3.0-tts-plus","input":{"text":"Hello","voice":"longanhuan_v3.6","format":"mp3","sample_rate":24000}}. The response body is the audio file.
@@ -40,7 +40,20 @@ export class QwenSubscriptionLlmProvider extends BaseLlmProvider {
   protected readonly settingsKeyField = 'planApiKey' as const
   protected readonly envVarName = ''
   // International (Singapore) plan endpoint; keys are region-specific.
-  protected readonly baseUrl = 'https://token-plan.ap-southeast-1.maas.aliyuncs.com/apps/anthropic'
+  private readonly origin = 'https://token-plan.ap-southeast-1.maas.aliyuncs.com'
+  protected readonly baseUrl = `${this.origin}/apps/anthropic`
+  override async sendAgentMedia(path: string, request: Request) {
+    const video = '/api/v1/services/aigc/video-generation/video-synthesis'
+    const allowed = request.method === 'POST'
+      ? [video, '/api/v1/services/aigc/multimodal-generation/generation', '/api/v1/services/audio/tts/SpeechSynthesizer'].includes(path)
+      : /^\/api\/v1\/tasks\/[a-zA-Z0-9_-]+$/.test(path)
+    if (!allowed) return new Response(null, { status: 404 })
+    const key = this.effectiveApiKeyFrom(undefined)
+    if (!key) return new Response(null, { status: 401 })
+    const headers: Record<string, string> = { authorization: `Bearer ${key}` }
+    if (path === video) headers['X-DashScope-Async'] = 'enable'
+    return sendMedia(request, this.origin + path, async () => ({ headers }))
+  }
   override readonly mediaPrompt = QWEN_MEDIA_PROMPT
 
   override async toolSearchEnv() { return 'false' as const }

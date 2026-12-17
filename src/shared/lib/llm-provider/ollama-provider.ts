@@ -2,7 +2,6 @@ import Anthropic from '@anthropic-ai/sdk'
 import { BaseLlmProvider, type AgentIdentity, type ProviderSettings } from './base-llm-provider'
 import type { ApiKeyStatus } from '../config/settings'
 import type { ConnectionConfig } from './connection-schema'
-import { rewriteLoopbackForContainer } from './container-url'
 import { OLLAMA_CATALOG_DEFAULT_MODELS } from './model-catalog-defaults'
 import type { ModelDefinition } from './model-catalog-schema'
 import { getOllamaStatus } from './ollama-client'
@@ -58,7 +57,7 @@ export class OllamaLlmProvider extends BaseLlmProvider {
     return {
       ANTHROPIC_API_KEY: '',
       // Ollama on the host is not localhost from inside an agent container.
-      ANTHROPIC_BASE_URL: rewriteLoopbackForContainer(this.baseUrl),
+      ANTHROPIC_BASE_URL: this.baseUrl,
       ANTHROPIC_AUTH_TOKEN: PLACEHOLDER_TOKEN,
     }
   }

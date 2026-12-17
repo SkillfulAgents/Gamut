@@ -6,7 +6,6 @@ import { createHash } from 'node:crypto'
 import { BaseLlmProvider, type AgentIdentity, type ModelAvailabilityOptions, type ProviderSettings } from './base-llm-provider'
 import { orgBillingUrl, parsePlatformErrorResponse } from './platform-error-presentation'
 import type { ProviderErrorPresentation } from './error-presentation'
-import { rewriteLoopbackForContainer } from './container-url'
 import type { ModelDefinition } from './model-catalog-schema'
 import { PLATFORM_CATALOG, PLATFORM_DEFAULT_MODEL_OPTIONS } from './builtin-catalogs'
 import { PLATFORM_CATALOG_DEFAULT_MODELS } from './model-catalog-defaults'
@@ -124,7 +123,6 @@ export class PlatformLlmProvider extends BaseLlmProvider {
 
   async getContainerEnvVars(agent?: AgentIdentity, given?: ProviderSettings): Promise<Record<string, string | undefined>> {
     const proxyUrl = getPlatformProxyBaseUrl()
-    const containerUrl = rewriteLoopbackForContainer(proxyUrl)
 
     const settings = await this.globalSettings(given)
     const authToken = await getPlatformContainerToken(agent?.id, settings) ?? this.effectiveApiKeyFrom(settings)
@@ -137,7 +135,7 @@ export class PlatformLlmProvider extends BaseLlmProvider {
 
     return {
       ANTHROPIC_API_KEY: '',
-      ANTHROPIC_BASE_URL: containerUrl,
+      ANTHROPIC_BASE_URL: proxyUrl,
       ANTHROPIC_AUTH_TOKEN: authToken,
       ...(agent && {
         SUPERAGENT_AGENT_ID: agent.id,

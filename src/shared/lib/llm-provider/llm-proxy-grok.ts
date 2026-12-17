@@ -1,5 +1,7 @@
 type Json = Record<string, unknown>
 
+export const grokClientVersion = { current: '1.0.13' }
+
 /** Grok always reasons; helpers that disable thinking use its lowest effort. */
 export function normalizeGrokResponses(body: Json): Json {
   const reasoning = body.reasoning as Json | undefined

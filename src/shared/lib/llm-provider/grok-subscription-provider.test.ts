@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { GrokSubscriptionLlmProvider, GROK_CLIENT_HEADERS, GROK_SUBSCRIPTION_BASE_URL } from './grok-subscription-provider'
+import { GrokSubscriptionLlmProvider, GROK_CLIENT_HEADERS } from './grok-subscription-provider'
 vi.mock('../config/settings', () => ({ getSettings: async () => ({}) }))
 afterEach(() => vi.restoreAllMocks())
 const credential = { accessToken: 'old', refreshToken: 'secret-refresh', accountId: 'a', generation: 1, expiresAt: Date.now() + 3600000 }
@@ -14,16 +14,16 @@ it('drops the API long-context price warning for subscription models', async () 
   expect(models.every(model => model.longContextPriceCliff === undefined)).toBe(true)
 })
 it('issues an access-only Responses proxy descriptor', async () => {
-  const config = await provider().getContainerProxyConfig()
+  const config = await provider().getProxyConfig()
   expect(config).toMatchObject({ adapter: 'grok', format: 'responses', headers: GROK_CLIENT_HEADERS, credential: { accessToken: 'old' } })
   expect(JSON.stringify(config)).not.toContain('secret-refresh')
 })
 it('tells the agent to call the subscription media endpoints with the session credential', async () => {
   const media = new GrokSubscriptionLlmProvider().mediaPrompt
-  expect(media).toContain('"/llm-runtime/resolve"')
+  expect(media).toContain('"/llm-runtime/s/"')
   for (const path of ['images/generations', 'images/edits', 'videos/generations', 'videos/<request_id>'])
-    expect(media).toContain(`${GROK_SUBSCRIPTION_BASE_URL}/v1/${path}`)
-  expect(media).toContain('x-grok-client-mode: cli')
+    expect(media).toContain(`/${path}`)
+  expect(media).toContain('process.env.PROXY_TOKEN')
 })
 it('translates host helper calls, thinking configuration, tools and usage through Responses', async () => {
   const upstream = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json(reply))
@@ -69,5 +69,23 @@ it('adopts the minimum client version a 426 names, for this call and new session
   const result = await (await provider().createClient()).messages.create(prompt)
   expect(result.content).toContainEqual({ type: 'text', text: 'OK' })
   expect(versions).toEqual([GROK_CLIENT_HEADERS['x-grok-client-version'], '9.9.9'])
-  expect((await provider().getContainerProxyConfig()).headers).toMatchObject({ 'x-grok-client-version': '9.9.9' })
+  expect((await provider().getProxyConfig()).headers).toMatchObject({ 'x-grok-client-version': '9.9.9' })
+})
+
+it('reuses a Grok version learned by an earlier agent request', async () => {
+  const versions: (string | null)[] = []
+  const previous = (await provider().getProxyConfig()).headers['x-grok-client-version']
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+    const version = new Headers(init?.headers).get('x-grok-client-version')
+    versions.push(version)
+    return version === '10.0.1' ? Response.json(reply) : Response.json({ error: 'Update to version 10.0.1 or later' }, { status: 426 })
+  })
+  for (let i = 0; i < 2; i++) {
+    const response = await provider().sendAgentMessages({
+      request: new Request('http://host/v1/messages', { method: 'POST', body: JSON.stringify(prompt) }),
+      agent: { id: 'alpha' }, settings: {}, connectionId: 'grok', countTokens: false,
+    })
+    expect(response.status).toBe(200)
+  }
+  expect(versions).toEqual([previous, '10.0.1', '10.0.1'])
 })

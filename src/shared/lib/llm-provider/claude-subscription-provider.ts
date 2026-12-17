@@ -1,12 +1,12 @@
 import type Anthropic from '@anthropic-ai/sdk'
-import { BaseLlmProvider } from './base-llm-provider'
+import { BaseLlmProvider, type AgentRequest } from './base-llm-provider'
 import { CLAUDE_BARE_CATALOG, CLAUDE_DEFAULT_MODEL_OPTIONS } from './builtin-catalogs'
 import { ANTHROPIC_CATALOG_DEFAULT_MODELS } from './model-catalog-defaults'
 import { extractErrorMessage, inferErrorStatus, type ProviderErrorPresentation } from './error-presentation'
 
 export const CLAUDE_SUBSCRIPTION_RECONNECT = 'Run `claude setup-token` again, then replace the token in Settings → Model Providers.'
 
-/** Subscription credentials are consumed by Claude Code, never a direct SDK client. */
+/** Only the app authenticates subscription requests on behalf of Claude Code. */
 export class ClaudeSubscriptionLlmProvider extends BaseLlmProvider {
   readonly id = 'claude-subscription' as const
   readonly name = 'Claude Subscription'
@@ -15,6 +15,7 @@ export class ClaudeSubscriptionLlmProvider extends BaseLlmProvider {
   protected readonly settingsKeyField = 'claudeSubscriptionToken' as const
   protected readonly envVarName = 'CLAUDE_CODE_OAUTH_TOKEN'
   override async toolSearchEnv() { return 'true' as const }
+  override get firstPartyAnthropic() { return 'subscription' as const }
   override readonly supportsDirectApi = false
 
   // Optional connections never adopt ambient host or legacy settings credentials.
@@ -35,8 +36,18 @@ export class ClaudeSubscriptionLlmProvider extends BaseLlmProvider {
 
   getBuiltinCatalog() { return CLAUDE_BARE_CATALOG }
 
+  protected override async nativeConfig(input: AgentRequest) {
+    if (!this.effectiveApiKeyFrom()) return null
+    const config = await super.nativeConfig(input)
+    if (!config) return null
+    const beta = new Set(config.headers.get('anthropic-beta')?.split(',').filter(Boolean))
+    beta.add('oauth-2025-04-20')
+    config.headers.set('anthropic-beta', [...beta].join(','))
+    return config
+  }
+
   async getContainerEnvVars(): Promise<Record<string, string | undefined>> {
-    return { CLAUDE_CODE_OAUTH_TOKEN: await this.getEffectiveApiKey() }
+    return { ANTHROPIC_AUTH_TOKEN: await this.getEffectiveApiKey() }
   }
 
   async validateKey(): Promise<{ valid: boolean; error?: string }> {

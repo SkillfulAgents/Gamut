@@ -30,6 +30,11 @@ export class AnthropicLlmProvider extends BaseLlmProvider {
   protected readonly settingsKeyField = 'anthropicApiKey' as const
   protected readonly envVarName = 'ANTHROPIC_API_KEY'
 
+  override get firstPartyAnthropic(): 'api' | undefined {
+    const base = this.envValue('ANTHROPIC_BASE_URL')
+    return !base || URL.parse(base)?.origin === 'https://api.anthropic.com' ? 'api' : undefined
+  }
+
   protected override effectiveApiKeyFrom(settings: ProviderSettings | undefined): string | undefined {
     return this.configuration?.runtimeEnv?.ANTHROPIC_API_KEY ?? super.effectiveApiKeyFrom(settings)
   }

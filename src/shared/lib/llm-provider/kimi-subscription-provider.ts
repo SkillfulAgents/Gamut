@@ -7,8 +7,8 @@ import { BaseLlmProvider } from './base-llm-provider'
 import type { ModelDefinition } from './model-catalog-schema'
 import { pricingFor } from './model-pricing-lookup'
 import { KIMI_HEADERS, KIMI_HOSTS, kimiRegion } from './kimi-oauth'
-import { isKimiPlanLimit, KIMI_PLAN_LIMIT } from '../../../../agent-container/src/llm-proxy-kimi'
-import type { LlmProxyConfig } from '../../../../agent-container/src/llm-proxy-schema'
+import { isKimiPlanLimit, KIMI_PLAN_LIMIT } from './llm-proxy-kimi'
+import type { LlmProxyConfig } from './llm-proxy-schema'
 import { inferErrorStatus, extractErrorMessage } from './error-presentation'
 
 // Effort tiers advertised by the subscription's /models (live verified).
@@ -51,7 +51,7 @@ export class KimiSubscriptionLlmProvider extends BaseLlmProvider {
   }
   getBuiltinCatalog() { return KIMI_MODELS }
   async getContainerEnvVars() { return {} }
-  override async getContainerProxyConfig(): Promise<LlmProxyConfig> {
+  override async getProxyConfig(): Promise<LlmProxyConfig> {
     const { accessToken, expiresAt, generation, accountId } = await this.credential()
     return { adapter: 'kimi', format: 'messages', baseUrl: `${this.apiBase}/v1`, headers: KIMI_HEADERS,
       credential: { accessToken, expiresAt, generation, accountId } }

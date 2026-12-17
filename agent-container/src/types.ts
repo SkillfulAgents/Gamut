@@ -72,6 +72,7 @@ export interface AgentCapabilityPolicies {
 }
 
 export interface CreateSessionRequest extends SessionWebProviders {
+  llmLaunch?: string
   llmProviderId?: string;
   llmRuntime?: ConnectionRuntime;
   metadata?: Record<string, any>;

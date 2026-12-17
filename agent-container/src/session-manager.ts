@@ -1,3 +1,4 @@
+import { bindLaunch } from './connection-runtime';
 import { SessionInputNotAcceptedError } from './session-creation-error';
 import { connectionRuntimeSchema, rememberConnectionRuntime, cachedConnectionRuntime, runtimeFingerprint, resolvePrewarmRuntime } from './connection-runtime';
 import { v4 as uuidv4 } from 'uuid';
@@ -421,6 +422,7 @@ export class SessionManager extends EventEmitter {
     // nothing else — not the reaper, not a delete — could ever reach it.
     let claudeSessionId: string;
     try {
+      if (request.llmLaunch) await bindLaunch(request.llmLaunch, process.launchSessionId);
       await process.start();
 
       // From here a rejection may come after the runtime queued the input.
