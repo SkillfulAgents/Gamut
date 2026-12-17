@@ -8,7 +8,7 @@ import type { AgentOperations } from '@shared/lib/agent-actor'
 import { inList } from '@shared/lib/db/bound-parameters'
 import { db } from '@shared/lib/db'
 import { batch, changesOf, insertWhere } from '@shared/lib/db/batch'
-import { agentAcl, messageAuthor, sessionThreadReads, sessionThreadReplies, sessionThreads } from '@shared/lib/db/schema'
+import { agentAcl, llmConnections, messageAuthor, sessionThreadReads, sessionThreadReplies, sessionThreads } from '@shared/lib/db/schema'
 import { getUserSummaries } from '@shared/lib/services/user-profile-service'
 import {
   THREAD_SUMMARY_FACES,
@@ -440,9 +440,17 @@ export async function addThreadReply(params: ThreadKey & {
   const invocationStatus: ThreadInvocationStatus | undefined = params.invokeAgent ? 'pending' : undefined
   const deliveryUuid = params.invokeAgent && params.followUp ? crypto.randomUUID() : null
   const claim = invocationStatus && !deliveryUuid ? 'reserving' : invocationStatus
+  // The session's metadata can still name a connection that was deleted or
+  // came from another install. Look it up inside the insert, so the thread
+  // starts where a later deletion would leave it (no connection, the rest
+  // kept) and no deletion can land between a check and the write.
+  const connectionId = params.runtime?.llmProviderId
+  const llmProviderId = connectionId
+    ? sql<string | null>`(${db.select({ id: llmConnections.id }).from(llmConnections).where(eq(llmConnections.id, connectionId))})`
+    : connectionId
   const [, result] = await batch([
     insertWhere(sessionThreads, {
-      ...key, ...params.runtime, anchorMessageUuid, createdAt,
+      ...key, ...params.runtime, llmProviderId, anchorMessageUuid, createdAt,
       taggedUserIds: JSON.stringify(sessionThreadTaggedSchema.parse([...new Set(params.taggedUserIds)])),
     }, notExists(db.select({ id: sessionThreadReplies.id }).from(sessionThreadReplies).where(and(
       eq(sessionThreadReplies.agentSlug, key.agentSlug), eq(sessionThreadReplies.id, id),
