@@ -226,6 +226,7 @@ vi.mock('@renderer/lib/perf', () => ({
     renderCounts[name] = (renderCounts[name] ?? 0) + 1
   },
 }))
+vi.mock('./home-budget', () => ({ HomeBudget: () => <div data-testid="home-budget-card" /> }))
 vi.mock('./agent-settings-column', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./agent-settings-column')>()
   return {
@@ -476,6 +477,15 @@ describe('AgentHome', () => {
     )
 
     expect(screen.getByTestId('agent-home-layout')).toHaveClass('mx-auto', 'w-full', 'max-w-[1040px]')
+    expect(screen.queryByTestId('agent-home-side-panel')).not.toBeInTheDocument()
+  })
+
+  it('shows a non-owner the Budget card on the page, since the side panel that holds it is owners only', () => {
+    renderWithProviders(
+      <AgentHome agent={testAgent} onSessionCreated={onSessionCreated} />
+    )
+
+    expect(screen.getByTestId('home-budget-card')).toBeInTheDocument()
     expect(screen.queryByTestId('agent-home-side-panel')).not.toBeInTheDocument()
   })
 

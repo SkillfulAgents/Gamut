@@ -1006,5 +1006,15 @@ export const migrationBundle: readonly MigrationMeta[] = [
     "bps": true,
     "folderMillis": 1797368211595,
     "hash": "e4fadad35c864c767bdc500e0ce3cda9955534684f46f91362f9dc68b27b2f93"
+  },
+  {
+    "sql": [
+      "CREATE TABLE `agent_spend` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`agent_slug` text NOT NULL,\n\t`session_id` text NOT NULL,\n\t`ended_at` integer NOT NULL,\n\t`estimated_cost_usd` real NOT NULL,\n\t`session_estimated_cost_usd` real NOT NULL,\n\tFOREIGN KEY (`agent_slug`) REFERENCES `agents`(`slug`) ON UPDATE no action ON DELETE cascade\n);\n",
+      "\nCREATE INDEX `agent_spend_agent_slug_ended_at_idx` ON `agent_spend` (`agent_slug`,`ended_at`);",
+      "\nCREATE INDEX `agent_spend_session_id_idx` ON `agent_spend` (`session_id`);"
+    ],
+    "bps": true,
+    "folderMillis": 1797378880447,
+    "hash": "1a52c0985bb46155b506579855ad222582ee0fc8ac482ead4c7f8888ff79945d"
   }
 ]
