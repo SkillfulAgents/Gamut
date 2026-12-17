@@ -33,6 +33,11 @@ const logAuditEvent = vi.fn(async (_params: unknown) => undefined)
 vi.mock('@shared/lib/services/audit-log-service', () => ({
   logAuditEvent: (params: unknown) => logAuditEvent(params),
 }))
+const markDashboardChange = vi.fn(async (_mark: unknown): Promise<boolean> => true)
+vi.mock('@shared/lib/dashboard-requests/service', () => ({
+  markDashboardChange: (mark: unknown) => markDashboardChange(mark),
+  publishDashboardRequestsChanged: (ref: { agentSlug: string; dashboardSlug: string }) => publish({ type: 'dashboard_requests_changed', ...ref }),
+}))
 
 import agentBootstrap from './agent-bootstrap'
 import { setBootstrapEnv, clearBootstrapEnv, resetBootstrapEnvStoreForTests } from '@shared/lib/container/agent-bootstrap-env-store'
@@ -57,6 +62,7 @@ beforeEach(() => {
   isStreamSubscribed.mockReset().mockReturnValue(false)
   syncAgentIdentityFromWorkspace.mockReset().mockResolvedValue([])
   logAuditEvent.mockReset()
+  markDashboardChange.mockReset().mockResolvedValue(true)
   resetBootstrapEnvStoreForTests()
 })
 
@@ -343,5 +349,64 @@ describe('POST /:agentSlug/events/undelivered-turn', () => {
 
     expect(res.status).toBe(400)
     expect(captureException).not.toHaveBeenCalled()
+  })
+})
+
+describe('POST /:agentSlug/events/dashboard-change-marked', () => {
+  const PATH = '/agent-a/events/dashboard-change-marked'
+  const MARK = { dashboardSlug: 'revenue', sessionId: 'session-1', selector: '#chart', note: 'Each bar is now split by region.' }
+  const AUTH = { Authorization: 'Bearer good' }
+
+  it('takes a mark only from the agent\'s own container', async () => {
+    expect((await post(PATH, MARK)).status).toBe(401)
+    expect((await post(PATH, MARK, { Authorization: 'Bearer bad' })).status).toBe(401)
+    validateProxyToken.mockResolvedValue('agent-b')
+    expect((await post(PATH, MARK, AUTH)).status).toBe(403)
+    expect(markDashboardChange).not.toHaveBeenCalled()
+    expect(publish).not.toHaveBeenCalled()
+  })
+
+  it('stores the mark on the calling session\'s work and tells open dashboards', async () => {
+    validateProxyToken.mockResolvedValue('agent-a')
+    isActive.mockReturnValue(true)
+    const res = await post(PATH, MARK, AUTH)
+    expect(res.status).toBe(204)
+    expect(markDashboardChange).toHaveBeenCalledWith({ agentSlug: 'agent-a', ...MARK })
+    expect(publish).toHaveBeenCalledWith({ type: 'dashboard_requests_changed', agentSlug: 'agent-a', dashboardSlug: 'revenue' })
+  })
+
+  it('refuses a mark that is not one', async () => {
+    validateProxyToken.mockResolvedValue('agent-a')
+    for (const bad of [{ ...MARK, dashboardSlug: '../etc' }, { ...MARK, selector: '' }, { ...MARK, note: 'x'.repeat(201) }, { ...MARK, sessionId: undefined }, null]) {
+      expect((await post(PATH, bad, AUTH)).status).toBe(400)
+    }
+    expect(markDashboardChange).not.toHaveBeenCalled()
+  })
+
+  it('refuses a mark for a session that is not at work: a made-up id, or one whose turn is over', async () => {
+    validateProxyToken.mockResolvedValue('agent-a')
+    isActive.mockReturnValue(false)
+    expect((await post(PATH, MARK, AUTH)).status).toBe(409)
+    expect(isActive).toHaveBeenCalledWith('session-1')
+    expect(markDashboardChange).not.toHaveBeenCalled()
+    expect(publish).not.toHaveBeenCalled()
+  })
+
+  it('tells the tool when the mark was not taken, and tells no dashboard', async () => {
+    validateProxyToken.mockResolvedValue('agent-a')
+    isActive.mockReturnValue(true)
+    markDashboardChange.mockResolvedValue(false)
+    expect((await post(PATH, MARK, AUTH)).status).toBe(409)
+    expect(publish).not.toHaveBeenCalled()
+  })
+
+  it('reports a failure with the agent and dashboard, never the note', async () => {
+    validateProxyToken.mockResolvedValue('agent-a')
+    isActive.mockReturnValue(true)
+    markDashboardChange.mockRejectedValue(new Error('database is locked'))
+    expect((await post(PATH, MARK, AUTH)).status).toBe(500)
+    expect(captureException).toHaveBeenCalledOnce()
+    expect(captureException.mock.calls[0][1]).toEqual({ tags: { service: 'dashboard-requests', operation: 'mark' }, extra: { agentId: 'agent-a', dashboardSlug: 'revenue' } })
+    expect(publish).not.toHaveBeenCalled()
   })
 })

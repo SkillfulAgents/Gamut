@@ -5,8 +5,14 @@ import {
   DASHBOARD_HOST_FEATURES_TYPE,
   DASHBOARD_INSPECT_REQUEST_TYPE,
   DASHBOARD_INSPECT_RESULT_TYPE,
+  DASHBOARD_LAYOUT_CHANGED_TYPE,
+  DASHBOARD_POINTER_DOWN_TYPE,
+  DASHBOARD_LOCATE_REQUEST_TYPE,
+  DASHBOARD_LOCATE_RESULT_TYPE,
   DASHBOARD_LOG_CAPACITY,
+  DASHBOARD_SELECTOR_MAX,
   dashboardInspectResultSchema,
+  dashboardLocateResultSchema,
 } from '@shared/lib/dashboard-inspect-schema'
 import { getDashboardInspectorJs } from './dashboard-inspector'
 
@@ -264,5 +270,147 @@ describe('dashboard inspector', () => {
     h.fire('contextmenu', event)
     expect(event.preventDefault).toHaveBeenCalledOnce()
     expect(h.posted).toHaveLength(0)
+  })
+
+  describe('anchors', () => {
+    /** jsdom lays nothing out: give an element the box a browser would. */
+    function boxed<T extends Element>(el: T, box: { left: number; top: number; width: number; height: number }): T {
+      el.getBoundingClientRect = () => ({ ...box, x: box.left, y: box.top, right: box.left + box.width, bottom: box.top + box.height, toJSON: () => box }) as DOMRect
+      return el
+    }
+    function selectorAt(h: ReturnType<typeof harness>, el: Element): string | undefined {
+      document.elementFromPoint = vi.fn(() => el)
+      h.ask({ x: 1, y: 1 })
+      return h.lastSnapshot().element?.selector
+    }
+    const locate = (h: ReturnType<typeof harness>, anchors: unknown, origin = 'null', source: unknown = h.parent) =>
+      h.fire('message', { source, origin, data: { type: DASHBOARD_LOCATE_REQUEST_TYPE, id: 'l1', anchors } })
+    const lastLocated = (h: ReturnType<typeof harness>) => dashboardLocateResultSchema.parse(h.posted.at(-1)?.message)
+
+    it('names an element so that the name finds the same element again', () => {
+      document.body.innerHTML = `
+        <main>
+          <section id="kpis"><div class="card"><span>Bookings</span><strong>$1.2M</strong></div><div class="card"><strong>$3.4M</strong></div></section>
+          <section><ul><li>One</li><li data-testid="row-two">Two <b>bold</b></li></ul></section>
+        </main>`
+      const h = harness()
+      for (const el of [...document.body.querySelectorAll('*')]) {
+        const selector = selectorAt(h, el)
+        expect(selector, el.outerHTML).toBeTruthy()
+        expect(document.querySelector(selector!)).toBe(el)
+      }
+      // From the nearest stable name down, by position among siblings.
+      expect(selectorAt(h, document.querySelectorAll('strong')[1])).toBe('#kpis > div:nth-child(2) > strong:nth-child(1)')
+      expect(selectorAt(h, document.querySelector('b')!)).toBe('[data-testid="row-two"] > b:nth-child(1)')
+      expect(selectorAt(h, document.querySelector('main')!)).toBe('body > main:nth-child(1)')
+    })
+
+    it('does not trust an id or test id that is repeated or not a plain name', () => {
+      document.body.innerHTML = '<div id="dup"><p>a</p></div><div id="dup"><p>b</p></div><div id="a b"><p>c</p></div><div data-testid=\'q"x\'><p>d</p></div>'
+      const h = harness()
+      const paragraphs = [...document.querySelectorAll('p')]
+      const selectors = paragraphs.map((p) => selectorAt(h, p))
+      expect(selectors).toEqual([
+        'body > div:nth-child(1) > p:nth-child(1)',
+        'body > div:nth-child(2) > p:nth-child(1)',
+        'body > div:nth-child(3) > p:nth-child(1)',
+        'body > div:nth-child(4) > p:nth-child(1)',
+      ])
+      selectors.forEach((selector, i) => expect(document.querySelector(selector!)).toBe(paragraphs[i]))
+    })
+
+    it('gives no selector to an element too deep to name', () => {
+      let deepest: Element = document.body
+      for (let i = 0; i < DASHBOARD_SELECTOR_MAX / 10; i++) deepest = deepest.appendChild(document.createElement('div'))
+      expect(selectorAt(harness(), deepest)).toBeUndefined()
+    })
+
+    it('locates anchors: a box for one on screen, out of view for a scrolled one, nothing for a missing or hidden one', () => {
+      document.body.innerHTML = '<div id="seen"></div><div id="below"></div><div id="hidden"></div>'
+      boxed(document.getElementById('seen')!, { left: 100, top: 50, width: 200, height: 100 })
+      boxed(document.getElementById('below')!, { left: 100, top: 900, width: 200, height: 100 })
+      boxed(document.getElementById('hidden')!, { left: 0, top: 0, width: 0, height: 0 })
+      const h = harness()
+      locate(h, [
+        { key: 'a', selector: '#seen', fx: 0.5, fy: 0.5 },
+        { key: 'b', selector: '#below', fx: 0.5, fy: 0.5 },
+        { key: 'c', selector: '#hidden', fx: 0.5, fy: 0.5 },
+        { key: 'd', selector: '#gone', fx: 0.5, fy: 0.5 },
+        { key: 'e', selector: 'not a [selector', fx: 0, fy: 0 },
+        { key: 'f', selector: '#seen' },
+        'junk',
+      ])
+      const result = lastLocated(h)
+      expect(result).toMatchObject({ type: DASHBOARD_LOCATE_RESULT_TYPE, id: 'l1', basePath: '/api/agents/a/artifacts/d/' })
+      expect(result.url).toBe('http://localhost:47891/api/agents/a/artifacts/d/#/q3')
+      expect(result.located).toEqual([
+        { key: 'a', rect: { x: 100, y: 50, width: 200, height: 100 }, inView: true },
+        { key: 'b', rect: { x: 100, y: 900, width: 200, height: 100 }, inView: false },
+      ])
+    })
+
+    it('answers a locate request only from its own trusted parent', () => {
+      document.body.innerHTML = '<div id="seen"></div>'
+      boxed(document.getElementById('seen')!, { left: 1, top: 1, width: 10, height: 10 })
+      const anchors = [{ key: 'a', selector: '#seen', fx: 0, fy: 0 }]
+      const h = harness()
+      locate(h, anchors, 'https://evil.example')
+      locate(h, anchors, 'null', { postMessage: vi.fn() })
+      expect(h.posted).toHaveLength(0)
+      // A browser is not the desktop app: only the dashboard's own origin is the app there.
+      const web = harness({ userAgent: CHROME_UA })
+      locate(web, anchors, 'null')
+      expect(web.posted).toHaveLength(0)
+      locate(web, anchors, 'http://localhost:47891')
+      expect(web.posted.at(-1)?.target).toBe('http://localhost:47891')
+    })
+
+    it('says that someone pressed in the page, and nothing about where, only to an app that draws at anchors', () => {
+      const h = harness({ userAgent: CHROME_UA })
+      h.fire('pointerdown', { clientX: 40, clientY: 50 })
+      expect(h.posted).toHaveLength(0)
+      h.fire('message', { source: h.parent, origin: 'https://evil.example', data: { type: DASHBOARD_HOST_FEATURES_TYPE, comments: false, anchors: true } })
+      h.fire('pointerdown', { clientX: 40, clientY: 50 })
+      expect(h.posted).toHaveLength(0)
+
+      h.fire('message', { source: h.parent, origin: 'http://localhost:47891', data: { type: DASHBOARD_HOST_FEATURES_TYPE, comments: false, anchors: true } })
+      h.fire('pointerdown', { clientX: 40, clientY: 50 })
+      expect(h.posted).toEqual([{ message: { type: DASHBOARD_POINTER_DOWN_TYPE }, target: 'http://localhost:47891' }])
+
+      h.fire('message', { source: h.parent, origin: 'http://localhost:47891', data: { type: DASHBOARD_HOST_FEATURES_TYPE, comments: false, anchors: false } })
+      h.fire('pointerdown', { clientX: 40, clientY: 50 })
+      expect(h.posted).toHaveLength(1)
+    })
+
+    it('says the layout changed only to an app that draws at anchors, and not more often than the interval', () => {
+      vi.useFakeTimers()
+      try {
+        const h = harness({ userAgent: CHROME_UA })
+        h.fire('scroll', {})
+        expect(h.posted).toHaveLength(0)
+
+        // An untrusted origin cannot turn it on.
+        h.fire('message', { source: h.parent, origin: 'https://evil.example', data: { type: DASHBOARD_HOST_FEATURES_TYPE, comments: false, anchors: true } })
+        h.fire('scroll', {})
+        expect(h.posted).toHaveLength(0)
+
+        h.fire('message', { source: h.parent, origin: 'http://localhost:47891', data: { type: DASHBOARD_HOST_FEATURES_TYPE, comments: false, anchors: true } })
+        h.fire('scroll', {})
+        h.fire('scroll', {})
+        h.fire('resize', {})
+        expect(h.posted).toEqual([{ message: { type: DASHBOARD_LAYOUT_CHANGED_TYPE }, target: 'http://localhost:47891' }])
+        // The changes that arrived meanwhile are told once, after the interval.
+        vi.advanceTimersByTime(100)
+        expect(h.posted).toHaveLength(2)
+        vi.advanceTimersByTime(1000)
+        expect(h.posted).toHaveLength(2)
+
+        h.fire('message', { source: h.parent, origin: 'http://localhost:47891', data: { type: DASHBOARD_HOST_FEATURES_TYPE, comments: false, anchors: false } })
+        h.fire('scroll', {})
+        expect(h.posted).toHaveLength(2)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
   })
 })

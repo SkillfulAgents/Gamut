@@ -79,8 +79,17 @@ function notify(notification: SessionNotification): Promise<void> {
  * hint that may never reach them. Work the host must do because of it is
  * started here, directly, so it never waits on a hint reaching a listener.
  */
-function feedEvent(event: GlobalFeedEvent): Promise<void> {
+async function feedEvent(event: GlobalFeedEvent): Promise<void> {
   globalFeed.publish(event)
+  const { agentSlug, sessionId, type } = event
+  if ((type === 'session_idle' || type === 'session_error') && typeof agentSlug === 'string' && typeof sessionId === 'string') {
+    // Waiting sessions must hear about idle without waiting on dashboard cleanup.
+    await Promise.all([
+      hostWorkFor(event),
+      import('@shared/lib/dashboard-requests/lifecycle').then(({ dashboardWorkEnded }) => dashboardWorkEnded(agentSlug, sessionId, type === 'session_error')),
+    ])
+    return
+  }
   return hostWorkFor(event)
 }
 

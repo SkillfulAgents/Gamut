@@ -731,6 +731,11 @@ vi.mock('@shared/lib/services/todo-service', () => ({
   unlinkTodosFromSessions: vi.fn(() => Promise.resolve()),
 }))
 
+vi.mock('@shared/lib/dashboard-requests/service', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@shared/lib/dashboard-requests/service')>()),
+  deleteDashboardRequestsBySessionIds: vi.fn(() => Promise.resolve()),
+}))
+
 vi.mock('@shared/lib/services/agent-integration-message-service', () => ({
   hasIntegrationMessages: vi.fn(() => Promise.resolve(false)),
 }))
@@ -1013,6 +1018,7 @@ function unreadPreviews(sessionsByAgent: Map<string, Set<string>>): Map<string, 
 }
 import { markSessionUnread, clearSessionUnread, getSessionIdsMarkedUnread, getSessionIdsMarkedUnreadByAgents, deleteSessionUnreadMarks } from '@shared/lib/services/session-unread-service'
 import { unlinkTodosFromSessions } from '@shared/lib/services/todo-service'
+import { deleteDashboardRequestsBySessionIds } from '@shared/lib/dashboard-requests/service'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { userInputRequestManager } from '@shared/lib/agent-actor/testing/routers/request-manager'
 import { AgentInputRequests } from '@shared/lib/tools/requests/agent-input-requests'
@@ -6606,6 +6612,15 @@ describe('DELETE /:id/sessions/:sessionId', () => {
 
     expect(res.status).toBe(204)
     expect(unlinkTodosFromSessions).toHaveBeenCalledWith('test-agent', ['sess-1'])
+  })
+
+  it('removes what the deleted session was doing on a dashboard', async () => {
+    vi.mocked(deleteSession).mockResolvedValue(true)
+
+    const res = await deleteReq(app, URL)
+
+    expect(res.status).toBe(204)
+    expect(deleteDashboardRequestsBySessionIds).toHaveBeenCalledWith('test-agent', ['sess-1'])
   })
 
   it('deletes a dangling session whose transcript JSONL is gone (no getSession gate)', async () => {

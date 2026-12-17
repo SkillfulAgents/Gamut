@@ -1006,5 +1006,18 @@ export const migrationBundle: readonly MigrationMeta[] = [
     "bps": true,
     "folderMillis": 1797368211595,
     "hash": "e4fadad35c864c767bdc500e0ce3cda9955534684f46f91362f9dc68b27b2f93"
+  },
+  {
+    "sql": [
+      "CREATE TABLE `dashboard_requests` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`agent_slug` text NOT NULL,\n\t`dashboard_slug` text NOT NULL,\n\t`kind` text NOT NULL,\n\t`requester_user_id` text,\n\t`body` text DEFAULT '' NOT NULL,\n\t`anchor` text,\n\t`status` text NOT NULL,\n\t`decided_by_user_id` text,\n\t`decided_at` integer,\n\t`decline_reason` text,\n\t`session_id` text,\n\t`changed` text,\n\t`created_at` integer NOT NULL,\n\t`closed_at` integer\n);\n",
+      "\nCREATE INDEX `dashboard_requests_dashboard_idx` ON `dashboard_requests` (`agent_slug`,`dashboard_slug`,`closed_at`);",
+      "\nCREATE UNIQUE INDEX `dashboard_requests_session_idx` ON `dashboard_requests` (`agent_slug`,`session_id`);",
+      "\nCREATE TABLE `dashboard_work_seen` (\n\t`user_id` text NOT NULL,\n\t`agent_slug` text NOT NULL,\n\t`dashboard_slug` text NOT NULL,\n\t`seen_through` integer NOT NULL,\n\tPRIMARY KEY(`agent_slug`, `dashboard_slug`, `user_id`)\n);\n",
+      "\nALTER TABLE `notifications` ADD `dashboard_slug` text;",
+      "\nALTER TABLE `notifications` ADD `dashboard_request_id` text;"
+    ],
+    "bps": true,
+    "folderMillis": 1797371040826,
+    "hash": "c51066966c80fc80b28658261a67ec6ad3ee1c75904886c9e365718ee4813bb1"
   }
 ]
