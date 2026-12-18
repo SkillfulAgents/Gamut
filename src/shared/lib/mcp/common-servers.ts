@@ -2455,6 +2455,14 @@ export const COMMON_MCP_SERVERS: CommonMcpServer[] = [
     category: 'Search & AI',
   },
   {
+    slug: 'healthvietnam',
+    displayName: 'Health Vietnam',
+    description: 'Evidence-based clinical reference guides, WHO-APAC calculator methodology, and multilingual health topics (non-diagnostic, avoid PHI)',
+    url: 'https://healthvietnam.com/mcp',
+    authType: 'none',
+    category: 'Search & AI',
+  },
+  {
     slug: 'hootsuite-listening',
     displayName: 'Hootsuite Listening',
     description: 'Social listening — topics, brand mentions, audience insights, and analytics',
