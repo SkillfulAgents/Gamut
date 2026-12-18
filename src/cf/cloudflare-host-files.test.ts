@@ -48,6 +48,7 @@ describe('CloudflareUploadByteStore', () => {
     expect(await store.stream('uploads/user-1/upload-1/chunk-1')).toBeNull()
     await putChunk(store, 'uploads/user-1/upload-1/chunk-1', 'first half of the report')
     expect(await new Response((await store.stream('uploads/user-1/upload-1/chunk-1'))!).text()).toBe('first half of the report')
+    expect(await new Response((await store.streamRange('uploads/user-1/upload-1/chunk-1', 6, 4))!).text()).toBe('half')
 
     await store.delete('uploads/user-1/upload-1/chunk-1')
     await store.delete('uploads/user-1/upload-1/chunk-1')

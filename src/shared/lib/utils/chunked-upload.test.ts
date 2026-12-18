@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { randomBytes } from 'crypto'
 import * as fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -23,6 +24,7 @@ import {
 } from './chunked-upload'
 import { localDiskUploadByteStore, readPartsInOrder, setUploadByteStore, type UploadByteStore } from './chunked-upload-bytes'
 import { uploadManifestSchema, type UploadManifest } from './chunked-upload-schema'
+import { createZipBuffer, openZipSource } from './zip'
 
 vi.mock('@shared/lib/error-reporting', () => ({
   captureException: vi.fn(),
@@ -64,8 +66,12 @@ function memoryByteStore(): UploadByteStore {
       const bytes = blobs.get(key)
       return bytes ? (new Blob([new Uint8Array(bytes)]).stream() as ReadableStream<Uint8Array>) : null
     },
+    streamRange: async (key, offset, length) => {
+      const bytes = blobs.get(key)
+      return bytes ? (new Blob([new Uint8Array(bytes.subarray(offset, offset + length))]).stream() as ReadableStream<Uint8Array>) : null
+    },
     streamInOrder(parts) {
-      return readPartsInOrder((key) => this.stream(key), parts)
+      return readPartsInOrder((part) => this.stream(part.key), parts)
     },
   }
 }
@@ -689,12 +695,12 @@ describe.each<[string, () => UploadByteStore]>([
   })
 
   describe('a crash during finish', () => {
-    /** A `finish` that had its file written and then does nothing more until the test lets it. */
-    function finishSpooled() {
-      const entered = deferred<string>()
+    /** A `finish` that does nothing until the test lets it. */
+    function finishStalled() {
+      const entered = deferred()
       const gate = deferred()
-      const finish = async ({ toFile }: AssembledUpload) => {
-        entered.resolve(await toFile())
+      const finish = async () => {
+        entered.resolve()
         await gate.promise
         return 'done'
       }
@@ -703,17 +709,14 @@ describe.each<[string, () => UploadByteStore]>([
 
     it('leaves finalizing until expiry, with everything kept, and then the sweep cleans up', async () => {
       await storeUploadChunk(chunk(0, 2, 'a'), neverFinishes())
-      const { finish, entered, gate } = finishSpooled()
+      const { finish, entered, gate } = finishStalled()
       // As good as dead: it does nothing more until the end of this test.
       const dead = storeUploadChunk(chunk(1, 2, 'b'), finish)
-      const filePath = await entered.promise
-      const longAgo = new Date(T0 - 2 * HOUR)
-      await fs.promises.utimes(filePath, longAgo, longAgo)
+      await entered.promise
 
       // However old they look, nothing goes while it is finalizing, and nobody takes over.
       await cleanupStaleTempUploads(1, Date.now() + 1000)
       expect(await storedKeys()).toHaveLength(2)
-      expect(fs.existsSync(filePath)).toBe(true)
       const other = neverFinishes()
       await expect(storeUploadChunk(chunk(1, 2, 'b'), other)).rejects.toThrow('being processed')
       expect(other).not.toHaveBeenCalled()
@@ -722,7 +725,6 @@ describe.each<[string, () => UploadByteStore]>([
       expect(await manifest()).toBeUndefined()
       await cleanupStaleTempUploads(HOUR)
       expect(await storedKeys()).toEqual([])
-      expect(fs.existsSync(filePath)).toBe(false)
 
       // And if it was only asleep, it brings nothing back.
       gate.resolve()
@@ -817,63 +819,38 @@ describe.each<[string, () => UploadByteStore]>([
       expect(result).toEqual({ status: 'finished', result: 'hello world' })
     })
 
-    it('writes no file when only the stream is used', async () => {
-      const assembledDir = path.join(tempUploadsDir, 'assembled')
-      let duringFinish = true
-      await storeUploadChunk(chunk(0, 1, 'a'), async ({ stream }) => {
-        await readAll(stream())
-        duringFinish = fs.existsSync(assembledDir)
+    it('reads a ZIP by range from its stored chunks', async () => {
+      // An entry larger than the 1 MiB header read, so its data streams straight from the chunks, across them.
+      const report = randomBytes(1_600_000)
+      const zip = await createZipBuffer({ 'CLAUDE.md': '# Sales helper', 'files/report.bin': report })
+      const third = Math.ceil(zip.length / 3)
+      const pieces = [zip.subarray(0, third), zip.subarray(third, 2 * third), zip.subarray(2 * third)]
+      const input = (index: number) => chunk(index, 3, '', {
+        chunk: { size: pieces[index].length, stream: new Blob([new Uint8Array(pieces[index])]).stream() as ReadableStream<Uint8Array> },
+        maxTotalBytes: zip.length,
       })
-      expect(duringFinish).toBe(false)
-      expect(fs.existsSync(assembledDir)).toBe(false)
-    })
+      await storeUploadChunk(input(0), neverFinishes())
+      await storeUploadChunk(input(1), neverFinishes())
 
-    it('writes a file only when asked, once, and removes it after `finish`', async () => {
-      await storeUploadChunk(chunk(0, 2, 'aa'), neverFinishes())
-      const opened = vi.spyOn(store, 'stream')
-      let filePath = ''
-      await storeUploadChunk(chunk(1, 2, 'bb'), async ({ toFile }) => {
-        filePath = await toFile()
-        expect(await toFile()).toBe(filePath)
-        expect(await fs.promises.readFile(filePath, 'utf8')).toBe('aabb')
+      const result = await storeUploadChunk(input(2), async (assembled) => {
+        const across = Buffer.from(await new Response(assembled.readRange(third - 5, 2 * third + 5)).arrayBuffer())
+        const reader = await openZipSource(assembled)
+        try {
+          return {
+            across: across.equals(zip.subarray(third - 5, 2 * third + 5)),
+            names: reader.entries.map((entry) => entry.fileName),
+            instructions: (await reader.readEntry('CLAUDE.md')).toString('utf8'),
+            report: (await reader.readEntry('files/report.bin')).equals(report),
+          }
+        } finally {
+          reader.close()
+        }
       })
-      expect(opened).toHaveBeenCalledTimes(2)
-      expect(path.dirname(filePath)).toBe(path.join(tempUploadsDir, 'assembled'))
-      expect(fs.existsSync(filePath)).toBe(false)
-    })
 
-    it('gives the file its whole size before it writes, so the file never grows piece by piece', async () => {
-      await storeUploadChunk(chunk(0, 2, 'aa'), neverFinishes())
-      const assembledDir = path.join(tempUploadsDir, 'assembled')
-      const realStream = store.stream.bind(store)
-      const sizesWhenOpened: number[] = []
-      vi.spyOn(store, 'stream').mockImplementation(async (key) => {
-        const [name] = await fs.promises.readdir(assembledDir).catch(() => [])
-        sizesWhenOpened.push(name ? (await fs.promises.stat(path.join(assembledDir, name))).size : -1)
-        return realStream(key)
+      expect(result).toEqual({
+        status: 'finished',
+        result: { across: true, names: ['CLAUDE.md', 'files/report.bin'], instructions: '# Sales helper', report: true },
       })
-      await storeUploadChunk(chunk(1, 2, 'bb'), async ({ toFile }) => {
-        expect(await fs.promises.readFile(await toFile(), 'utf8')).toBe('aabb')
-      })
-      expect(sizesWhenOpened).toEqual([4, 4])
-    })
-
-    it('removes the file when `finish` throws', async () => {
-      let filePath = ''
-      await expect(storeUploadChunk(chunk(0, 1, 'a'), async ({ toFile }) => {
-        filePath = await toFile()
-        throw new Error('work failed')
-      })).rejects.toThrow('work failed')
-      expect(fs.existsSync(filePath)).toBe(false)
-    })
-
-    it('leaves a file the consumer moved alone', async () => {
-      const moved = path.join(tmpRoot, 'moved')
-      const result = await storeUploadChunk(chunk(0, 1, 'x'), async ({ toFile }) => {
-        await fs.promises.rename(await toFile(), moved)
-      })
-      expect(result.status).toBe('finished')
-      expect(await fs.promises.readFile(moved, 'utf8')).toBe('x')
     })
 
     describe.each<[string, number, string]>([
@@ -955,19 +932,6 @@ describe.each<[string, () => UploadByteStore]>([
       await storeUploadChunk(chunk(0, 2, 'a'), neverFinishes())
       await store.delete((await storedKeys())[0]!)
       await expect(storeUploadChunk(chunk(1, 2, 'b'), finishReading())).rejects.toThrow('Upload chunk 0 is missing')
-    })
-
-    it('errors `toFile` as well, and removes the part it wrote', async () => {
-      await storeUploadChunk(chunk(0, 2, 'aa'), neverFinishes())
-      const realStream = store.stream.bind(store)
-      let calls = 0
-      vi.spyOn(store, 'stream').mockImplementation(async (key) => (calls++ === 1 ? blobStream('x') : realStream(key)))
-
-      await expect(storeUploadChunk(chunk(1, 2, 'bb'), async ({ toFile }) => {
-        await toFile()
-      })).rejects.toThrow('its manifest says 2')
-
-      expect(await fs.promises.readdir(path.join(tempUploadsDir, 'assembled'))).toEqual([])
     })
 
     it('closes what a consumer was reading when it gives up', async () => {
@@ -1260,7 +1224,7 @@ describe('the manifest schema', () => {
 })
 
 describe('cleanupStaleTempUploads, for the layout before manifests', () => {
-  it('removes stale chunk dirs and orphaned .assembled files by age, and not the current layout', async () => {
+  it('removes stale chunk dirs, orphaned .assembled files and the old assembled dir by age, and not the current layout', async () => {
     const staleDir = path.join(tempUploadsDir, '11111111-1111-1111-1111-111111111111')
     const freshDir = path.join(tempUploadsDir, '22222222-2222-2222-2222-222222222222')
     const staleAssembled = path.join(tempUploadsDir, '33333333-3333-3333-3333-333333333333.assembled')
@@ -1285,7 +1249,7 @@ describe('cleanupStaleTempUploads, for the layout before manifests', () => {
     expect(fs.existsSync(freshDir)).toBe(true)
     expect(fs.existsSync(freshAssembled)).toBe(true)
     expect(fs.existsSync(chunksDir)).toBe(true)
-    expect(fs.existsSync(assembledDir)).toBe(true)
+    expect(fs.existsSync(assembledDir)).toBe(false)
   })
 })
 
