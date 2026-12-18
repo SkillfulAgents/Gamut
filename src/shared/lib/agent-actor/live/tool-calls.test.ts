@@ -78,7 +78,7 @@ function harness(options: { route?: Route; client?: false; answers?: HostCallAns
   })
   const runs = { name: 'the actor' } as unknown as HostRunActor
   const events: SessionEvent[] = []
-  const answered: Array<{ toolUseId: string; how: 'resolve' | 'reject'; value: string }> = []
+  const answered: Array<{ toolUseId: string; how: 'resolve' | 'reject'; value: unknown }> = []
   const fetches: string[] = []
   const capabilityGrants = new Set<Capability>()
   const launches: Array<[string, string]> = []
@@ -90,6 +90,7 @@ function harness(options: { route?: Route; client?: false; answers?: HostCallAns
       return options.route(path, init)
     },
   } as unknown as ContainerClient
+  let filesEnabled: boolean | undefined = true
   let resolveFails = false
   const settled = new Map<string, string>()
 
@@ -102,6 +103,7 @@ function harness(options: { route?: Route; client?: false; answers?: HostCallAns
     runs,
     emit: (event) => events.push(event),
     transport: () => (options.client === false ? undefined : client),
+    fileRequestsEnabled: () => filesEnabled,
     resolveInput: async (toolUseId, value) => {
       answered.push({ toolUseId, how: 'resolve', value })
       if (resolveFails) throw new Error('container gone')
@@ -137,6 +139,7 @@ function harness(options: { route?: Route; client?: false; answers?: HostCallAns
     capabilityGrants,
     launches,
     grant: (level: string) => granted.add(level),
+    setFilesEnabled: (enabled: boolean | undefined) => { filesEnabled = enabled },
     failResolves: () => {
       resolveFails = true
     },
@@ -410,6 +413,63 @@ describe('ToolCalls', () => {
 
       expect(h.fetches).toHaveLength(1)
       expect(h.open('t_browser')?.payload).not.toHaveProperty('browserContext')
+    })
+  })
+
+  describe('file requests', () => {
+    const name = 'mcp__user-input__request_file'
+    const call = use('file', name, { description: 'Upload a CSV' })
+    const unresolved = [{ toolUseId: call.id, toolName: name }]
+
+    it('answers once across a channel change, reattach and recovery before and after acceptance', async () => {
+      const h = harness()
+      h.setFilesEnabled(false)
+      h.calls.subagentStreamedToolUse(call, 'parent')
+      h.setFilesEnabled(true)
+      const next = h.reattach()
+      next.subagentMessageToolUse(call, 'parent')
+      next.recoverParked(unresolved)
+      expect(h.open(call.id)).toBeNull()
+      await settle()
+      next.recoverParked(unresolved)
+      expect(h.open(call.id)).toBeNull()
+      expect(h.answered).toEqual([{ toolUseId: call.id, how: 'resolve', value: { outcome: 'not-shown' } }])
+      expect(h.settled.get(call.id)).toBe('not-shown')
+    })
+
+    it('opens no card for a call dropped while the host reads the chat link', async () => {
+      const lookup = Promise.withResolvers<undefined>()
+      const h = harness({ answers: { integrationChannel: () => lookup.promise } })
+      h.setFilesEnabled(undefined)
+      h.calls.subagentStreamedToolUse(call, 'parent')
+      h.calls.dropLoginDecisions('parent')
+      lookup.resolve(undefined)
+      await settle()
+      expect(h.open(call.id)).toBeNull()
+      expect(h.answered).toEqual([])
+    })
+
+    it('opens the card when the chat link cannot be read', async () => {
+      const h = harness({ answers: { integrationChannel: () => Promise.reject(new Error('database gone')) } })
+      h.setFilesEnabled(undefined)
+      h.calls.mainToolUse(call)
+      await settle()
+      expect(h.open(call.id)?.payload).toEqual({ description: 'Upload a CSV' })
+      expect(h.answered).toEqual([])
+    })
+
+    it('keeps an app card and recovers a missed call even after a chat message', () => {
+      const h = harness()
+      h.calls.mainToolUse(call)
+      h.setFilesEnabled(false)
+      h.requests.clearSessionStreamRequests(SESSION, 'superseded')
+      const next = h.reattach()
+      next.recoverParked([...unresolved, { toolUseId: 'missed', toolName: name }])
+      next.mainToolUse(call)
+      next.mainToolUse({ ...call, id: 'missed' })
+      expect(h.open(call.id)?.payload).toEqual({ description: 'Upload a CSV' })
+      expect(h.open('missed')?.payload).toEqual({ description: 'Upload a CSV' })
+      expect(h.answered).toEqual([])
     })
   })
 

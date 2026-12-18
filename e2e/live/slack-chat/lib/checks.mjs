@@ -455,16 +455,23 @@ export const CHECKS = [
     phrase: "needs the secret VALIDATION_TOKEN, which isn't safe to provide in chat",
   }),
 
-  unsupportedCheck({
-    id: 'unsupported-file',
-    kind: 'file',
-    prompt:
-      'Use the mcp__user-input__request_file tool to ask me to upload a file ' +
-      'described as "a logo image".',
-    // The parenthetical carries the agent's own wording, so only the fixed
-    // parts of the sentence are asserted here; the tail check below is exact.
-    phrase: 'wants you to upload a file',
-  }),
+  {
+    id: 'quiet-file',
+    title: 'a file request opens no card or notice in chat, and the agent asks in its own words',
+    tags: ['file'],
+    async run(ctx) {
+      const watcher = watchRegistry(ctx, 'file')
+      await ctx.conv.say(
+        'Use the mcp__user-input__request_file tool to ask me to upload a file described as "a logo image".',
+      )
+      const reply = await ctx.conv.awaitBot('the agent asking for the file', () => true, 240_000)
+      const request = await watcher.stop()
+      if (messageText(reply).includes('wants you to upload a file')) throw new Error('The open-in-app notice was sent')
+      if (buttonActionIds(reply).length > 0) throw new Error(`A card was rendered: ${buttonLabels(reply).join(', ')}`)
+      if (request) throw new Error('A file request was registered for a chat session')
+      return messageText(reply)
+    },
+  },
 
   unsupportedCheck({
     id: 'unsupported-connected-account',

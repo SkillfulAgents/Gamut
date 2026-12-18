@@ -194,7 +194,6 @@ describe('user request card error resilience', () => {
   const requestKinds = [
     'question',
     'secret',
-    'file',
     'connected_account',
     'remote_mcp',
     'browser_input',

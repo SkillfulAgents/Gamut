@@ -7,9 +7,8 @@ import { formatProviderName } from '../agent-integrations/presentation'
 import type { UserRequestEvent } from '@shared/lib/tools/types'
 
 // Event types that need the desktop app (OAuth callbacks, browser input, script approval, etc.).
-// secret_request / file_request are here too: neither is wired to complete in chat, and a secret
-// typed into a chat thread leaks into the provider's cloud and the transcript - the vault path is
-// the desktop app's job.
+// secret_request is here too: a secret typed into a chat thread leaks into the provider's cloud
+// and the transcript - the vault path is the desktop app's job.
 const UNSUPPORTED_IN_CHAT: ReadonlySet<UserRequestEvent['type']> = new Set([
   'connected_account_request',
   'remote_mcp_request',
@@ -21,7 +20,6 @@ const UNSUPPORTED_IN_CHAT: ReadonlySet<UserRequestEvent['type']> = new Set([
   'computer_use_request',
   'capability_review_request',
   'secret_request',
-  'file_request',
   'integration_setup_request',
 ])
 
@@ -82,8 +80,6 @@ export function describeUnsupportedRequest(event: UserRequestEvent, appLink?: Ap
       return `The agent wants to use your computer, which isn't supported in chat.${tail}`
     case 'secret_request':
       return `The agent needs the secret ${event.secretName}, which isn't safe to provide in chat.${tail}`
-    case 'file_request':
-      return `The agent wants you to upload a file${event.description ? ` (${event.description})` : ''}, which isn't supported in chat.${tail}`
     case 'integration_setup_request':
       return `The agent asked you to set up ${event.provider ? formatProviderName(event.provider) : 'an integration'} for it, which isn't supported in chat.${tail}`
     default:

@@ -516,7 +516,7 @@ To deliver an agent as a `.agent` template or a skill as a `.skill` package, rea
 
 ### Requesting Files from Users
 
-If you need the user to provide a specific file, use the `mcp__user-input__request_file` tool. The user will see an upload prompt in their chat interface.
+If you need the user to provide a specific file, use the `mcp__user-input__request_file` tool. In the app the user sees an upload prompt. In a chat or email conversation they attach the file to a message instead.
 
 **Parameters:**
 - `description` (required): Description of the file you need (e.g., "Please upload the CSV file with sales data")

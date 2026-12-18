@@ -21,7 +21,7 @@
  * delivered; registration is first-delivery-wins, runs claim their request,
  * and a host tool runs once per call).
  */
-import type { ContainerClient } from '@shared/lib/container/types'
+import type { ContainerClient, MessageContext } from '@shared/lib/container/types'
 import { getToolDefinition } from '@shared/lib/tools/registry'
 import { getServerCapabilities } from '@shared/lib/facts/server-facts'
 import { getBlockingUserInputRequestKind } from '@shared/lib/tools/user-input-tools'
@@ -48,6 +48,7 @@ import { getRequiredPermissionLevel } from '@shared/lib/computer-use/types'
 import { commandLineOf, computerUseMethodFromToolName, isComputerUseToolName } from '@shared/lib/computer-use/command-line'
 import { callTargets, capturesScreen, type CallTargets } from '@shared/lib/computer-use/commands'
 import { background } from '@shared/lib/background'
+import { FILE_REQUEST_NOT_SHOWN } from '../../../../../agent-container/src/file-request'
 import { MAIN_THREAD_ONLY_TOOLS, MAIN_THREAD_ONLY_TOOL_MESSAGE } from '../../../../../agent-container/src/main-thread-tools'
 import { hostToolNameOf, type HostPort, type HostToolName, type HostToolResult, type LoginDecision } from '../host-port'
 import { runAutoApproved, type HostRunActor } from '../host-runs'
@@ -60,6 +61,23 @@ export interface ToolUse {
   id: string
   name: string
   input: string
+}
+
+const FILE_REQUESTS: Record<NonNullable<MessageContext['channel']>, boolean> = {
+  ui: true,
+  telegram: false,
+  slack: false,
+  teams: false,
+  imessage: false,
+  linear: true,
+  'platform-email': false,
+  recall: true,
+  github: true,
+  atlassian: true,
+}
+
+export function fileRequestsEnabled(channel: MessageContext['channel']): boolean {
+  return channel === undefined || FILE_REQUESTS[channel]
 }
 
 export interface ToolCallContext {
@@ -75,7 +93,9 @@ export interface ToolCallContext {
   emit(event: SessionEvent): void
   /** The client this session's stream is attached through, when it is. */
   transport(): ContainerClient | undefined
-  resolveInput(toolUseId: string, value: string): Promise<void>
+  /** Whether file requests open a card here, when the session's latest message said where it came from. */
+  fileRequestsEnabled(): boolean | undefined
+  resolveInput(toolUseId: string, value: string | typeof FILE_REQUEST_NOT_SHOWN): Promise<void>
   rejectInput(toolUseId: string, reason: string): Promise<void>
   /** Recompute whether the session is waiting on the user (on its live state, after any reattach). */
   syncAwaiting(): void
@@ -206,6 +226,8 @@ export class ToolCalls {
    * call nobody can answer.
    */
   private readonly loginDecisions: Map<string, string | undefined>
+  /** request_file calls the host is deciding (with their subagent call), or answered without a card. */
+  private readonly fileDecisions: Map<string, { parentToolUseId?: string } | 'answered'>
   /**
    * Host tool calls already run: a subagent's stream and its complete message
    * both carry each call, and a schedule_task run twice is saved twice.
@@ -242,15 +264,19 @@ export class ToolCalls {
   constructor(private readonly ctx: ToolCallContext, prior?: ToolCalls) {
     this.cancelledReviews = prior?.cancelledReviews ?? new Set()
     this.loginDecisions = prior?.loginDecisions ?? new Map()
+    this.fileDecisions = prior?.fileDecisions ?? new Map()
     this.hostToolsRun = prior?.hostToolsRun ?? new Set()
     this.hostRunChecks = prior?.hostRunChecks ?? new Map()
     this.computerUseLine = prior?.computerUseLine ?? { tail: null, handled: new Set(), parked: new Map() }
   }
 
-  /** Stop waiting on the host's sign-in decisions: all of them, or those of the subagent call `parentToolId`. */
+  /** Stop waiting on the host's sign-in and file decisions: all of them, or those of the subagent call `parentToolId`. */
   dropLoginDecisions(parentToolId?: string): void {
     for (const [toolUseId, parent] of this.loginDecisions) {
       if (parentToolId === undefined || parent === parentToolId) this.loginDecisions.delete(toolUseId)
+    }
+    for (const [toolUseId, decision] of this.fileDecisions) {
+      if (decision !== 'answered' && (parentToolId === undefined || decision.parentToolUseId === parentToolId)) this.fileDecisions.delete(toolUseId)
     }
   }
 
@@ -318,6 +344,7 @@ export class ToolCalls {
     for (const block of blocks as Array<{ type: string; tool_use_id?: string; content?: unknown; is_error?: boolean }>) {
       if (block.type !== 'tool_result' || !block.tool_use_id) continue
       this.loginDecisions.delete(block.tool_use_id)
+      this.fileDecisions.delete(block.tool_use_id)
       this.hostRunChecks.delete(block.tool_use_id)
       this.computerUseLine.parked.get(block.tool_use_id)?.release()
       // Its result is in: replaying it to a client that connects later would
@@ -351,6 +378,7 @@ export class ToolCalls {
     for (const block of blocks as Array<{ type: string; tool_use_id?: string; content?: unknown; is_error?: boolean }>) {
       if (block.type !== 'tool_result' || !block.tool_use_id) continue
       this.loginDecisions.delete(block.tool_use_id)
+      this.fileDecisions.delete(block.tool_use_id)
       this.hostRunChecks.delete(block.tool_use_id)
       this.computerUseLine.parked.get(block.tool_use_id)?.release()
       if (!this.ctx.requests.resolveIfInStore(block.tool_use_id, 'stream', block.is_error ? 'declined' : 'answered')) continue
@@ -379,7 +407,7 @@ export class ToolCalls {
       const kind = getBlockingUserInputRequestKind(toolName)
       if (!kind || this.ctx.requests.getOpenRequest(toolUseId)) continue
       // The host is deciding it: the vault may answer it, and a card is raised only if not.
-      if (this.loginDecisions.has(toolUseId)) continue
+      if (this.loginDecisions.has(toolUseId) || this.fileDecisions.has(toolUseId)) continue
       this.register(kind, toolUseId, { recovered: true })
     }
   }
@@ -429,6 +457,8 @@ export class ToolCalls {
         console.error(`[LiveSession] ${label}: ${card}`)
       } else if (kind === 'login') {
         this.decideLogin(toolUse, card, parentToolUseId)
+      } else if (kind === 'file') {
+        this.decideFile(toolUse.id, card, parentToolUseId)
       } else {
         this.register(kind, toolUse.id, card, { parentToolUseId })
         if (kind === 'browser_input') this.captureBrowserContext(toolUse.id)
@@ -438,6 +468,37 @@ export class ToolCalls {
       console.error(`[LiveSession] Error handling ${label}:`, error)
     }
     this.ctx.syncAwaiting()
+  }
+
+  /**
+   * A file request: where the person sends files by attaching them to a
+   * message, the host answers it and no card opens. A recovered card stays one.
+   */
+  private decideFile(id: string, card: Record<string, unknown>, parentToolUseId?: string): void {
+    // The stream and the complete message both carry the call.
+    if (this.fileDecisions.has(id)) return
+    if (this.ctx.fileRequestsEnabled() || this.ctx.requests.getOpenRequest(id)) return this.register('file', id, card, { parentToolUseId })
+    const deciding = { parentToolUseId }
+    this.fileDecisions.set(id, deciding)
+    background(async () => {
+      // Unknown after a restart: the session's chat link decides, and a card opens if that read fails.
+      const enabled = this.ctx.fileRequestsEnabled() ?? fileRequestsEnabled(
+        await this.ctx.host.call('integrationChannel', { agentSlug: this.ctx.agentSlug, sessionId: this.ctx.sessionId }).catch(() => undefined),
+      )
+      // Dropped by the call's result, a stop, or its subagent's end while the host decided.
+      if (this.fileDecisions.get(id) !== deciding) return
+      if (enabled) {
+        this.fileDecisions.delete(id)
+        this.register('file', id, card, { parentToolUseId })
+        this.ctx.syncAwaiting()
+        return
+      }
+      this.fileDecisions.set(id, 'answered')
+      this.ctx.settled(id, FILE_REQUEST_NOT_SHOWN.outcome)
+      await this.ctx.resolveInput(id, FILE_REQUEST_NOT_SHOWN).catch((error) => {
+        console.error('[LiveSession] Answering a file request failed:', error)
+      })
+    }, { name: 'tool-calls.decide-file' })
   }
 
   /**
