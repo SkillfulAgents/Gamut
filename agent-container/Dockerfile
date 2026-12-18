@@ -3,8 +3,8 @@
 # variant instead of the `-musl` one, or the Claude subprocess will fail to spawn.
 #
 # Stage layout: `base` holds the agent's tool environment (apt packages,
-# runtimes, browser) and is shared by `builder` (dev deps + tsc, discarded)
-# and `runtime` (prod deps + dist, published).
+# runtimes, browser) and is shared by `builder` (dev deps + tsc, discarded),
+# `procps` (builds pgrep, discarded) and `runtime` (prod deps + dist, published).
 #
 # Pinned by digest: when Docker Hub moves the tag, every layer's cache key
 # changes, so the image rebuilds from scratch and every user re-pulls all of
@@ -232,6 +232,16 @@ COPY tsconfig.json ./
 COPY src ./src
 RUN npm run build
 
+# procps 4's pgrep, for the pgrep, pkill and pidwait wrappers in runtime. 22.04
+# ships 3.3.17, which has no --ignore-ancestors, and noble's binary needs a newer glibc.
+FROM base AS procps
+RUN apt-get update && apt-get install -y --no-install-recommends pkg-config && \
+    curl -fsSL -o /tmp/procps.tar.xz https://downloads.sourceforge.net/project/procps-ng/Production/procps-ng-4.0.4.tar.xz && \
+    echo "22870d6feb2478adb617ce4f09a787addaf2d260c5a8aa7b17d889a962c5e42e  /tmp/procps.tar.xz" | sha256sum --check && \
+    tar -xJf /tmp/procps.tar.xz -C /tmp && cd /tmp/procps-ng-4.0.4 && \
+    ./configure --disable-shared --enable-static --without-systemd --without-ncurses --disable-nls && \
+    make -j"$(nproc)" src/pgrep && strip src/pgrep && install -D src/pgrep /out/pgrep
+
 # ---- runtime ----
 FROM base AS runtime
 
@@ -333,6 +343,12 @@ COPY --chown=root:root --chmod=0755 fusermount-helper.py /usr/local/lib/gamut/fu
 RUN ln -sf /proc/self/mounts /etc/mtab
 # Volumes show every file as executable, so git in a repo under /mounts ignores the executable bit.
 COPY --chown=root:root git.sh /usr/local/bin/git
+# pgrep, pkill and pidwait skip their own ancestors (pgrep.sh).
+COPY --from=procps /out/pgrep /usr/local/lib/gamut/procps/pgrep
+COPY --chown=root:root --chmod=0755 pgrep.sh /usr/local/bin/pgrep
+RUN for n in pkill pidwait; do ln -s pgrep /usr/local/lib/gamut/procps/$n && ln -s pgrep /usr/local/bin/$n; done
+# This step's own shell holds both patterns: finding the child and not the shell proves the wrappers.
+RUN sleep 30 & pgrep -f 'sleep 30' >/dev/null && ! pgrep -f gamut-absent-process && pkill -f 'sleep 30'
 COPY --chown=root:root start.sh /usr/local/bin/gamut-start
 
 # Switch to non-root user
