@@ -820,8 +820,8 @@ describe.each<[string, () => UploadByteStore]>([
     })
 
     it('reads a ZIP by range from its stored chunks', async () => {
-      // An entry larger than one header read, so its data streams across chunks.
-      const report = randomBytes(150_000)
+      // An entry larger than the 1 MiB header read, so its data streams straight from the chunks, across them.
+      const report = randomBytes(1_600_000)
       const zip = await createZipBuffer({ 'CLAUDE.md': '# Sales helper', 'files/report.bin': report })
       const third = Math.ceil(zip.length / 3)
       const pieces = [zip.subarray(0, third), zip.subarray(third, 2 * third), zip.subarray(2 * third)]
