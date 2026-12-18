@@ -75,6 +75,7 @@ vi.mock('@renderer/hooks/use-user-settings', () => ({
   useUserSettings: vi.fn(() => ({ data: undefined })),
 }))
 
+import { useThreadOnShow } from '@renderer/hooks/use-session-threads'
 import { presenceRefetchInterval } from '@renderer/lib/presence-cache'
 import { STREAM_RECONNECT_MS } from '@renderer/lib/stream-liveness'
 import { GlobalNotificationHandler, isRefetchableAfterOutage } from './global-notification-handler'
@@ -589,6 +590,95 @@ describe('GlobalNotificationHandler — pending-request SSE pathway', () => {
     // record is marked read so the unread badge doesn't inflate.
     expect(showOSNotification).not.toHaveBeenCalled()
     await waitFor(() => expect(apiFetch).toHaveBeenCalledWith('/api/notifications/notif-9/read', expect.objectContaining({ method: 'POST' })))
+  })
+
+  describe('a thread of the session on the page', () => {
+    const threadNotification = {
+      type: 'os_notification',
+      notificationType: 'session_complete',
+      notificationId: 'notif-thread',
+      sessionId: 'thread-1',
+      agentSlug: 'my-agent',
+      title: 'Done',
+      body: 'Session complete',
+    }
+    /** The drawer's conversation, as far as the handler can tell. */
+    function OpenThread({ threadId }: { threadId: string }) {
+      useThreadOnShow(threadId)
+      return null
+    }
+
+    beforeEach(async () => {
+      vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' })
+      const { useRouteLocation } = await import('@renderer/router/use-route-location')
+      // The URL names the parent alone.
+      vi.mocked(useRouteLocation).mockReturnValue({
+        view: { kind: 'session', id: 'parent-1' },
+        setAgent: vi.fn(),
+      } as unknown as ReturnType<typeof useRouteLocation>)
+    })
+
+    it('is viewed while it is open in the drawer: no popup, and its record is marked read', async () => {
+      const { showOSNotification } = await import('@renderer/lib/os-notifications')
+      const { apiFetch } = await import('@renderer/lib/api')
+      vi.mocked(showOSNotification).mockClear()
+      vi.mocked(apiFetch).mockClear()
+
+      render(
+        <QueryClientProvider client={queryClient}>
+          <GlobalNotificationHandler />
+          <OpenThread threadId="thread-1" />
+        </QueryClientProvider>
+      )
+      simulateSSEMessage(getLatestEventSource(), threadNotification)
+
+      expect(showOSNotification).not.toHaveBeenCalled()
+      await waitFor(() => expect(apiFetch).toHaveBeenCalledWith('/api/notifications/notif-thread/read', expect.objectContaining({ method: 'POST' })))
+    })
+
+    it('pops when the drawer shows another thread, or none, and once this one is closed', async () => {
+      const { showOSNotification } = await import('@renderer/lib/os-notifications')
+      vi.mocked(showOSNotification).mockClear()
+
+      const view = render(
+        <QueryClientProvider client={queryClient}>
+          <GlobalNotificationHandler />
+          <OpenThread threadId="thread-2" />
+        </QueryClientProvider>
+      )
+      simulateSSEMessage(getLatestEventSource(), threadNotification)
+      expect(showOSNotification).toHaveBeenCalledTimes(1)
+
+      view.rerender(
+        <QueryClientProvider client={queryClient}>
+          <GlobalNotificationHandler />
+          <OpenThread threadId="thread-1" />
+        </QueryClientProvider>
+      )
+      view.rerender(
+        <QueryClientProvider client={queryClient}>
+          <GlobalNotificationHandler />
+        </QueryClientProvider>
+      )
+      simulateSSEMessage(getLatestEventSource(), threadNotification)
+      expect(showOSNotification).toHaveBeenCalledTimes(2)
+    })
+
+    it('refetches the thread list that holds it, so the list says it is unread, and no other list', () => {
+      queryClient.setQueryData(['session-threads', 'parent-1'], [{ id: 'thread-1' }, { id: 'thread-2' }])
+      queryClient.setQueryData(['session-threads', 'parent-2'], [{ id: 'thread-9' }])
+
+      render(
+        <QueryClientProvider client={queryClient}>
+          <GlobalNotificationHandler />
+        </QueryClientProvider>
+      )
+      simulateSSEMessage(getLatestEventSource(), threadNotification)
+
+      expect(queryClient.getQueryState(['session-threads', 'parent-1'])?.isInvalidated).toBe(true)
+      expect(queryClient.getQueryState(['session-threads', 'parent-2'])?.isInvalidated).toBe(false)
+    })
   })
 
   it('also invalidates sessions query (for sidebar awaiting_input indicator)', () => {

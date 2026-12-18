@@ -15,7 +15,7 @@ import type { ContainerClient, ContainerSession, SendMessageOptions, SendMessage
 import { captureException } from '@shared/lib/error-reporting'
 import { sessionMetadataHolds } from '@shared/lib/services/session-metadata-holds'
 import { sessionOrigin } from '@shared/lib/services/session-visibility'
-import type { SessionMetadata } from '@shared/lib/types/agent'
+import type { SessionMetadata, SessionThread } from '@shared/lib/types/agent'
 import { DeliveryError, StartError, type DeliveryErrorCode } from './delivery-errors'
 import type { LiveSessions } from './live/live-sessions'
 import type { HostPort } from './host-port'
@@ -122,6 +122,23 @@ export function createSessionDelivery(
     }
   }
 
+  /**
+   * A thread's first message for the agent joins it to the thread: from then
+   * on a plain reply there reaches it (`SessionThread.agentJoined`). Stored
+   * once the message went, so a refused send joins nothing, and the parent's
+   * thread list carries it to every viewer's composer. Best effort, as the
+   * selection is: the next message for the agent stores it again.
+   */
+  const joinThread = async (sessionId: string, thread: SessionThread) => {
+    try {
+      await deps.sessionService.updateSessionMetadata(store, sessionId, { thread: { ...thread, agentJoined: true } })
+      live.notifyThreadParent(sessionId)
+    } catch (error) {
+      console.error(`[SessionDelivery] Failed to join the agent to thread ${sessionId}:`, error)
+      captureException(error, { level: 'warning', tags: { area: 'threads', op: 'join-agent' }, extra: { sessionId, agentSlug: slug } })
+    }
+  }
+
   const deliver: SessionDelivery['deliver'] = (request) => {
     const { sessionId, content, uuid } = request
     return live.inDeliveryTurn(sessionId, async (): Promise<DeliverResult> => {
@@ -167,8 +184,10 @@ export function createSessionDelivery(
       if (append) {
         echo(sessionId, uuid, false, request.echo)
         await send(sessionId, content, uuid, { shouldQuery: false, preserveRuntime: true, messageContext }, null)
-        // No stream frame follows an append: the summary is told directly.
+        // No stream frame follows an append: the summary is told directly,
+        // and so is a thread's parent, whose list orders threads by activity.
         deps.recordSessionActivity(store, sessionId)
+        if (metadata?.thread) live.emit(metadata.thread.parentSessionId, { type: 'threads_updated' })
         return { status: 'sent', queued: false }
       }
 
@@ -199,6 +218,7 @@ export function createSessionDelivery(
         metadataUpdates: fields,
       }, mark)
       await storeSelection(sessionId, metadata, fields, options, mark.queued, sent)
+      if (metadata?.thread && !metadata.thread.agentJoined) await joinThread(sessionId, metadata.thread)
       return { status: 'sent', queued: mark.queued }
     }).then((result) => {
       const provider = live.runtime(sessionId)?.provider

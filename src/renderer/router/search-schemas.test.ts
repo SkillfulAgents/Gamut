@@ -208,4 +208,10 @@ describe('sessionSearchSchema', () => {
     expect(lenient(sessionSearchSchema)({ message: 'x'.repeat(65) })).toEqual({ message: undefined })
     expect(lenient(sessionSearchSchema)({})).toEqual({})
   })
+
+  it('keeps the thread a session opens its drawer on, and drops a malformed one', () => {
+    expect(lenient(sessionSearchSchema)({ thread: 'child-1', message: 'msg-7' })).toEqual({ thread: 'child-1', message: 'msg-7' })
+    expect(lenient(sessionSearchSchema)({ thread: '' })).toEqual({ thread: undefined })
+    expect(lenient(sessionSearchSchema)({ thread: ['child-1'] })).toEqual({ thread: undefined })
+  })
 })

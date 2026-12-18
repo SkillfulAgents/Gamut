@@ -32,7 +32,7 @@ import {
   storeAgentSlashCommands,
   updateSessionMetadata,
 } from '@shared/lib/services/session-service'
-import { isAgentIntegrationSession, isHiddenAutomatedSession } from '@shared/lib/services/session-visibility'
+import { isAgentIntegrationSession, isHiddenAutomatedSession, isHiddenFromSessionLists } from '@shared/lib/services/session-visibility'
 import { captureException } from '@shared/lib/error-reporting'
 import { background } from '@shared/lib/background'
 import type { LlmProviderId } from '@shared/lib/llm-provider/provider-types'
@@ -327,7 +327,32 @@ export class LiveSessions {
     // the computer runs: the host lets go of it when the turn ends, either way.
     if (event.type === 'session_idle' || event.type === 'session_error') {
       this.deps.host.send('computerUseTurnEnded', { sessionId })
+      this.notifyThreadParent(sessionId)
     }
+    if (event.type === 'session_active') this.notifyThreadParent(sessionId)
+  }
+
+  /**
+   * A thread changed in a way its parent's thread list shows (it started or
+   * stopped working, waits on someone, was renamed): the parent's viewers
+   * hear `threads_updated` and read the list again. Nothing for an ordinary
+   * session. The event carries no content of the thread, which stays on the
+   * thread's own stream.
+   */
+  notifyThreadParent(sessionId: string): void {
+    const notify = async () => {
+      const thread = (await getSessionMetadata(this.deps.store, sessionId))?.thread
+      if (thread) this.emit(thread.parentSessionId, { type: 'threads_updated' })
+    }
+    background(notify().catch((error) => {
+      // The list is read again on its next open; a missed nudge only delays it.
+      console.warn(`[LiveSessions] Could not tell the parent of session ${sessionId} about its thread:`, error)
+      captureException(error, {
+        level: 'warning',
+        tags: { area: 'threads', op: 'notify-parent' },
+        extra: { sessionId, agentSlug: this.deps.slug },
+      })
+    }), { name: 'live-sessions.notify-thread-parent' })
   }
 
   /** The session as a viewer starting from nothing needs it: it stands for every event up to `lastId`. */
@@ -518,7 +543,7 @@ export class LiveSessions {
           state.applyStreamPolicy({
             releaseStreamWhenIdle: isHiddenAutomatedSession(meta),
             retainStateOnStreamRelease: isAgentIntegrationSession(meta),
-            hiddenFromLists: isHiddenAutomatedSession(meta),
+            hiddenFromLists: isHiddenFromSessionLists(meta),
           })
           this.releaseIfIdle(sessionId)
         })
@@ -1051,6 +1076,8 @@ export class LiveSessions {
         background(this.promoteAutomated(sessionId).catch((error) => {
           console.error('[LiveSessions] Failed to promote automated session:', error)
         }), { name: 'live-sessions.promote-automated' })
+        // Called when the session starts waiting on someone, which a thread's row in its parent's list shows.
+        this.notifyThreadParent(sessionId)
       },
       workflows: this.workflowsOf(sessionId),
     }

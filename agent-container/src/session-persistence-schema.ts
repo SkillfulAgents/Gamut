@@ -48,3 +48,10 @@ export const sessionMetadataSchema = z
 export const persistedSessionsFileSchema = z.record(z.string(), z.unknown());
 
 export type SessionMetadata = z.infer<typeof sessionMetadataSchema>;
+
+/**
+ * A fork that copies the source through one message and no further. Nothing
+ * else is accepted: the copy keeps the source's settings like any fork, and
+ * starts with no session grants.
+ */
+export const boundedForkSchema = z.object({ upToMessageId: z.string().uuid() }).strict();

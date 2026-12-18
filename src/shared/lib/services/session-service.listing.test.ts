@@ -18,7 +18,9 @@ import { SAMPLE_JSONL_ENTRIES, toJsonl } from './__fixtures__/test-data'
 import {
   listSessions,
   getSession,
+  getSessionSummary,
   listSessionsByIds,
+  listThreadSessions,
   getSessionMessagesPage,
 } from './session-service'
 import { createLocalSessionStore } from '@shared/lib/agent-actor/local-session-store'
@@ -239,6 +241,37 @@ describe('listSessions visible-list contract', () => {
     })
 
     expect(ids(sessions).sort()).toEqual(['own', 'shared-id'])
+  })
+
+  it('never lists a thread, with or without the automated filter, and finds it through its parent', async () => {
+    await writeTranscript('agent-a', 'parent', { activityAt: '2026-01-01T00:00:00.000Z' })
+    await writeTranscript('agent-a', 'thread-1', { activityAt: '2026-01-05T00:00:00.000Z' })
+    await writeTranscript('agent-a', 'thread-2', { activityAt: '2026-01-06T00:00:00.000Z' })
+    await writeTranscript('agent-a', 'other', { activityAt: '2026-01-02T00:00:00.000Z' })
+    await writeTranscript('agent-a', 'other-thread', { activityAt: '2026-01-07T00:00:00.000Z' })
+    await writeMetadata('agent-a', {
+      'thread-1': { name: 'First', thread: { parentSessionId: 'parent', anchorMessageUuid: 'm1' } },
+      'thread-2': { name: 'Second', thread: { parentSessionId: 'parent', anchorMessageUuid: 'm2' } },
+      'other-thread': { thread: { parentSessionId: 'other', anchorMessageUuid: 'm1' } },
+    })
+    const store = createLocalSessionStore('agent-a')
+
+    expect(ids(await list(store)).sort()).toEqual(['other', 'parent'])
+    expect(ids(await list(store, { excludeAutomated: true, limit: 1 }))).toEqual(['other'])
+    expect(ids(await listSessionsByIds(store, ['parent', 'thread-1', 'thread-2']))).toEqual(['parent'])
+
+    const summary = await getSessionSummary(store)
+    expect([...summary.sessionIds].sort()).toEqual(['other', 'parent'])
+    expect(summary.sessionCount).toBe(2)
+    expect(summary.lastActivityAt).toEqual(new Date('2026-01-02T00:00:00.000Z'))
+    // Kept, so an id met elsewhere can be recognized as a thread.
+    expect(summary.metadata['thread-1']?.thread?.parentSessionId).toBe('parent')
+
+    const threads = await listThreadSessions(store, 'parent')
+    expect(ids(threads).sort()).toEqual(['thread-1', 'thread-2'])
+    expect(threads.find((t) => t.id === 'thread-2')).toMatchObject({ name: 'Second', lastActivityAt: new Date('2026-01-06T00:00:00.000Z') })
+    // A thread stays an ordinary session by id.
+    expect((await getSession(store, 'thread-1'))?.name).toBe('First')
   })
 
   it('applies limit after visibility filtering on transcript-backed sessions', async () => {

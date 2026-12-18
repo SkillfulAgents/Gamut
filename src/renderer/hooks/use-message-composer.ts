@@ -42,6 +42,13 @@ interface UseMessageComposerOptions {
   initialMessage?: string
   /** Appended only to the outgoing text, before mention and dictation metadata. */
   messageSuffix?: string
+  /**
+   * Rewrites only the outgoing text, before its chips are checked and turned
+   * into agent text: for a composer where a chip means something else than it
+   * does to the agent (a thread's own agent is who the reply is for, not an
+   * agent to call). A failed send restores the draft as it was written.
+   */
+  toOutgoingText?: (content: string) => string
   /** Fires on composer-mic transcript updates (before message state changes). */
   onVoiceTranscript?: () => void
   /**
@@ -54,8 +61,10 @@ interface UseMessageComposerOptions {
   references?: readonly ReferenceAttachment[]
 }
 
+const sameText = (content: string) => content
+
 export function useMessageComposer(options: UseMessageComposerOptions) {
-  const { agentSlug, onSubmit, submitDisabled, keepMessageUntilComplete, draftKey, silentSends, references = [] } = options
+  const { agentSlug, onSubmit, submitDisabled, keepMessageUntilComplete, draftKey, silentSends, references = [], toOutgoingText = sameText } = options
 
   const draftsStore = useDraftsStore()
   const [draft] = useDraftText(draftKey)
@@ -327,7 +336,7 @@ export function useMessageComposer(options: UseMessageComposerOptions) {
     let sendContext: ChipContext | null
     checkingRef.current = true
     try {
-      sendContext = await chips.check(content, { silent })
+      sendContext = await chips.check(toOutgoingText(content), { silent })
     } finally {
       checkingRef.current = false
     }
@@ -387,7 +396,7 @@ export function useMessageComposer(options: UseMessageComposerOptions) {
     const editableContent = content
     const dictated = dictatedRef.current
     const text = options.messageSuffix ? `${content}\n\n${options.messageSuffix}` : content
-    const agentText = chipsToAgentText(text, sendContext, { silent })
+    const agentText = chipsToAgentText(toOutgoingText(text), sendContext, { silent })
     const submittedContent = dictated ? appendDictationNote(agentText) : agentText
 
     try {

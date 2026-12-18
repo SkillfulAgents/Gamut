@@ -26,9 +26,11 @@ import { deriveActivityStatus } from './activity-orb'
 interface AgentActivityIndicatorProps {
   sessionId: string
   agentSlug: string
+  /** A card of its own, not docked on a composer below it: in a thread the composer scrolls with the replies. */
+  detached?: boolean
 }
 
-export function AgentActivityIndicator({ sessionId, agentSlug }: AgentActivityIndicatorProps) {
+export function AgentActivityIndicator({ sessionId, agentSlug, detached = false }: AgentActivityIndicatorProps) {
   const {
     isActive, error, apiErrorCode, errorPresentation, activeStartTime, isCompacting,
     apiRetry, computerUseApp, computerUseAppIcon,
@@ -167,7 +169,7 @@ export function AgentActivityIndicator({ sessionId, agentSlug }: AgentActivityIn
       agent={agent}
       elapsed={elapsed}
       isAwaitingInput={isAwaitingInput}
-      detached={voiceModeActive}
+      detached={detached || voiceModeActive}
       computerUse={computerUseApp ? {
         app: computerUseApp,
         iconBase64: computerUseAppIcon,

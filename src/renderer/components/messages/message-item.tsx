@@ -1,6 +1,6 @@
 import { cn } from '@shared/lib/utils/cn'
 import { useCallback, useRef, useMemo, memo, type ReactNode } from 'react'
-import { AtSign, Link2 } from 'lucide-react'
+import { Link2 } from 'lucide-react'
 import { resolveProviderError } from '@renderer/components/provider-error/provider-error-registry'
 import { ProviderErrorCard } from '@renderer/components/ui/provider-error-card'
 import { ToolCallItem } from './tool-call-item'
@@ -11,7 +11,9 @@ import { WorkflowResultCard } from './workflow-result-card'
 import { DashboardCommentContext } from './dashboard-comment-context'
 import { parseTaskNotifications } from '@shared/lib/utils/task-notifications'
 import { MessageContextMenu } from './message-context-menu'
+import { ThreadMessageActions } from '@renderer/components/threads/thread-message-actions'
 import { MessageErrorBoundary } from './message-error-boundary'
+import { NotifyOnlyHint } from './notify-only-hint'
 import { parseUserMessageParts } from '@shared/lib/utils/user-message-parts'
 import { classifyUserMessage } from './user-message-kinds'
 import { SentAttachmentChip } from './sent-attachment-chip'
@@ -113,7 +115,7 @@ export const MarkdownBlock = memo(function MarkdownBlock({ text, embeddedImageAl
 })
 
 /** Bubble text body: the default Markdown surface for every message kind. */
-const PROSE_CLASS = cn(
+export const PROSE_CLASS = cn(
   'prose prose-sm max-w-none min-w-0 break-words font-normal dark:prose-invert',
   'prose-strong:font-medium'
 )
@@ -164,7 +166,7 @@ export function hasWorkflowCall(message: ApiMessage): boolean {
  * The shared minute clock re-renders just this label, so it stays current
  * while the message itself is memoized.
  */
-function SentAgo({ date }: { date: Date | string }) {
+export function SentAgo({ date }: { date: Date | string }) {
   useMinuteClock()
   const sentAt = new Date(date)
   const label = formatCompactDistance(sentAt)
@@ -355,7 +357,8 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
       {/* Message content */}
       <div
         className={cn(
-          'flex-1 max-w-[80%] min-w-0 flex flex-col gap-2',
+          // `relative`: the thread Reply action floats under this column without taking space.
+          'relative flex-1 max-w-[80%] min-w-0 flex flex-col gap-2',
           isUser && 'items-end'
         )}
       >
@@ -531,18 +534,22 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
           )}
         </SenderAvatarGroup>
 
+        {/* Threads on this message, and Reply to start one: for a persisted message with a bubble
+            (no ghost, which has no session; no row still being written). Older messages keep it
+            while the agent works on a new turn: a thread is how to ask about one meanwhile. */}
+        {sessionId && showMessageBubble && !bareUserRender && !isProviderErrorMessage && !isStreaming && !isStreamingRow && (
+          <ThreadMessageActions message={message} />
+        )}
+
         {/* A notify-only message: the agent did not run for it (who it reached is
             the tooltip, as under the composer). Under the bubble's edge, outside
             the group so the avatar stays level with the bubble's bottom. */}
         {silentMention && (
-          <span
-            className="flex items-center gap-1 text-2xs text-muted-foreground"
+          <NotifyOnlyHint
+            sent
+            notifies={userParts!.mentions.flatMap((mention) => mention.kind === 'user' ? [mention.name] : []).join(', ')}
             style={avatarSender ? { marginRight: SENDER_AVATAR_SIZE + SENDER_AVATAR_GAP } : undefined}
-            data-testid="mention-notified"
-          >
-            <AtSign className="h-2.5 w-2.5 shrink-0 text-violet-500" aria-hidden />
-            <span title={`Only notifies ${userParts!.mentions.flatMap((mention) => mention.kind === 'user' ? [mention.name] : []).join(', ')}`}>Message ignored by agent</span>
-          </span>
+          />
         )}
 
         {/* What a dashboard comment told the agent beside the comment, folded */}

@@ -19,6 +19,11 @@ export interface PendingAttachmentDrop {
  */
 export interface ComposerDraft {
   text?: string
+  /**
+   * A new thread reply's suggested `@agent` was removed on purpose. Kept even
+   * in an otherwise empty draft, so reopening the reply does not suggest it again.
+   */
+  threadMentionDismissed?: true
   /** The chips, with how far each upload got. A preview that is an object URL is not kept: its composer revokes it. */
   attachments?: Attachment[]
   /**
@@ -85,6 +90,7 @@ function normalizeDraft(draft: ComposerDraft | undefined): ComposerDraft | undef
   if (!draft) return undefined
   const next: ComposerDraft = {}
   if (draft.text) next.text = draft.text
+  if (draft.threadMentionDismissed) next.threadMentionDismissed = true
   if (draft.attachments?.length) next.attachments = withoutObjectUrls(draft.attachments)
   const options = normalizeOptions(draft.options)
   if (options) next.options = options
@@ -98,6 +104,7 @@ function sameDraft(a: ComposerDraft | undefined, b: ComposerDraft | undefined): 
   if (!a || !b) return a === b
   return (
     a.text === b.text &&
+    a.threadMentionDismissed === b.threadMentionDismissed &&
     a.attachments === b.attachments &&
     a.pendingDrop === b.pendingDrop &&
     sameOptions(a.options, b.options) &&

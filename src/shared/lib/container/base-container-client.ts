@@ -355,6 +355,9 @@ const interruptResponseSchema = z.object({
   processKept: z.boolean().optional(),
 })
 
+// Body of the container's fork routes: the id the caller goes on to register.
+const forkResponseSchema = z.object({ id: z.string().min(1) })
+
 export abstract class BaseContainerClient extends EventEmitter implements ContainerClient {
   protected config: ContainerConfig
   private wsConnections: Map<string, WebSocket> = new Map()
@@ -1878,8 +1881,14 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
     return contextBreakdownResponseSchema.parse(await response.json())
   }
 
-  async forkSession(sessionId: string): Promise<{ id: string } | null> {
-    const response = await this.fetch(`/sessions/${sessionId}/fork`, { method: 'POST' })
+  async forkSession(sessionId: string, upToMessageId?: string): Promise<{ id: string } | null> {
+    const response = upToMessageId
+      ? await this.fetch(`/sessions/${sessionId}/fork-through`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ upToMessageId }),
+        })
+      : await this.fetch(`/sessions/${sessionId}/fork`, { method: 'POST' })
     if (response.status === 404) {
       const text = await response.text().catch(() => '')
       const trimmed = text.trim()
@@ -1902,7 +1911,7 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
       const text = await response.text().catch(() => '')
       throw new Error(`Failed to fork session: ${response.status} ${text}`)
     }
-    return (await response.json()) as { id: string }
+    return forkResponseSchema.parse(await response.json())
   }
 
   async warmSession(sessionId: string): Promise<boolean> {

@@ -157,6 +157,25 @@ export interface SessionMetadata extends RuntimeOptions {
   // Fork lineage: the session this one was copied from (Fork Session). Provenance
   // only — a fork stays interactive; do not add it to the automated-hide list.
   forkedFromSessionId?: string
+  /**
+   * A thread: a side conversation about one message of `parentSessionId`.
+   * The session is a bounded fork of its parent, an ordinary session in every
+   * other way, and reached only through the parent (see `isHiddenFromSessionLists`).
+   */
+  thread?: SessionThread
+}
+
+/** What ties a thread to the message it is about. */
+export interface SessionThread {
+  parentSessionId: string
+  /** The id the parent's message list shows the message under. */
+  anchorMessageUuid: string
+  /**
+   * The agent has been asked something in this thread. Until then a reply
+   * reaches it only when it addresses the agent; from then on a plain reply
+   * does. Set by the first message accepted for a turn, and never unset.
+   */
+  agentJoined?: boolean
 }
 
 /**
@@ -198,6 +217,8 @@ export interface JsonlMessageEntry {
     model?: string
   llmProviderId?: string | null
     id?: string
+    /** How an assistant message stopped; every row of one message carries the same value. `end_turn` closes a turn. */
+    stop_reason?: string | null
     usage?: {
       input_tokens: number
       output_tokens: number
