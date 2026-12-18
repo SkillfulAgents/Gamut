@@ -20,6 +20,8 @@ const mocks = vi.hoisted(() => ({
   session: undefined as { model?: string } | undefined,
   conversation: undefined as ComponentProps<typeof ThreadConversation> | undefined,
   closeTab: vi.fn(),
+  // What the tray's Threads tab holds now, which a callback from an earlier render cannot see in its props.
+  trayTarget: null as ThreadTarget | null,
 }))
 
 vi.mock('@tanstack/react-router', () => ({ useNavigate: () => mocks.navigate }))
@@ -36,7 +38,7 @@ vi.mock('@renderer/hooks/use-settings', () => ({
 vi.mock('@renderer/hooks/use-messages', () => ({ useMessages: () => ({ data: mocks.parentMessages }) }))
 vi.mock('@renderer/context/user-context', () => ({ useUser: () => ({ canUseAgent: () => mocks.canUseAgent }) }))
 vi.mock('@renderer/context/session-tray-context', () => ({
-  useSessionTray: () => ({ snapshot: () => ({ tabs: [{ kind: 'utility', id: 'threads', key: 'threads-tab' }] }), close: mocks.closeTab }),
+  useSessionTray: () => ({ snapshot: () => ({ tabs: [{ kind: 'utility', id: 'threads', key: 'threads-tab', target: mocks.trayTarget }] }), close: mocks.closeTab }),
 }))
 // The conversation is tested on its own. This stands in to show what the panel hands it.
 vi.mock('./thread-conversation', () => ({
@@ -54,7 +56,10 @@ const thread = (overrides: Partial<SessionThread> = {}): SessionThread => ({
 
 function renderPanel(target: ThreadTarget | null) {
   const openDetail = vi.fn()
-  const panel = (next: ThreadTarget | null) => <ThreadPanel agentSlug="agent-1" sessionId="parent-1" target={next} openDetail={openDetail} />
+  const panel = (next: ThreadTarget | null) => {
+    mocks.trayTarget = next
+    return <ThreadPanel agentSlug="agent-1" sessionId="parent-1" target={next} openDetail={openDetail} />
+  }
   const view = render(panel(target))
   return { openDetail, show: (next: ThreadTarget | null) => view.rerender(panel(next)) }
 }
@@ -147,6 +152,20 @@ describe('ThreadPanel', () => {
       expect(screen.getByRole('heading')).toHaveTextContent('About the invoice')
     })
 
+    it('leaves the drawer where the person went when the first reply lands after they left', () => {
+      const { openDetail, show } = renderPanel(target)
+      // The reply is still on its way: the composer holds the callback of the render it was sent from.
+      const { onThreadCreated } = mocks.conversation!
+
+      show(null)
+      onThreadCreated('child-1')
+      show({ view: 'new', key: 'draft-2', anchor })
+      onThreadCreated('child-1')
+      show({ view: 'thread', threadId: 'child-9' })
+      onThreadCreated('child-1')
+      expect(openDetail).not.toHaveBeenCalled()
+    })
+
     it('starts over for another new thread on the same message', () => {
       const { show } = renderPanel(target)
       const conversation = screen.getByTestId('thread-conversation')
@@ -200,14 +219,16 @@ describe('ThreadPanel', () => {
       expect((await screen.findAllByText('Opus 4.8')).length).toBeGreaterThan(0)
     })
 
-    it('renames through the session rename, and reads the list again', async () => {
+    it('renames through the session rename', async () => {
       mocks.threads = [thread()]
       renderPanel(target)
       await userEvent.click(button('Rename thread'))
       const field = screen.getByRole('textbox', { name: 'Thread title' })
       await userEvent.clear(field)
       await userEvent.type(field, 'Invoice follow-up{Enter}')
-      expect(mocks.rename).toHaveBeenCalledWith({ sessionId: 'child-1', agentSlug: 'agent-1', name: 'Invoice follow-up' }, expect.anything())
+      // The list reads itself again when the server says the thread changed: nothing is refetched here.
+      expect(mocks.rename).toHaveBeenCalledWith({ sessionId: 'child-1', agentSlug: 'agent-1', name: 'Invoice follow-up' })
+      expect(mocks.refetchThreads).not.toHaveBeenCalled()
       expect(within(screen.getByTestId('thread-panel')).queryByRole('textbox', { name: 'Thread title' })).toBeNull()
     })
 

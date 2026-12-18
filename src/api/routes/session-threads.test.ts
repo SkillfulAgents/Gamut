@@ -1,6 +1,8 @@
 // @libsql-must-pass
 // The thread routes with the service behind them: only the agent's actor is a stand-in.
 // The unread flags come from the real notification and unread-mark tables.
+// What a thread is once created (its copy, its registration, who hears of it) is checked
+// on a real actor in session-thread-service.test.ts: here, who may ask and how refusals are answered.
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { Hono, type Context, type Next } from 'hono'
 import { perTestDatabase } from '@shared/lib/db/testing/per-test-database'
@@ -143,38 +145,24 @@ describe('GET /api/agents/:id/sessions/:sessionId/threads', () => {
 })
 
 describe('POST /api/agents/:id/sessions/:sessionId/threads', () => {
-  it('forks the session through the end of the message\'s turn and registers the copy as its thread', async () => {
+  it('answers 201 with the thread it opened', async () => {
     const response = await create({ anchorMessageUuid: ANCHOR })
 
     expect(response.status).toBe(201)
-    const body = await response.json() as { id: string }
-    expect(body).toEqual({ id: expect.stringMatching(UUID), anchorMessageUuid: ANCHOR, name: 'Ship on Friday.' })
-    expect(agent.messages.threadForkBoundary).toHaveBeenCalledWith(PARENT, ANCHOR)
-    expect(agent.container.start).toHaveBeenCalledTimes(1)
-    expect(agent.sessions.fork).toHaveBeenCalledWith(PARENT, { targetId: body.id, upToMessageId: BOUNDARY })
-    // The parent's model, effort and connection carry over; outside auth mode nobody is recorded as its author.
-    expect(agent.sessions.register).toHaveBeenCalledWith(body.id, 'Ship on Friday.', {
-      thread: { parentSessionId: PARENT, anchorMessageUuid: ANCHOR },
-      model: 'claude-sonnet-5', effort: 'high', llmProviderId: 'conn-1',
-    })
-    // The first request to the agent names the thread, as a new session's first message does.
-    expect(agent.sessions.deferNaming).toHaveBeenCalledWith(body.id)
-    expect(agent.messages.broadcastEvent).toHaveBeenCalledWith(PARENT, { type: 'threads_updated' })
-    // Registered before its transcript exists, so no listing ever shows the copy as an ordinary session;
-    // and the parent's viewers are told only once the thread is whole.
-    const order = (mock: { mock: { invocationCallOrder: number[] } }) => mock.mock.invocationCallOrder[0]!
-    expect(order(agent.sessions.register)).toBeLessThan(order(agent.sessions.fork))
-    expect(order(agent.sessions.fork)).toBeLessThan(order(agent.messages.broadcastEvent))
+    expect(await response.json()).toEqual({ id: expect.stringMatching(UUID), anchorMessageUuid: ANCHOR, name: 'Ship on Friday.' })
     expect(agent.sessions.delete).not.toHaveBeenCalled()
   })
 
-  it('records who opened it, in auth mode', async () => {
-    state.authMode = true
+  it('records who opened it, in auth mode only', async () => {
     state.deviceId = 'phone-1'
+    await create({ anchorMessageUuid: ANCHOR })
+    expect(agent.sessions.register.mock.calls[0]![2]).not.toHaveProperty('createdByUserId')
+    expect(agent.sessions.register.mock.calls[0]![2]).not.toHaveProperty('createdByDeviceId')
 
+    state.authMode = true
     await create({ anchorMessageUuid: ANCHOR })
 
-    expect(agent.sessions.register).toHaveBeenCalledWith(expect.any(String), expect.any(String), expect.objectContaining({
+    expect(agent.sessions.register).toHaveBeenLastCalledWith(expect.any(String), expect.any(String), expect.objectContaining({
       createdByUserId: 'alice', createdByDeviceId: 'phone-1',
     }))
   })

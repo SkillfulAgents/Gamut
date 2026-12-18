@@ -160,7 +160,7 @@ export interface SessionMetadata extends RuntimeOptions {
   /**
    * A thread: a side conversation about one message of `parentSessionId`.
    * The session is a bounded fork of its parent, an ordinary session in every
-   * other way, and reached only through the parent (see `isThreadSession`).
+   * other way, and reached only through the parent (see `isHiddenFromSessionLists`).
    */
   thread?: SessionThread
 }

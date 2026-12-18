@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { forkSession } from '@anthropic-ai/claude-agent-sdk'
-import { verifyForkBoundary } from './fork-timestamps'
 
 // Exercise the pinned SDK's local file operation, including its UUID rewrites.
 // No provider, running CLI or user's real session directory is involved.
@@ -44,45 +43,12 @@ it('forks two siblings through a completed answer while a later tool is pending'
       expect(copy).toContain('text-1')
       expect(copy).not.toContain('text-2')
       expect(copy).not.toContain('pending')
-      expect(() => verifyForkBoundary(copy, sessionId, uuids[1])).not.toThrow()
-      expect(() => verifyForkBoundary(copy, sessionId, uuids[0])).toThrow()
-      expect(() => verifyForkBoundary(copy, randomUUID(), uuids[1])).toThrow()
     }
     expect(readFileSync(file(sessionId), 'utf8')).toBe(transcript)
   } finally {
     vi.unstubAllEnvs()
     rmSync(root, { recursive: true, force: true })
   }
-})
-
-it('ends at the requested answer whatever records the SDK adds after it, and never past it', () => {
-  const sessionId = randomUUID()
-  const messageUuid = randomUUID()
-  const copied = (type: string, from: string) =>
-    ({ type, uuid: randomUUID(), timestamp: new Date().toISOString(), forkedFrom: { sessionId, messageUuid: from } })
-  const lines = (...entries: object[]) => entries.map((entry) => JSON.stringify(entry)).join('\n')
-  const answer = copied('assistant', messageUuid)
-  // What forkSession appends after the copies, as of the pinned SDK.
-  const bookkeeping = [
-    { type: 'content-replacement', sessionId, replacements: [] },
-    { type: 'atis-latch', sessionId, atis: true },
-    { type: 'tools-used', sessionId, tools: ['Bash'] },
-    { type: 'data-flow-records', v: 1, sessionId, records: [], snapshot: true },
-    { type: 'derived-from', v: 1, sessionId, sessions: [] },
-    { type: 'a-record-a-later-sdk-adds', sessionId },
-    { type: 'custom-title', sessionId, customTitle: 'Test (fork)' },
-  ]
-
-  expect(() => verifyForkBoundary(lines(copied('user', randomUUID()), answer, ...bookkeeping), sessionId, messageUuid)).not.toThrow()
-  // A line copied after the answer means the boundary was not honored.
-  for (const type of ['user', 'attachment', 'assistant', 'system']) {
-    expect(() => verifyForkBoundary(lines(answer, copied(type, randomUUID()), ...bookkeeping), sessionId, messageUuid)).toThrow()
-  }
-  // The boundary is an answer of this source, not any line with that id.
-  expect(() => verifyForkBoundary(lines(copied('user', messageUuid)), sessionId, messageUuid)).toThrow()
-  expect(() => verifyForkBoundary(lines(answer), randomUUID(), messageUuid)).toThrow()
-  expect(() => verifyForkBoundary(lines(...bookkeeping), sessionId, messageUuid)).toThrow()
-  expect(() => verifyForkBoundary(lines(answer) + '\nnot json', sessionId, messageUuid)).toThrow()
 })
 
 it('publishes a bounded SDK fork only under the reserved host ID, without clobbering any transcript', async () => {
@@ -93,6 +59,7 @@ it('publishes a bounded SDK fork only under the reserved host ID, without clobbe
     const target = randomUUID()
     const boundary = randomUUID()
     const ids = [randomUUID(), boundary, randomUUID()]
+    const sentAt = ['2026-01-01T00:00:00.000Z', '2026-01-02T00:00:00.000Z', '2026-01-03T00:00:00.000Z']
     const original =
       ids
         .map((uuid, i) =>
@@ -101,7 +68,7 @@ it('publishes a bounded SDK fork only under the reserved host ID, without clobbe
             sessionId: source,
             uuid,
             parentUuid: ids[i - 1] ?? null,
-            timestamp: new Date().toISOString(),
+            timestamp: sentAt[i],
             cwd: '/workspace',
             isSidechain: false,
             message: { role: i === 1 ? 'assistant' : 'user', content: 'turn-' + i },
@@ -113,8 +80,10 @@ it('publishes a bounded SDK fork only under the reserved host ID, without clobbe
     const copy = readFileSync(join(root, target + '.jsonl'), 'utf8')
     expect(copy).not.toContain('turn-2')
     expect(copy).toContain('turn-1')
-    for (const line of copy.trim().split('\n')) expect(JSON.parse(line).sessionId).toBe(target)
-    expect(() => verifyForkBoundary(copy, source, boundary)).not.toThrow()
+    const copied = copy.trim().split('\n').map((line) => JSON.parse(line))
+    for (const line of copied) expect(line.sessionId).toBe(target)
+    // Each copied message keeps the time it was said, not the time of the fork.
+    expect(copied.filter((line) => line.forkedFrom).map((line) => line.timestamp)).toEqual(sentAt.slice(0, 2))
     await expect(writeBoundedFork(root, '/workspace', source, boundary, target)).rejects.toThrow()
     expect(readFileSync(join(root, target + '.jsonl'), 'utf8')).toBe(copy)
     expect(readFileSync(join(root, source + '.jsonl'), 'utf8')).toBe(original)

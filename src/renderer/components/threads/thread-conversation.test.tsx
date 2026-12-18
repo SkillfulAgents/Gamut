@@ -243,22 +243,51 @@ describe('ThreadConversation', () => {
       expect(input()).toHaveTextContent('and the dates?')
     })
 
-    it('takes a failed reply back into the reply box, and a retry does not create a second thread', async () => {
+    it('takes the next reply while the one before it is still on its way, and sends them in the order written', async () => {
+      let created!: (thread: { id: string }) => void
+      mocks.createThread.mockReturnValue(new Promise((resolve) => { created = resolve }))
+      show({ anchor: personMessage })
+
+      await userEvent.type(input(), 'First{Enter}')
+      await userEvent.type(input(), 'Second{Enter}')
+      // Neither has left: both show, and the reply box is free.
+      expect(screen.getAllByTestId('thread-reply').map((entry) => entry.textContent)).toEqual([expect.stringContaining('First'), expect.stringContaining('Second')])
+      expect(input()).toHaveTextContent('')
+      expect(mocks.send).not.toHaveBeenCalled()
+
+      await act(async () => created({ id: 'child-1' }))
+      await waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(2))
+      expect(mocks.createThread).toHaveBeenCalledOnce()
+      expect([sent(0).content, sent(1).content]).toEqual(['First', 'Second'])
+    })
+
+    it('keeps a reply that did not go in the list, to send again or delete, and a retry does not create a second thread', async () => {
       mocks.send.mockRejectedValueOnce(new Error('Wait for the agent to finish its answer'))
       show()
       await userEvent.type(input(), 'what would it cost?{Enter}')
 
-      await waitFor(() => expect(mocks.send).toHaveBeenCalledOnce())
-      await waitFor(() => expect(screen.queryByTestId('thread-reply')).toBeNull())
-      // The draft as it was written, the agent's chip included: the retry still reaches the agent.
-      expect(within(input()).getByTestId('agent-mention')).toHaveTextContent('@Scout')
-      expect(input()).toHaveTextContent('what would it cost?')
+      const failed = await screen.findByTestId('thread-reply-failed')
+      // The reply box is not touched: it may hold the next reply by now.
+      expect(input()).toHaveTextContent('')
+      expect(screen.getByTestId('thread-reply')).toHaveTextContent('what would it cost?')
 
-      await userEvent.click(sendButton())
+      await userEvent.click(within(failed).getByRole('button', { name: 'Try again' }))
       await waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(2))
       expect(mocks.createThread).toHaveBeenCalledOnce()
+      // As it was written, the agent's chip included: the retry still reaches the agent.
       expect(sent(1)).toMatchObject({ sessionId: 'child-1', content: '@Scout what would it cost?' })
       expect(sent(1)).not.toHaveProperty('shouldQuery')
+      await waitFor(() => expect(screen.queryByTestId('thread-reply-failed')).toBeNull())
+    })
+
+    it('removes a reply that did not go when it is deleted', async () => {
+      mocks.send.mockRejectedValueOnce(new Error('offline'))
+      show({ anchor: personMessage })
+      await userEvent.type(input(), 'never mind{Enter}')
+
+      await userEvent.click(within(await screen.findByTestId('thread-reply-failed')).getByRole('button', { name: 'Delete' }))
+      expect(screen.queryByTestId('thread-reply')).toBeNull()
+      expect(mocks.send).toHaveBeenCalledOnce()
     })
   })
 

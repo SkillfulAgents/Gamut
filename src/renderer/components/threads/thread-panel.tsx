@@ -64,8 +64,9 @@ export function ThreadPanel({ agentSlug, sessionId, target, openDetail }: TrayPa
   const canReply = canUseAgent(agentSlug)
   const navigate = useNavigate()
   const tray = useSessionTray()
+  const threadsTab = () => tray?.snapshot().tabs.find((entry) => entry.kind === 'utility' && entry.id === 'threads')
   const close = () => {
-    const tab = tray?.snapshot().tabs.find((entry) => entry.kind === 'utility' && entry.id === 'threads')
+    const tab = threadsTab()
     if (tab) tray?.close(tab.key)
   }
 
@@ -116,7 +117,7 @@ export function ThreadPanel({ agentSlug, sessionId, target, openDetail }: TrayPa
               }}
               onBlur={(event) => {
                 const name = event.currentTarget.value.trim()
-                if (name && name !== thread?.name) rename.mutate({ sessionId: threadId, agentSlug, name }, { onSuccess: () => void threads.refetch() })
+                if (name && name !== thread?.name) rename.mutate({ sessionId: threadId, agentSlug, name })
                 setEditing(false)
               }}
             />
@@ -166,7 +167,14 @@ export function ThreadPanel({ agentSlug, sessionId, target, openDetail }: TrayPa
           anchorMessageUuid={anchorMessageUuid}
           anchor={anchor}
           canReply={canReply}
-          onThreadCreated={(id) => { if (target.view === 'new') openDetail({ ...target, threadId: id }) }}
+          onThreadCreated={(id) => {
+            // The first reply is sent behind its entry, so this can run after the person went back or opened
+            // another thread. Opening a target selects the tab and shows the drawer: only the tab's target
+            // as it is now says whether this thread is still the one on show.
+            const tab = threadsTab()
+            const shown = tab?.kind === 'utility' ? tab.target as ThreadTarget | null : null
+            if (target.view === 'new' && shown?.view === 'new' && shown.key === target.key) openDetail({ ...shown, threadId: id })
+          }}
           onRead={() => void threads.refetch()}
         />
       )}

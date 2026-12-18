@@ -103,6 +103,11 @@ class MockClaudeProcess extends EventEmitter {
     return this.running
   }
 
+  // Faithful to ClaudeCodeProcess: a CLI that runs holds its transcript.
+  holdsTranscript(): boolean {
+    return this.running
+  }
+
   get slashCommands() {
     return []
   }
@@ -445,6 +450,30 @@ describe('SessionManager idle eviction', () => {
 
     expect(proc.stopCalls).toBe(1)
     expect(manager.hasActiveSession(id)).toBe(true)
+  })
+
+  it('writes a shouldQuery:false append to the transcript of an evicted session, without starting its CLI', async () => {
+    const { id, proc } = await createIdleSession()
+    const transcript = path.join(workDir, '.claude', 'projects', workDir.replace(/[/\\]+/g, '-'), `${id}.jsonl`)
+    fs.mkdirSync(path.dirname(transcript), { recursive: true })
+    fs.writeFileSync(transcript, [
+      { type: 'user', uuid: 'u1', parentUuid: null, isSidechain: false, message: { role: 'user', content: 'hi' } },
+      { type: 'assistant', uuid: 'a1', parentUuid: 'u1', isSidechain: false, cwd: workDir, version: '2.1.336', message: { role: 'assistant', content: [] } },
+    ].map((entry) => JSON.stringify(entry)).join('\n') + '\n')
+    await pastThreshold()
+    await manager.evictIdleSessions()
+    expect(proc.stopCalls).toBe(1)
+
+    await manager.sendMessage(id, 'Maya, can you cover Tuesday?', '11111111-2222-4333-8444-555555555555', { shouldQuery: false })
+
+    // The one send is the session's first message: the append never reached the process.
+    expect(proc.sendMessageCalls).toBe(1)
+    expect(proc.isRunning()).toBe(false)
+    const written = JSON.parse(fs.readFileSync(transcript, 'utf8').trim().split('\n').at(-1)!)
+    expect(written).toMatchObject({
+      type: 'user', uuid: '11111111-2222-4333-8444-555555555555', parentUuid: 'a1', sessionId: id,
+      message: { role: 'user', content: [{ type: 'text', text: 'Maya, can you cover Tuesday?' }] },
+    })
   })
 
   it('waits for the SDK to persist a transcript-only first message and starts idle', async () => {

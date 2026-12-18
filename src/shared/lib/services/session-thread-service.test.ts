@@ -83,7 +83,7 @@ async function parentSession() {
   row('assistant', uuids.answer, 'Ship on Friday.')
   row('user', uuids.later, 'And after that?')
   row('assistant', uuids.laterAnswer, 'Rest.')
-  await actor.sessions.register(id, 'Planning', { model: 'claude-sonnet-5', effort: 'high' })
+  await actor.sessions.register(id, 'Planning', { model: 'claude-sonnet-5', effort: 'high', llmProviderId: 'conn-1' })
   return { id, ...uuids }
 }
 
@@ -106,12 +106,14 @@ describe('a thread on a message of a session', () => {
       .trim().split('\n').map((line) => JSON.parse(line) as { forkedFrom: { messageUuid: string } })
     expect(copy.map((line) => line.forkedFrom.messageUuid)).toEqual([parent.question, parent.answer])
 
-    // No session list holds it; its parent's thread list does, with the parent's model.
+    // No session list holds it; its parent's thread list does, with the parent's model, effort and connection.
     expect((await actor.sessions.list()).map((s) => s.id)).toEqual([parent.id])
     expect((await actor.sessions.summary()).sessionIds).toEqual([parent.id])
     expect(await actor.sessions.metadata(thread.id)).toMatchObject({
-      thread: { parentSessionId: parent.id, anchorMessageUuid: parent.answer }, model: 'claude-sonnet-5', effort: 'high',
+      thread: { parentSessionId: parent.id, anchorMessageUuid: parent.answer }, model: 'claude-sonnet-5', effort: 'high', llmProviderId: 'conn-1',
     })
+    // The first request to the agent names the thread, as a new session's first message does.
+    expect(await actor.sessions.takeDeferredNaming(thread.id)).toBe(true)
     expect(await listSessionThreads(actor, parent.id, 'alice')).toEqual([
       expect.objectContaining({ id: thread.id, anchorMessageUuid: parent.answer, name: 'Ship on Friday.', isActive: false, isAwaitingInput: false, hasUnread: false }),
     ])

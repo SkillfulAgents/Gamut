@@ -1,6 +1,5 @@
-import { memo, useEffect, useMemo, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import { getUserImage } from '@shared/lib/user-profile-schema'
-import { parseSenderPrefix } from '@shared/lib/utils/sender-prefix'
 import { parseUserMessageParts } from '@shared/lib/utils/user-message-parts'
 import type { Mention } from '@shared/lib/utils/mentions'
 import type { ApiMessage, ApiMessageOrBoundary } from '@shared/lib/types/api'
@@ -13,6 +12,7 @@ import { AgentActivityIndicator } from '@renderer/components/messages/agent-acti
 import { draftFromAgentText } from '@renderer/components/messages/composer-chips'
 import { MessageErrorBoundary } from '@renderer/components/messages/message-error-boundary'
 import { NotifyOnlyHint } from '@renderer/components/messages/notify-only-hint'
+import { carriesSend, isSentText, isStreamedTextPersisted } from '@renderer/components/messages/pending-message'
 import { StopSessionDialog } from '@renderer/components/messages/stop-session-dialog'
 import { ToolCallItem } from '@renderer/components/messages/tool-call-item'
 import { TypingAnnouncement, TypingBubble } from '@renderer/components/messages/typing-bubble'
@@ -41,6 +41,8 @@ interface PendingReply extends SentThreadReply {
   uuid?: string
   /** It joined a running turn: the runtime gives it an id of its own. */
   queued?: boolean
+  /** It did not go: the entry offers to send it again. */
+  failed?: boolean
 }
 
 /**
@@ -63,24 +65,14 @@ function isThreadRow(row: ApiMessageOrBoundary): row is ApiMessage {
  */
 function isInTranscript(rows: readonly ApiMessage[], sent: { uuid?: string; text: string; sentAt: number; queued?: boolean }): boolean {
   const { uuid } = sent
-  if (uuid && rows.some((row) => row.id === uuid || row.mergedSendUuids?.includes(uuid))) return true
+  if (uuid && rows.some((row) => carriesSend(row, uuid))) return true
   if (uuid && !sent.queued) return false
   const text = sent.text.trim()
-  return rows.some((row) =>
-    row.type === 'user' &&
-    new Date(row.createdAt).getTime() >= sent.sentAt - 5000 &&
-    parseSenderPrefix(row.content.text.trim()).cleanText.trim() === text)
+  return rows.some((row) => row.type === 'user' && new Date(row.createdAt).getTime() >= sent.sentAt - 5000 && isSentText(row.content.text, text))
 }
 
 /** Another member's reply as the stream announced it, in the terms a sent reply is looked up by. */
 const asSent = (peer: PeerUserMessage) => ({ uuid: peer.uuid, text: peer.content, sentAt: peer.receivedAt, queued: peer.queued })
-
-/** The stream keeps an answer's text until the next answer starts: true once the last answer in the transcript is that text. */
-function isStreamedTextInTranscript(rows: readonly ApiMessage[], streamed: string): boolean {
-  const saved = rows.findLast((row) => row.type === 'assistant')?.content.text.trim()
-  // Either may be the shorter: the stream can lag the saved row or run ahead of it.
-  return !!saved && (saved.startsWith(streamed) || streamed.startsWith(saved))
-}
 
 interface PersonReplyProps {
   /** The transcript row's id, or what stands for it until there is one. */
@@ -161,6 +153,8 @@ export function ThreadConversation({
   const { items: requests } = usePendingRequests(session)
 
   const [pending, setPending] = useState<PendingReply[]>([])
+  const setReply = useCallback((localId: string, change: Partial<PendingReply>) =>
+    setPending((current) => current.map((reply) => (reply.localId === localId ? { ...reply, ...change } : reply))), [])
   // Another member's reply, from the stream, until the transcript holds it. This window's own echo is its pending entry.
   const isOwnEcho = (peer: PeerUserMessage) => !!peer.sender && peer.sender.id === user?.id
   const peers = peerUserMessages.filter((peer) => !isOwnEcho(peer))
@@ -302,8 +296,20 @@ export function ThreadConversation({
                 </div>
               ))}
             {shownPeers.map((peer) => personReply(peer.uuid, peer.content, new Date(peer.receivedAt).toISOString(), peer.sender && { ...peer.sender, name: peer.sender.name ?? peer.sender.email ?? FORMER_MEMBER.name }))}
-            {shownPending.map((reply) => personReply(reply.localId, reply.text, new Date(reply.sentAt).toISOString(), me))}
-            {streamed && !isStreamedTextInTranscript(rows, streamed) && (
+            {shownPending.map((reply) => (
+              <div key={reply.localId}>
+                {personReply(reply.localId, reply.text, new Date(reply.sentAt).toISOString(), me)}
+                {reply.failed && (
+                  <p role="alert" className="mb-2 ml-[54px] text-xs text-destructive" data-testid="thread-reply-failed">
+                    Not sent.{' '}
+                    <button type="button" className="underline" onClick={() => { setReply(reply.localId, { failed: false }); reply.resend() }}>Try again</button>
+                    {' · '}
+                    <button type="button" className="underline" onClick={() => setPending((current) => current.filter((entry) => entry !== reply))}>Delete</button>
+                  </p>
+                )}
+              </div>
+            ))}
+            {streamed && !isStreamedTextPersisted(rows, streamed) && (
               <ThreadEntry agent person={agentPerson} createdAt={new Date()} text={streamed} agentSlug={agentSlug} testId="thread-streaming" />
             )}
             {threadId && <AgentActivityIndicator sessionId={threadId} agentSlug={agentSlug} detached />}
@@ -364,8 +370,8 @@ export function ThreadConversation({
                 setPending((current) => [...current, reply])
                 engageFollow('instant')
               }}
-              onDelivered={(localId, delivered) => setPending((current) => current.map((reply) => (reply.localId === localId ? { ...reply, ...delivered } : reply)))}
-              onFailed={(localId) => setPending((current) => current.filter((reply) => reply.localId !== localId))}
+              onDelivered={setReply}
+              onFailed={(localId) => setReply(localId, { failed: true })}
               onThreadCreated={onThreadCreated}
             />
           </ProviderErrorPlacement>

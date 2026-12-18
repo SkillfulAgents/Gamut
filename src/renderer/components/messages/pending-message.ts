@@ -1,3 +1,6 @@
+import type { ApiMessage, ApiMessageOrBoundary } from '@shared/lib/types/api'
+import { parseSenderPrefix } from '@shared/lib/utils/sender-prefix'
+
 /**
  * Optimistic local copy of a user message that has been POSTed to the server
  * but not yet observed in the persisted transcript.
@@ -24,6 +27,30 @@ export interface PendingMessage {
    */
   queued?: boolean
   sender?: { id: string; name: string; email: string; image?: string | null; avatarColor?: string | null }
+}
+
+/** The transcript entry is this send, or a turn the runtime merged it into. */
+export function carriesSend(item: { id: string; mergedSendUuids?: string[] }, uuid: string): boolean {
+  return item.id === uuid || !!item.mergedSendUuids?.includes(uuid)
+}
+
+/** A transcript entry carries `sent` (trimmed) as typed, or behind the sender prefix a shared agent receives. */
+export function isSentText(transcriptText: string | undefined, sent: string): boolean {
+  const text = transcriptText?.trim() ?? ''
+  return text === sent || parseSenderPrefix(text).cleanText.trim() === sent
+}
+
+/**
+ * Whether the transcript already holds the answer the stream is showing, so it
+ * is not drawn twice: the stream keeps an answer's text until the next starts.
+ */
+export function isStreamedTextPersisted(messages: readonly ApiMessageOrBoundary[] | undefined, streamingMessage: string | null | undefined): boolean {
+  const lastAssistantMessage = messages?.findLast((message): message is ApiMessage => message.type === 'assistant')
+  const persistedText = lastAssistantMessage?.content?.text?.trim()
+  const streamingText = streamingMessage?.trim()
+  // Both must be non-empty to compare. Either may be the shorter: the stream can lag the persisted message or run ahead of it.
+  if (!persistedText || !streamingText) return false
+  return persistedText.startsWith(streamingText) || streamingText.startsWith(persistedText)
 }
 
 /** True for user messages that start a new turn — queued (mid-turn) messages don't end the turn they appear in. */

@@ -275,7 +275,7 @@ import { notificationManager } from '@shared/lib/notifications/notification-mana
 import { markSessionUnread, clearSessionUnread, getSessionIdsMarkedUnread, getSessionIdsMarkedUnreadByAgents } from '@shared/lib/services/session-unread-service'
 import { deleteSessionAndRecords } from '@shared/lib/services/session-deletion'
 import { annotateMessageAuthors } from '@shared/lib/services/message-author-annotation-service'
-import { isHiddenAutomatedSession, isHiddenFromSessionLists, isThreadSession } from '@shared/lib/services/session-visibility'
+import { isHiddenAutomatedSession, isHiddenFromSessionLists } from '@shared/lib/services/session-visibility'
 import { withSessionStatus } from '@shared/lib/session-status'
 import { getInboundXAgentDetails } from '@shared/lib/services/inbound-x-agent-service'
 import { isValidApiScope } from '@shared/lib/proxy/scope-matcher'
@@ -2603,7 +2603,7 @@ agents.get('/:id/sessions/:sessionId/messages', AgentRead(), async (c) => {
     // when the client is already gone.
     c.req.raw.signal.throwIfAborted()
     // A thread shows only what was said in it, here as in its pages.
-    const inThread = isThreadSession(metadata)
+    const inThread = !!metadata?.thread
     const filtered = messages.filter((m) => !('isMeta' in m && m.isMeta) && !(inThread && m.forkedFrom))
     const transformed = transformMessages(filtered)
     // Provider errors, interrupted subagents, open tool calls, then cards and

@@ -2,11 +2,9 @@ import { open, readFile, unlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import { forkSession, type SessionStoreEntry } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
-import { verifyForkBoundary } from './fork-timestamps'
+import { restoreSourceTimestamps } from './fork-timestamps'
 
-const entrySchema = z
-  .object({ type: z.string(), uuid: z.string().optional(), timestamp: z.string().optional() })
-  .loose()
+const entrySchema = z.object({ type: z.string(), uuid: z.string().optional() }).loose()
 
 /**
  * The default SDK store writes a randomly named transcript before it returns
@@ -15,7 +13,7 @@ const entrySchema = z
  * by the host. The SDK still owns message IDs, parent links and fork provenance.
  */
 export async function writeBoundedFork(dir: string, cwd: string, source: string, boundary: string, target: string) {
-  const times = new Map<string, string>()
+  let original = ''
   const copy: string[] = []
   const result = await forkSession(source, {
     dir: cwd,
@@ -24,8 +22,8 @@ export async function writeBoundedFork(dir: string, cwd: string, source: string,
       async load(key) {
         if (key.sessionId !== source || key.subpath) return null
         const entries: SessionStoreEntry[] = []
-        const content = await readFile(join(dir, source + '.jsonl'), 'utf8')
-        for (const line of content.split('\n')) {
+        original = await readFile(join(dir, source + '.jsonl'), 'utf8')
+        for (const line of original.split('\n')) {
           if (!line.trim()) continue
           // A line that does not parse is not part of the conversation: the CLI skips it too.
           let raw: unknown
@@ -34,7 +32,6 @@ export async function writeBoundedFork(dir: string, cwd: string, source: string,
           if (!parsed.success) continue
           const entry = parsed.data
           entries.push(entry)
-          if (entry.uuid && entry.timestamp) times.set(entry.uuid, entry.timestamp)
           // Exclude later bookkeeping too. The parent may be appending a partial line.
           if (entry.uuid === boundary && entry.type === 'assistant') return entries
         }
@@ -42,20 +39,12 @@ export async function writeBoundedFork(dir: string, cwd: string, source: string,
       },
       async append(key, entries) {
         if (key.sessionId === source || key.subpath) throw new Error('Invalid fork destination')
-        for (const entry of entries) {
-          const from = entry.forkedFrom
-          const timestamp =
-            from && typeof from === 'object' && 'messageUuid' in from && typeof from.messageUuid === 'string'
-              ? times.get(from.messageUuid)
-              : undefined
-          copy.push(JSON.stringify({ ...entry, sessionId: target, ...(timestamp ? { timestamp } : {}) }))
-        }
+        for (const entry of entries) copy.push(JSON.stringify({ ...entry, sessionId: target }))
       },
     },
   })
   if (!result.sessionId || !copy.length) throw new Error('Empty SDK fork')
-  const transcript = copy.join('\n') + '\n'
-  verifyForkBoundary(transcript, source, boundary)
+  const transcript = restoreSourceTimestamps(original, copy.join('\n') + '\n')
   const path = join(dir, target + '.jsonl')
   const file = await open(path, 'wx', 0o600)
   try {

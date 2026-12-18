@@ -85,8 +85,8 @@ describe('SessionManager.forkSession', () => {
     expect(persisted.get('src-1')).toEqual(source) // source untouched
   })
 
-  it('refuses to register a bounded fork whose copy it could not verify', async () => {
-    // The SDK double never calls the store, so no verified copy exists.
+  it('refuses to register a bounded fork the SDK wrote no copy for', async () => {
+    // The SDK double never calls the store, so there is no copy to publish.
     sdkFork.mockResolvedValue({ sessionId: 'unverified' })
 
     await expect(manager.forkSession('src-1', { upToMessageId: 'boundary', targetId: 'unverified' })).rejects.toThrow()

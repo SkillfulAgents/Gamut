@@ -4,8 +4,9 @@ import type { JsonlEntry } from '@shared/lib/types/agent'
  * Whether a transcript row was copied into its session by a fork: the SDK
  * stamps every copied line with `forkedFrom`, and no line written afterwards.
  */
-export function isForkCopiedRow(entry: unknown): boolean {
-  return typeof entry === 'object' && entry !== null && !!(entry as { forkedFrom?: unknown }).forkedFrom
+export function isForkCopiedRow(entry: JsonlEntry | undefined): boolean {
+  // A transcript line is parsed, not validated: one holding a bare value is not an object to look in.
+  return typeof entry === 'object' && entry !== null && 'forkedFrom' in entry && !!entry.forkedFrom
 }
 
 /**

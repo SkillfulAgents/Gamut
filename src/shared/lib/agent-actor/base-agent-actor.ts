@@ -24,7 +24,6 @@ import { createMemoryOps } from './memory-ops'
 import { matchesTranscriptQuery } from './transcript-query'
 import { findDeliveredFile, readTranscriptView } from '@shared/lib/services/x-agent-transcript-view'
 import { findThreadForkBoundary } from '@shared/lib/services/thread-fork-boundary'
-import { isThreadSession } from '@shared/lib/services/session-visibility'
 import { createSessionDelivery, notAcceptedError, type SessionDelivery } from './delivery'
 import { MessageNotAcceptedError } from '@shared/lib/container/message-dispatch-error'
 import { createAgentState, releaseAgentState, releaseSessionState, settleStoppedSession, type AgentState, type AgentStateHooks } from './agent-state'
@@ -515,7 +514,7 @@ function createMessageOps(
   const live = state.sessions
   // A thread's reads leave out what its fork copied from the parent; its index entry says it is one.
   const threadReads = async (sessionId: string) =>
-    isThreadSession(await sessionService.getSessionMetadata(store, sessionId)) ? { thread: true } : {}
+    (await sessionService.getSessionMetadata(store, sessionId))?.thread ? { thread: true } : {}
   return {
     deliver: (request) => delivery.deliver(request),
     // A message held while the session recovers never reached the container.

@@ -27,6 +27,7 @@ import { knownPreloadToolsets } from './preload-toolsets';
 import { writeBoundedFork } from './bounded-fork';
 import { restoreSourceTimestamps } from './fork-timestamps';
 import { writeFileAtomic } from './atomic-file';
+import { appendUserEntry } from './transcript-append';
 
 interface SessionData {
   session: Session;
@@ -1141,6 +1142,17 @@ export class SessionManager extends EventEmitter {
       persisted.webFetchProvider = options.webProviders.webFetchProvider;
     }
     this.persistence.updateSession(sessionId, persisted);
+
+    // One rule for who writes a message that asks nothing of the agent: a
+    // running CLI holds the transcript and writes it; with none running it is
+    // written here, with nothing awaited between the look and the write.
+    // Starting a CLI to write one line would make people wait on the agent to
+    // talk to each other.
+    if (options?.shouldQuery === false && !sessionData.process.holdsTranscript()) {
+      const { workingDirectory, claudeSessionId } = this.persistence.getSession(sessionId)!;
+      appendUserEntry(`${this.projectDir(workingDirectory)}/${claudeSessionId}.jsonl`, claudeSessionId, content, uuid);
+      return;
+    }
 
     // Send to Claude Code process (messages are stored via handleMessage)
     await sessionData.process.sendMessage(content, uuid, options);

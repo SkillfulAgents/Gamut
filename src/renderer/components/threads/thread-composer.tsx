@@ -28,6 +28,8 @@ export interface SentThreadReply {
   /** What was sent, as the transcript will hold it. */
   text: string
   sentAt: number
+  /** Sends it again, after it failed. */
+  resend: () => void
 }
 
 interface ThreadComposerProps {
@@ -46,6 +48,7 @@ interface ThreadComposerProps {
   onSent: (reply: SentThreadReply) => void
   /** The server took it: `uuid` is the transcript row it becomes, `queued` whether it joined a running turn. */
   onDelivered: (localId: string, delivered: { uuid: string; queued: boolean }) => void
+  /** It did not go. The entry stays, to be sent again or removed: the reply box may hold the next reply by now. */
   onFailed: (localId: string) => void
   onThreadCreated: (threadId: string) => void
 }
@@ -86,10 +89,36 @@ export function ThreadComposer({
   const createThread = useCreateThread()
   const uploadFile = useUploadFile()
   const uploadFolder = useUploadFolder()
-  // Kept for a retry: a send that failed after its thread was created must not create another.
-  const createdThreadId = useRef<string | null>(null)
-  // This window asked the agent in: a plain reply sent before the thread list says so still reaches it.
-  const askedAgentHere = useRef(false)
+  // The thread the replies go to: created by the first of them, and by no other.
+  const sendsTo = useRef(threadId)
+  if (threadId) sendsTo.current = threadId
+  // The agent takes plain replies: the thread list says so, or this window asked it in before the list caught up.
+  const agentTakesReplies = useRef(agentJoined)
+  if (agentJoined) agentTakesReplies.current = true
+  // Replies leave one at a time, in the order written. The reply box never waits for them.
+  const outbox = useRef<Promise<void>>(Promise.resolve())
+  const send = (localId: string, content: string, toAgent: 'asked' | 'unless-opted-out' | 'never') => {
+    outbox.current = outbox.current.then(async () => {
+      // Decided as it leaves: the reply before it may have been the one that asked the agent in.
+      const askedAgent = toAgent === 'asked' || (toAgent === 'unless-opted-out' && agentTakesReplies.current)
+      try {
+        const isNewThread = !sendsTo.current
+        const sentTo = sendsTo.current ??= (await createThread.mutateAsync({ agentSlug, parentSessionId, anchorMessageUuid })).id
+        if (isNewThread) onThreadCreated(sentTo)
+        const result = await sendMessage.mutateAsync({ sessionId: sentTo, agentSlug, content, ...(askedAgent ? {} : { shouldQuery: false }) })
+        if (askedAgent) agentTakesReplies.current = true
+        onDelivered(localId, { uuid: result.uuid, queued: result.queued })
+        track('message_sent', {
+          origin: 'user', input_mode: 'text',
+          session_id: sentTo, credential_source: result.credentialSource ?? 'unknown',
+          notify_only: !askedAgent,
+        })
+      } catch {
+        // The mutation's own error toast says why, in the server's words.
+        onFailed(localId)
+      }
+    })
+  }
 
   const suggested = suggestAgent && agentName ? formatChipMarker({ kind: 'agent', referent: agentSlug, label: agentName }) : ''
   // Read once, as the composer reads its draft: the suggestion stands in only for a draft that was never touched.
@@ -114,33 +143,17 @@ export function ThreadComposer({
       const chip = registeredChip([marker, kind, referent, label])
       return isThreadAgent(chip, agentSlug, agentsRef.current) ? `@${chip!.label}` : marker
     }), [agentSlug]),
+    // Resolves at once: the entry shows before any request, and the reply box is free for the next reply.
     onSubmit: async (content, { silent, text }) => {
       // Structural: the agent's chip is in the draft. Its name typed as text addresses no one.
       const addressesAgent = chipsIn(text).some((chip) => isThreadAgent(chip, agentSlug, agentsRef.current))
-      const askedAgent = !silent && (agentJoined || askedAgentHere.current || addressesAgent)
+      const toAgent = silent ? 'never' : addressesAgent ? 'asked' : 'unless-opted-out'
       const localId = crypto.randomUUID()
-      // Shown before any request: creating the thread and sending run behind the entry.
-      onSent({ localId, text: content, sentAt: Date.now() })
-      try {
-        const sentTo = threadId ?? (createdThreadId.current ??= (await createThread.mutateAsync({ agentSlug, parentSessionId, anchorMessageUuid })).id)
-        const result = await sendMessage.mutateAsync({ sessionId: sentTo, agentSlug, content, ...(askedAgent ? {} : { shouldQuery: false }) })
-        if (askedAgent) askedAgentHere.current = true
-        drafts.update(draftKey, { threadMentionDismissed: undefined })
-        if (!threadId) onThreadCreated(sentTo)
-        onDelivered(localId, { uuid: result.uuid, queued: result.queued })
-        track('message_sent', {
-          origin: 'user', input_mode: 'text',
-          session_id: sentTo, credential_source: result.credentialSource ?? 'unknown',
-          notify_only: !askedAgent,
-        })
-      } catch (error) {
-        // The entry goes, the composer takes the draft back (the hook restores it), and the
-        // mutation's own error toast says why in the server's words.
-        onFailed(localId)
-        throw error
-      }
+      onSent({ localId, text: content, sentAt: Date.now(), resend: () => send(localId, content, toAgent) })
+      drafts.update(draftKey, { threadMentionDismissed: undefined })
+      send(localId, content, toAgent)
     },
-    submitDisabled: createThread.isPending || sendMessage.isPending || isOffline || !isRuntimeReady,
+    submitDisabled: isOffline || !isRuntimeReady,
     draftKey,
     initialMessage,
     silentSends: true,
@@ -148,7 +161,6 @@ export function ThreadComposer({
   agentsRef.current = composer.chipContext.agents
   const chipContext = useMemo(() => ({ ...composer.chipContext, thread: true }), [composer.chipContext])
 
-  const isSending = createThread.isPending || sendMessage.isPending || composer.isUploading
   // The suggestion alone says nothing yet.
   const canSend = composer.canSubmit && !(suggested && composer.message.trim() === suggested)
   const notifiesOnly = !!silentOpener(composer.message)
@@ -211,12 +223,12 @@ export function ThreadComposer({
               type="submit"
               size="icon"
               className="ml-1.5 h-7 w-7 [&_svg]:size-3.5"
-              disabled={!canSend || isSending}
+              disabled={!canSend || composer.isUploading}
               aria-label="Send reply"
               title="Send reply"
               data-testid="thread-send-button"
             >
-              {isSending ? <Loader2 className="animate-spin" /> : <ArrowUp />}
+              {composer.isUploading ? <Loader2 className="animate-spin" /> : <ArrowUp />}
             </Button>
           }
           footer={<UploadError error={composer.uploadError} onDismiss={composer.clearUploadError} className="mt-2" />}
