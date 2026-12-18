@@ -13,7 +13,20 @@ vi.mock('../db', () => ({
 }))
 
 import { setMaxBoundParameters } from '../db/bound-parameters'
-import { getDefaultUserSettings, getUserSettings, getUserSettingsForUsers, updateUserSettings } from './user-settings-service'
+import {
+  applyBrowserTimezoneWhenNotChosen,
+  browserTimezoneReportSchema,
+  getDefaultUserSettings,
+  getUserSettings,
+  getUserSettingsForUsers,
+  updateUserSettings,
+} from './user-settings-service'
+
+/** Makes this process's own time zone read as `timeZone`, as it does on a server that runs in it. */
+function serverRunsIn(timeZone: string): void {
+  const resolved = Intl.DateTimeFormat().resolvedOptions()
+  vi.spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions').mockReturnValue({ ...resolved, timeZone })
+}
 
 describe('user-settings-service', () => {
   beforeEach(async () => {
@@ -144,5 +157,94 @@ describe('user-settings-service', () => {
     const updated = await updateUserSettings('u1', { autoCheckUpdates: false })
     expect(updated.theme).toBe('dark') // the intruding write was re-read, not overwritten
     expect(updated.autoCheckUpdates).toBe(false)
+  })
+
+  describe('applyBrowserTimezoneWhenNotChosen', () => {
+    beforeEach(() => serverRunsIn('UTC'))
+    afterEach(() => vi.restoreAllMocks())
+
+    it('gives a person with no settings yet the browser’s zone, not the server’s', async () => {
+      const settings = await applyBrowserTimezoneWhenNotChosen('u1', 'Europe/Berlin')
+
+      expect(settings.timezone).toBe('Europe/Berlin')
+      expect((await getUserSettings('u1')).timezone).toBe('Europe/Berlin')
+    })
+
+    it('replaces a stored zone that is only the server’s own', async () => {
+      // What every first read on Cloud saved before the browser reported its zone.
+      expect((await getUserSettings('u1')).timezone).toBe('UTC')
+
+      const settings = await applyBrowserTimezoneWhenNotChosen('u1', 'America/New_York')
+
+      expect(settings.timezone).toBe('America/New_York')
+      expect((await getUserSettings('u1')).timezone).toBe('America/New_York')
+    })
+
+    it('fills in a stored document that has no zone', async () => {
+      const withoutZone = { ...getDefaultUserSettings(), timezone: undefined }
+      await testDb.insert(schema.userSettings)
+        .values({ userId: 'u1', settings: JSON.stringify(withoutZone), updatedAt: new Date(0) }).run()
+
+      expect((await applyBrowserTimezoneWhenNotChosen('u1', 'Asia/Tokyo')).timezone).toBe('Asia/Tokyo')
+    })
+
+    it('keeps a zone the person chose, which differs from the server’s', async () => {
+      await updateUserSettings('u1', { timezone: 'Asia/Tokyo' })
+      const before = await testDb.select().from(schema.userSettings).all()
+
+      const settings = await applyBrowserTimezoneWhenNotChosen('u1', 'Europe/Berlin')
+
+      expect(settings.timezone).toBe('Asia/Tokyo')
+      expect(await testDb.select().from(schema.userSettings).all()).toEqual(before)
+    })
+
+    it('is set once: a second browser in another zone does not move it', async () => {
+      await applyBrowserTimezoneWhenNotChosen('u1', 'Europe/Berlin')
+
+      expect((await applyBrowserTimezoneWhenNotChosen('u1', 'America/New_York')).timezone).toBe('Europe/Berlin')
+    })
+
+    it('writes nothing when the browser is in the zone already stored', async () => {
+      await getUserSettings('u1')
+      const before = await testDb.select().from(schema.userSettings).all()
+
+      const settings = await applyBrowserTimezoneWhenNotChosen('u1', 'UTC')
+
+      expect(settings.timezone).toBe('UTC')
+      expect(await testDb.select().from(schema.userSettings).all()).toEqual(before)
+    })
+
+    it('keeps the rest of the document', async () => {
+      await updateUserSettings('u1', { theme: 'dark', timezone: 'UTC' })
+
+      const settings = await applyBrowserTimezoneWhenNotChosen('u1', 'Europe/Berlin')
+
+      expect(settings).toEqual({ ...getDefaultUserSettings(), theme: 'dark', timezone: 'Europe/Berlin' })
+    })
+
+    it('does not undo a choice the person makes at the same moment', async () => {
+      await getUserSettings('u1')
+
+      await Promise.all([
+        updateUserSettings('u1', { timezone: 'Asia/Tokyo' }),
+        applyBrowserTimezoneWhenNotChosen('u1', 'Europe/Berlin'),
+      ])
+
+      expect((await getUserSettings('u1')).timezone).toBe('Asia/Tokyo')
+    })
+  })
+
+  describe('browserTimezoneReportSchema', () => {
+    it('takes the IANA zones the runtime knows', () => {
+      for (const timezone of ['Europe/Berlin', 'America/Argentina/Buenos_Aires', 'UTC', 'Asia/Calcutta']) {
+        expect(browserTimezoneReportSchema.safeParse({ timezone }).success, timezone).toBe(true)
+      }
+    })
+
+    it('refuses anything else', () => {
+      for (const body of [{ timezone: 'Mars/Olympus_Mons' }, { timezone: '+01:00' }, { timezone: '-08:00' }, { timezone: '' }, { timezone: 42 }, {}, null, 'Europe/Berlin']) {
+        expect(browserTimezoneReportSchema.safeParse(body).success, JSON.stringify(body)).toBe(false)
+      }
+    })
   })
 })
