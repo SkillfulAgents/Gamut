@@ -9,7 +9,6 @@ import * as path from 'path'
 import { z } from 'zod'
 import { ContainerNotFoundError, type InterruptSessionOptions, type InterruptSessionResult } from './types'
 import type {
-  BoundedFork,
   ContainerClient,
   ContainerConfig,
   ContainerInfo,
@@ -3958,20 +3957,21 @@ West</textarea></label>
    * SDK does (fresh uuids, parent chain remapped, `forkedFrom` backlink on
    * every line) and register a cold session so the fork is sendable.
    */
-  async forkSession(sessionId: string, bounded?: BoundedFork): Promise<{ id: string } | null> {
+  async forkSession(sessionId: string, upToMessageId?: string): Promise<{ id: string } | null> {
     const source = this.sessions.get(sessionId)
     if (!source) throw new ContainerNotFoundError('Session not found')
 
     const agentSlug = this.config.agentId
     const sourcePath = getSessionJsonlPath(agentSlug, sessionId)
-    const newId = bounded?.targetId ?? `session_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`
+    const newId = `session_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`
     const entries = (await readJsonlFile(sourcePath)).flatMap((raw) => {
       const parsed = mockJsonlLineSchema.safeParse(raw)
       return parsed.success ? [parsed.data] : []
     })
-    if (bounded) {
-      const last = entries.findIndex((entry) => entry.uuid === bounded.upToMessageId)
-      if (last === -1) throw new Error('The requested answer is no longer available')
+    if (upToMessageId) {
+      const last = entries.findIndex((entry) => entry.uuid === upToMessageId)
+      // As the real container answers it: the SDK's "not found" reads as a session that is gone.
+      if (last === -1) throw new ContainerNotFoundError(`Message ${upToMessageId} not found in session ${sessionId}`)
       entries.length = last + 1
     }
     // Two passes, like the SDK: assign fresh ids, then rewrite parent links.

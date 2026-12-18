@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   send: vi.fn(),
   createThread: vi.fn(),
   interrupt: vi.fn(),
+  removePeer: vi.fn(),
 }))
 
 vi.mock('@renderer/hooks/use-messages', () => ({
@@ -29,8 +30,8 @@ vi.mock('@renderer/hooks/use-messages', () => ({
   useUploadFolder: () => ({ mutateAsync: vi.fn() }),
   useInterruptSession: () => ({ mutate: mocks.interrupt, isPending: false }),
 }))
-vi.mock('@renderer/hooks/use-message-stream', () => ({ useMessageStream: () => mocks.stream, removePeerUserMessage: vi.fn(), consumeDiscardedCommand: vi.fn() }))
-vi.mock('@renderer/hooks/use-session-threads', () => ({ useCreateThread: () => ({ mutateAsync: mocks.createThread, isPending: false }) }))
+vi.mock('@renderer/hooks/use-message-stream', () => ({ useMessageStream: () => mocks.stream, removePeerUserMessage: mocks.removePeer, consumeDiscardedCommand: vi.fn() }))
+vi.mock('@renderer/hooks/use-session-threads', () => ({ useCreateThread: () => ({ mutateAsync: mocks.createThread, isPending: false }), useThreadOnShow: vi.fn() }))
 vi.mock('@renderer/hooks/use-sessions', () => ({ useSetSessionMarkedUnread: () => ({ mutateAsync: vi.fn() }) }))
 vi.mock('@renderer/hooks/use-notifications', () => ({ useMarkSessionNotificationsRead: () => ({ mutateAsync: vi.fn() }) }))
 vi.mock('@renderer/hooks/use-secrets', () => ({ useAgentSecrets: () => ({ data: [] }) }))
@@ -227,6 +228,90 @@ describe('ThreadConversation', () => {
       view.rerender(conversation({ threadId: 'child-1', agentJoined: true }))
       await waitFor(() => expect(screen.getByTestId('thread-replies').querySelector('[data-message-id="uuid-1"]')).not.toBeNull())
       expect(screen.getAllByTestId('thread-reply')).toHaveLength(1)
+    })
+
+    describe('until the transcript holds it', () => {
+      /** A row of the thread's transcript, stamped by a server whose clock this window knows nothing of. */
+      const row = (id: string, text: string, createdAt: Date): ApiMessage => ({ id, type: 'user', content: { text }, toolCalls: [], createdAt })
+      const never = new Promise<never>(() => {})
+      const anHourAgo = () => new Date(Date.now() - 3_600_000)
+      const inAnHour = () => new Date(Date.now() + 3_600_000)
+      /** What the list shows, by the id each entry stands under: a transcript row's, or a waiting reply's own. */
+      const entries = () => [...screen.getByTestId('thread-replies').querySelectorAll<HTMLElement>('[data-message-id]')].map((entry) => entry.dataset.messageId)
+      const shows = async (view: ReturnType<typeof show>, transcript: ApiMessage[]) => {
+        mocks.transcripts['child-1'] = transcript
+        view.rerender(conversation({ threadId: 'child-1', agentJoined: true }))
+        // Once more after the list has settled: what a row was found to be must hold from one render to the next.
+        await act(async () => {})
+        view.rerender(conversation({ threadId: 'child-1', agentJoined: true }))
+      }
+
+      it.each<{ case: string; delivered: unknown[] }>([
+        { case: 'that joined a running turn, so neither row has the id its reply was given', delivered: [{ success: true, uuid: 'uuid-1', queued: true }, { success: true, uuid: 'uuid-2', queued: true }] },
+        { case: 'the second still on its way when the row of the first lands', delivered: [{ success: true, uuid: 'row-1', queued: false }, never] },
+        { case: 'neither answered yet', delivered: [never] },
+      ])('keeps two identical replies as two entries until each has a row of its own: $case', async ({ delivered }) => {
+        mocks.transcripts['child-1'] = []
+        mocks.send.mockReset()
+        for (const result of delivered) mocks.send.mockReturnValueOnce(result)
+        const view = show({ threadId: 'child-1', agentJoined: true })
+        await userEvent.type(input(), 'ok{Enter}')
+        await userEvent.type(input(), 'ok{Enter}')
+        await waitFor(() => expect(mocks.send).toHaveBeenCalledTimes(delivered.length))
+        expect(entries()).toHaveLength(2)
+
+        await shows(view, [row('row-1', 'ok', inAnHour())])
+        expect(entries()).toHaveLength(2)
+        expect(entries()[0]).toBe('row-1')
+
+        await shows(view, [row('row-1', 'ok', inAnHour()), row('row-2', 'ok', inAnHour())])
+        expect(entries()).toEqual(['row-1', 'row-2'])
+      })
+
+      it('is not taken for a row that was there when it was sent, whatever time the row says', async () => {
+        mocks.transcripts['child-1'] = [row('earlier', 'ok', inAnHour())]
+        mocks.send.mockReturnValue(never)
+        const view = show({ threadId: 'child-1', agentJoined: true })
+        await userEvent.type(input(), 'ok{Enter}')
+        expect(entries()).toHaveLength(2)
+
+        await shows(view, [row('earlier', 'ok', inAnHour())])
+        expect(entries()).toHaveLength(2)
+
+        await shows(view, [row('earlier', 'ok', inAnHour()), row('row-1', 'ok', inAnHour())])
+        expect(entries()).toEqual(['earlier', 'row-1'])
+      })
+
+      it('gives way to its row when the server\'s clock is behind this window\'s', async () => {
+        mocks.transcripts['child-1'] = []
+        mocks.send.mockResolvedValue({ success: true, uuid: 'uuid-1', queued: true })
+        const view = show({ threadId: 'child-1', agentJoined: true })
+        await userEvent.type(input(), 'ok{Enter}')
+        await waitFor(() => expect(mocks.send).toHaveBeenCalled())
+
+        await shows(view, [row('row-1', 'ok', anHourAgo())])
+        expect(entries()).toEqual(['row-1'])
+      })
+
+      it('holds for another member\'s reply too: a later row is it, an earlier one is not, and its row is not also this window\'s reply', async () => {
+        const maya = { id: 'maya-id', name: 'Maya', email: 'maya@example.test' }
+        mocks.transcripts['child-1'] = [row('earlier', 'ok', inAnHour())]
+        mocks.stream = { ...mocks.stream, peerUserMessages: [{ uuid: 'peer-1', content: 'ok', sender: maya, queued: true, receivedAt: Date.now() }] }
+        mocks.send.mockReturnValue(never)
+        const view = show({ threadId: 'child-1', agentJoined: true })
+        expect(entries()).toEqual(['earlier', 'peer-1'])
+        await userEvent.type(input(), 'ok{Enter}')
+        expect(entries()).toHaveLength(3)
+        expect(mocks.removePeer).not.toHaveBeenCalled()
+
+        // One new row for two waiting replies: it is one of them, and the other waits on.
+        await shows(view, [row('earlier', 'ok', inAnHour()), row('row-1', 'ok', anHourAgo())])
+        expect(entries()).toEqual(['earlier', 'row-1', 'peer-1'])
+        expect(mocks.removePeer).not.toHaveBeenCalled()
+
+        await shows(view, [row('earlier', 'ok', inAnHour()), row('row-1', 'ok', anHourAgo()), row('row-2', 'ok', anHourAgo())])
+        expect(mocks.removePeer).toHaveBeenCalledWith('child-1', 'peer-1')
+      })
     })
 
     it('takes back a reply the runtime dropped with the turn it had joined', async () => {

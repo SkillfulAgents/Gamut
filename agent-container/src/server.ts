@@ -13,7 +13,7 @@ import { CreateSessionRequest, SendMessageRequest } from './types';
 import { agentCapabilityPoliciesSchema, speedLevelSchema } from './capability-policies';
 import { messageContextSchema } from './session-context';
 import { globalInstructionsSchema } from './global-instructions';
-import { boundedForkSchema, sessionWebProvidersSchema, type BoundedFork } from './session-persistence-schema';
+import { boundedForkSchema, sessionWebProvidersSchema } from './session-persistence-schema';
 import type { UUID } from 'crypto';
 import * as http from 'http';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -281,14 +281,14 @@ app.post('/sessions/:id/interrupt', async (c) => {
 app.post('/sessions/:id/fork-through', async (c) => {
   const body = boundedForkSchema.safeParse(await c.req.json().catch(() => null));
   if (!body.success) return c.json({ error: 'Invalid fork options' }, 400);
-  return forkSessionResponse(c, c.req.param('id'), body.data);
+  return forkSessionResponse(c, c.req.param('id'), body.data.upToMessageId);
 });
 
 app.post('/sessions/:id/fork', (c) => forkSessionResponse(c, c.req.param('id')));
 
-async function forkSessionResponse(c: Context, sessionId: string, bounded?: BoundedFork) {
+async function forkSessionResponse(c: Context, sessionId: string, upToMessageId?: string) {
   try {
-    const id = await sessionManager.forkSession(sessionId, bounded);
+    const id = await sessionManager.forkSession(sessionId, upToMessageId);
     if (!id) {
       return c.json({ error: 'Session not found' }, 404);
     }

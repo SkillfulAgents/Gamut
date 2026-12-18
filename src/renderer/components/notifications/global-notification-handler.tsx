@@ -31,6 +31,7 @@ import { useNavigate } from '@tanstack/react-router'
 import { useUser } from '@renderer/context/user-context'
 import { useUnreadNotificationCount } from '@renderer/hooks/use-notifications'
 import { usePlatformUnreadCount } from '@renderer/hooks/use-platform-notifications'
+import { invalidateThreadListOf, isThreadOnShow } from '@renderer/hooks/use-session-threads'
 import { useUserSettings } from '@renderer/hooks/use-user-settings'
 import { WEBHOOK_RELAY_QUERY_KEY } from '@renderer/hooks/use-webhook-relay'
 import { VOICE_CONNECTIONS_QUERY_KEY } from '@renderer/hooks/use-voice-connections'
@@ -398,6 +399,7 @@ export function GlobalNotificationHandler() {
             } else {
               noteNotificationChange(queryClient, typeof data.agentSlug === 'string' ? data.agentSlug : undefined)
               queryClient.invalidateQueries({ queryKey: ['notifications'] })
+              if (typeof data.sessionId === 'string') invalidateThreadListOf(queryClient, data.sessionId)
             }
             // Refresh sessions so unread indicators update in sidebar. In the
             // batch: a completion lands just after its session_idle, which
@@ -420,7 +422,9 @@ export function GlobalNotificationHandler() {
             if (agentSlug && !canAccessAgentRef.current(agentSlug)) break
 
             const notificationSessionId = data.sessionId as string | undefined
+            // On screen: the session of the page, or a thread of it open in the drawer.
             const isViewingNotificationSession = notificationSessionId === selectedSessionIdRef.current
+              || (!!notificationSessionId && isThreadOnShow(notificationSessionId))
             const isTabVisible = document.visibilityState === 'visible'
 
             const notificationType = data.notificationType as string | undefined

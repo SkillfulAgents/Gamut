@@ -2597,14 +2597,12 @@ agents.get('/:id/sessions/:sessionId/messages', AgentRead(), async (c) => {
       )
     }
 
-    const [messages, metadata] = await Promise.all([actor.messages.withCompact(sessionId), actor.sessions.metadata(sessionId)])
+    const messages = await actor.messages.withCompact(sessionId)
     // The legacy full read above predates abort support (reworked wholesale by
     // the streaming-page follow-up); at least skip transform + serialization
     // when the client is already gone.
     c.req.raw.signal.throwIfAborted()
-    // A thread shows only what was said in it, here as in its pages.
-    const inThread = !!metadata?.thread
-    const filtered = messages.filter((m) => !('isMeta' in m && m.isMeta) && !(inThread && m.forkedFrom))
+    const filtered = messages.filter((m) => !('isMeta' in m && m.isMeta))
     const transformed = transformMessages(filtered)
     // Provider errors, interrupted subagents, open tool calls, then cards and
     // senders: the whole transcript is here, so the author rows are read by

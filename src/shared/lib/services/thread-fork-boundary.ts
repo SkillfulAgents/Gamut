@@ -1,14 +1,15 @@
 /**
  * Where a thread's copy of its parent session ends.
  *
- * A thread is a fork of the parent through the end of the turn that holds the
- * message it is about, so the agent's last context in the thread is that
- * message. Pure and import-light: the agent's actor runs it over the parent's
- * transcript as it streams, and stops reading at the boundary.
+ * A thread is a fork of the parent through the turn that holds the message it
+ * is about, so the agent's last context in the thread is that message. Pure
+ * and import-light: the agent's actor runs it over the parent's transcript as
+ * it streams, and stops reading at the end of that turn.
  */
 import { z } from 'zod'
 import { stripMarkdownPreview } from '@shared/lib/markdown-preview'
 import type { JsonlMessageEntry, JsonlSystemEntry } from '@shared/lib/types/agent'
+import { isToolResultOnlyMessage } from '@shared/lib/utils/message-transform'
 import { SYNTHETIC_MODEL } from '@shared/lib/utils/synthetic-message'
 import { userRequestText } from '@shared/lib/utils/user-request-text'
 
@@ -18,11 +19,16 @@ export type ThreadBoundaryEntry =
   | (JsonlMessageEntry & { isMeta?: boolean; isSidechain?: boolean })
 
 export type ThreadForkBoundary =
-  /** Fork through `upToMessageId`, a transcript uuid of an assistant row. `anchorText` names the thread. */
-  | { kind: 'found'; upToMessageId: string; anchorText: string }
+  /**
+   * Fork through `upToMessageId`, a transcript uuid. `anchorText` names the thread.
+   * `endsAtUnansweredRequest`: the copy ends at the anchor inside a turn the
+   * agent was asked for and has not finished, so nothing in the copy says the
+   * request is already being carried out.
+   */
+  | { kind: 'found'; upToMessageId: string; anchorText: string; endsAtUnansweredRequest: boolean }
   /** The message is not in the session. */
   | { kind: 'anchor-missing' }
-  /** No finished answer to fork through yet: the anchor's answer is still being written, or none ever finished. */
+  /** The message's turn has not finished, and the copy cannot end with the message itself. */
   | { kind: 'not-ready' }
 
 const ANCHOR_TEXT_MAX = 80
@@ -42,70 +48,77 @@ function shortened(text: string): string {
   return line.length <= ANCHOR_TEXT_MAX ? line : `${line.slice(0, ANCHOR_TEXT_MAX - 1).trimEnd()}…`
 }
 
+type MessageRow = Exclude<ThreadBoundaryEntry, JsonlSystemEntry>
+
 /**
- * The rule, in one pass over the transcript:
+ * A message someone sent, in the row the CLI wrote for it. Not a tool's
+ * result, a note the CLI adds or a compaction summary; and not a message
+ * queued into a running turn, which the CLI keeps under another id.
+ */
+function isSentMessage(row: MessageRow): boolean {
+  return row.type === 'user' && !row.isQueuedCommand && !row.isMeta && !row.isCompactSummary && !isToolResultOnlyMessage(row)
+}
+
+/** A sent message that asks the agent for a turn. One written for people only asks for none, so it ends none either. */
+function startsTurn(row: MessageRow): boolean {
+  return isSentMessage(row) && !row.queueTranscriptOnly
+}
+
+/** An answer that ended its turn. One cut short by a stop, a crash or an error never has such a row. */
+function finishesTurn(row: MessageRow): boolean {
+  return row.type === 'assistant' &&
+    row.message.stop_reason === 'end_turn' &&
+    !row.isMeta && !row.error && !row.isApiErrorMessage && row.message.model !== SYNTHETIC_MODEL
+}
+
+/**
+ * The rule, in one pass over the transcript, looking only at the turn that
+ * holds the anchor:
  *
- * - A safe boundary is an assistant row that ended its turn (`end_turn`) with
- *   no tool call unanswered. A fork that ends anywhere else resumes into a
- *   half-finished turn.
- * - Use the first safe boundary at or after the anchor, through the last row
- *   of that answer (the CLI writes an answer's blocks as rows of their own).
- * - With none, use the latest one before the anchor: the anchor's turn was
- *   stopped or failed, and the copy ends before it.
- * - With none at all, or while the anchor is an answer of a turn still
- *   running, there is nothing to fork through yet.
+ * - The turn finished: the copy ends with the last row of the answer that
+ *   ended it (the CLI writes an answer's blocks as rows of their own).
+ * - It has not (running, stopped or failed) and the anchor is a message
+ *   someone sent, the prompt that started it or one for people only: the copy
+ *   ends with that message.
+ * - Anything else is refused: a copy that ended inside an unfinished turn
+ *   would resume into half an answer.
+ *
+ * A later turn never decides: the copy would hold what was said after the
+ * message.
  */
 export async function findThreadForkBoundary(
   entries: AsyncIterable<ThreadBoundaryEntry> | Iterable<ThreadBoundaryEntry>,
   anchorMessageUuid: string,
-  options: { sessionIsRunning: boolean },
 ): Promise<ThreadForkBoundary> {
-  const unanswered = new Set<string>()
-  let before: string | undefined
-  let after: { uuid: string; messageId: string | undefined } | undefined
-  let anchor: { type: 'user' | 'assistant'; messageId: string | undefined } | undefined
+  let anchor: { messageId: string | undefined; sentRow: string | undefined } | undefined
+  let turnEnd: { uuid: string; messageId: string | undefined } | undefined
   let anchorText = ''
+  // As of the anchor: whether the agent was asked for a turn that no answer has ended.
+  let requestOpen = false
 
   for await (const row of entries) {
-    if (row.type === 'system') {
-      // What follows a compaction starts from its summary: a call left open before it is not part of that context.
-      if (row.subtype === 'compact_boundary') unanswered.clear()
-      continue
-    }
-    if (row.isSidechain) continue
+    if (row.type === 'system' || row.isSidechain) continue
     const messageId = row.type === 'assistant' ? row.message.id : undefined
-    // The answer is complete once another answer or a new prompt follows it;
-    // a message queued while it was written can sit between its rows.
-    if (after && (row.type === 'assistant' ? messageId !== after.messageId || !messageId : !row.isQueuedCommand)) break
-
-    if (Array.isArray(row.message.content)) {
-      for (const block of row.message.content) {
-        if (block.type === 'tool_use') unanswered.add(block.id)
-        if (block.type === 'tool_result') unanswered.delete(block.tool_use_id)
-      }
-    }
-
     // Several sends delivered as one user turn share a row: any of their ids names it.
     const isAnchorRow = row.uuid === anchorMessageUuid || !!row.mergedSendUuids?.includes(anchorMessageUuid)
-    if (!anchor && isAnchorRow) anchor = { type: row.type, messageId }
+    if (!anchor) {
+      if (startsTurn(row)) requestOpen = true
+      else if (finishesTurn(row)) requestOpen = false
+      if (!isAnchorRow) continue
+      anchor = { messageId, sentRow: isSentMessage(row) ? row.uuid : undefined }
+    } else if (row.type === 'user' ? startsTurn(row) : turnEnd && (messageId !== turnEnd.messageId || !messageId)) {
+      // The turn is over at the next prompt, and its answer at the next answer.
+      break
+    }
     // The message list shows an answer under its first row, which may hold no text of its own.
-    const ofAnchor = anchor && (isAnchorRow || (messageId !== undefined && messageId === anchor.messageId))
+    const ofAnchor = isAnchorRow || (messageId !== undefined && messageId === anchor.messageId)
     if (ofAnchor && anchorText.length < ANCHOR_TEXT_MAX) anchorText += rowText(row)
-
-    const safe =
-      row.type === 'assistant' &&
-      row.message.stop_reason === 'end_turn' &&
-      unanswered.size === 0 &&
-      !row.isMeta && !row.error && !row.isApiErrorMessage && row.message.model !== SYNTHETIC_MODEL &&
-      transcriptUuid.safeParse(row.uuid).success
-    if (!safe) continue
-    if (anchor) after = { uuid: row.uuid, messageId }
-    else before = row.uuid
+    if (finishesTurn(row)) turnEnd = { uuid: row.uuid, messageId }
   }
 
   if (!anchor) return { kind: 'anchor-missing' }
-  const found = (upToMessageId: string): ThreadForkBoundary => ({ kind: 'found', upToMessageId, anchorText: shortened(anchorText) })
-  if (after) return found(after.uuid)
-  if (anchor.type === 'assistant' && options.sessionIsRunning) return { kind: 'not-ready' }
-  return before ? found(before) : { kind: 'not-ready' }
+  const upToMessageId = turnEnd?.uuid ?? anchor.sentRow
+  if (!upToMessageId || !transcriptUuid.safeParse(upToMessageId).success) return { kind: 'not-ready' }
+  // Not a message for people only that was sent after the last answer: it leaves no request open.
+  return { kind: 'found', upToMessageId, anchorText: shortened(anchorText), endsAtUnansweredRequest: !turnEnd && requestOpen }
 }

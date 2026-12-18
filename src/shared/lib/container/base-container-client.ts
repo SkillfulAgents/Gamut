@@ -12,7 +12,6 @@ import * as fs from 'fs'
 import os from 'os'
 import net from 'net'
 import type {
-  BoundedFork,
   ContainerClient,
   ContainerConfig,
   ContainerInfo,
@@ -1882,12 +1881,12 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
     return contextBreakdownResponseSchema.parse(await response.json())
   }
 
-  async forkSession(sessionId: string, bounded?: BoundedFork): Promise<{ id: string } | null> {
-    const response = bounded
+  async forkSession(sessionId: string, upToMessageId?: string): Promise<{ id: string } | null> {
+    const response = upToMessageId
       ? await this.fetch(`/sessions/${sessionId}/fork-through`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(bounded),
+          body: JSON.stringify({ upToMessageId }),
         })
       : await this.fetch(`/sessions/${sessionId}/fork`, { method: 'POST' })
     if (response.status === 404) {

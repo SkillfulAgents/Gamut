@@ -1,4 +1,5 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useEffect } from 'react'
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { apiFetch } from '@renderer/lib/api'
 import { readHttpError } from '@renderer/lib/http-error'
 import { createdThreadSchema, sessionThreadListSchema, type CreatedThread, type SessionThread } from './session-threads-schema'
@@ -20,6 +21,31 @@ export function useSessionThreads(agentSlug: string, parentSessionId: string | n
     },
     enabled: !!parentSessionId,
   })
+}
+
+/**
+ * Refetches the list that holds this thread, when a notification for it arrives. The list is read
+ * at the turn's end, before the notification exists, so its `hasUnread` would stay behind.
+ */
+export function invalidateThreadListOf(queryClient: QueryClient, threadId: string) {
+  void queryClient.invalidateQueries({
+    queryKey: ['session-threads'],
+    predicate: (query) => !!(query.state.data as SessionThread[] | undefined)?.some((thread) => thread.id === threadId),
+  })
+}
+
+const threadsOnShow = new Set<string>()
+
+/** The drawer is showing this thread. It is on screen then, as the session of the page is, though the URL names only that one. */
+export const isThreadOnShow = (threadId: string) => threadsOnShow.has(threadId)
+
+/** Says a thread is on show for as long as its conversation is mounted. */
+export function useThreadOnShow(threadId: string | null) {
+  useEffect(() => {
+    if (!threadId) return
+    threadsOnShow.add(threadId)
+    return () => { threadsOnShow.delete(threadId) }
+  }, [threadId])
 }
 
 /** Forks the child session a thread is. The server's reason for a refusal (the answer is still being written) is the error's message. */

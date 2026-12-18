@@ -329,13 +329,15 @@ export class LiveSessions {
       this.deps.host.send('computerUseTurnEnded', { sessionId })
       this.notifyThreadParent(sessionId)
     }
+    if (event.type === 'session_active') this.notifyThreadParent(sessionId)
   }
 
   /**
-   * A thread changed in a way its parent's thread list shows (a turn ended,
-   * a rename): the parent's viewers hear `threads_updated` and read the list
-   * again. Nothing for an ordinary session. The event carries no content of
-   * the thread, which stays on the thread's own stream.
+   * A thread changed in a way its parent's thread list shows (it started or
+   * stopped working, waits on someone, was renamed): the parent's viewers
+   * hear `threads_updated` and read the list again. Nothing for an ordinary
+   * session. The event carries no content of the thread, which stays on the
+   * thread's own stream.
    */
   notifyThreadParent(sessionId: string): void {
     const notify = async () => {
@@ -1074,6 +1076,8 @@ export class LiveSessions {
         background(this.promoteAutomated(sessionId).catch((error) => {
           console.error('[LiveSessions] Failed to promote automated session:', error)
         }), { name: 'live-sessions.promote-automated' })
+        // Called when the session starts waiting on someone, which a thread's row in its parent's list shows.
+        this.notifyThreadParent(sessionId)
       },
       workflows: this.workflowsOf(sessionId),
     }

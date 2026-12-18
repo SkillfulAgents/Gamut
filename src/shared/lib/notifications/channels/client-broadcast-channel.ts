@@ -21,8 +21,6 @@ export class ClientBroadcastChannel implements NotificationChannel {
       agentSlug: event.agentSlug,
       title: event.title,
       body: event.body,
-      // Not always the session's own page: a thread's notification opens its parent.
-      navigatePath: event.navigatePath,
       ...(event.actions ? { actions: event.actions } : {}),
       ...(event.actionContext ? { actionContext: event.actionContext } : {}),
       // The SSE route sends a targeted frame to its recipient only.

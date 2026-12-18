@@ -408,10 +408,22 @@ describe('deliver', () => {
       expect(parentEvents).toContainEqual({ type: 'threads_updated' })
     })
 
-    it('leaves the agent out of a people-only reply, which starts no turn', async () => {
+    it('leaves the agent out of a people-only reply, which starts no turn, and tells the parent\'s viewers of the reply', async () => {
+      const parentEvents = live.collect(SLUG, PARENT).events
+
       await delivery().deliver({ context: FROM_APP, sessionId: SESSION, content: 'Maya, can you cover Tuesday?', uuid: 'm1', options: { shouldQuery: false } })
       await backgroundSettled()
       expect(await joined()).toBeUndefined()
+      // Their thread list orders threads by activity, and no turn's end will follow.
+      expect(parentEvents).toEqual([{ type: 'threads_updated' }])
+    })
+
+    it('tells nobody of a people-only message in an ordinary session', async () => {
+      await sessionService.updateSessionMetadata(store(), SESSION, { thread: undefined })
+      const parentEvents = live.collect(SLUG, PARENT).events
+
+      await delivery().deliver({ context: FROM_APP, sessionId: SESSION, content: 'Maya, can you cover Tuesday?', uuid: 'm1', options: { shouldQuery: false } })
+      expect(parentEvents).toEqual([])
     })
 
     it('joins nobody when the container refuses the message', async () => {

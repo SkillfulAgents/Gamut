@@ -29,7 +29,6 @@ export type { SubagentRef } from './subagent-metadata'
 import type { XAgentReviewRequest } from '@shared/lib/proxy/x-agent-review'
 import type { AgentAvatar } from '@shared/lib/types/agent-avatar'
 import type {
-  BoundedFork,
   ContainerInfo,
   ContainerSession,
   CreateSessionOptions,
@@ -473,8 +472,8 @@ export interface SessionOps {
    * revokes the container's session; `StartError` says where it stopped.
    */
   start(request: StartSessionRequest): Promise<ContainerSession>
-  /** `client.forkSession`; with `bounded`, a copy through one message into the id it names. */
-  fork(sessionId: string, bounded?: BoundedFork): Promise<{ id: string } | null>
+  /** `client.forkSession`; with `upToMessageId`, a copy through that transcript line. */
+  fork(sessionId: string, upToMessageId?: string): Promise<{ id: string } | null>
   /** `client.deleteSession` — the container's copy, not the stored files. */
   deleteLive(sessionId: string): Promise<boolean>
   /** `client.warmSession` — resume the session's CLI ahead of its next message. Best-effort; never throws. */
@@ -648,8 +647,8 @@ export interface MessageOps {
   findDeliveredFile(sessionId: string, deliveryId: string): Promise<ResolvedDeliveredAgentFile | undefined>
   /**
    * `findThreadForkBoundary`: where a thread on this message would end its
-   * copy of the session, read with whether the session is running, in one
-   * streaming pass that stops at the boundary.
+   * copy of the session, in one streaming pass that stops at the end of the
+   * message's turn.
    */
   threadForkBoundary(sessionId: string, anchorMessageUuid: string): Promise<import('@shared/lib/services/thread-fork-boundary').ThreadForkBoundary>
   /** `getSessionMessagesPage`; with `subagent`, the page of that subagent's transcript. */

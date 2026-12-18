@@ -26,8 +26,12 @@ vi.mock('../middleware/auth', () => {
 })
 vi.mock('@shared/lib/auth/config', () => ({ getCurrentUserId: (c: Context) => c.req.header('x-test-user') ?? 'alice' }))
 vi.mock('@shared/lib/auth/mode', () => ({ isAuthMode: () => state.authMode }))
+vi.mock('@shared/lib/notifications/global-feed', () => ({ globalFeed: { publish: vi.fn() } }))
+vi.mock('@shared/lib/services/session-deletion', () => ({ deleteSessionAndRecords: vi.fn(async () => true) }))
 
+import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { createNotification } from '@shared/lib/services/notification-service'
+import { deleteSessionAndRecords } from '@shared/lib/services/session-deletion'
 import { markSessionUnread } from '@shared/lib/services/session-unread-service'
 import { sessionThreadRoutes } from './session-threads'
 
@@ -36,7 +40,7 @@ const app = new Hono().route('/api/agents', sessionThreadRoutes)
 const PARENT = 'parent-1'
 const ANCHOR = '7c0e6f1a-2b3c-4d5e-8f60-718293a4b5c6'
 const BOUNDARY = '8d1f7a2b-3c4d-4e5f-9a71-8293a4b5c6d7'
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+const COPY = '9e208b3c-4d5e-4f60-ab82-93a4b5c6d7e8'
 
 /** The agent's actor: one parent session, and whatever threads a test gives it. */
 function stubAgent() {
@@ -44,18 +48,16 @@ function stubAgent() {
   const agent = {
     slug: 'sales',
     metadata,
-    boundary: { kind: 'found', upToMessageId: BOUNDARY, anchorText: 'Ship on Friday.' } as ThreadForkBoundary,
+    boundary: { kind: 'found', upToMessageId: BOUNDARY, anchorText: 'Ship on Friday.', endsAtUnansweredRequest: false } as ThreadForkBoundary,
     threads: [] as { id: string; anchorMessageUuid: string; name: string; createdAt: Date; lastActivityAt: Date; agentSlug: string }[],
     activeSessionIds: [] as string[],
     awaitingSessionIds: [] as string[],
     sessions: {
       getWithMetadata: vi.fn(async (id: string) => (id in metadata ? { session: { id }, metadata: metadata[id] } : null)),
       threads: vi.fn(async (_parentSessionId: string) => agent.threads),
-      fork: vi.fn(async (_sessionId: string, bounded: { targetId: string }): Promise<{ id: string } | null> => ({ id: bounded.targetId })),
+      fork: vi.fn(async (_sessionId: string, _upToMessageId: string): Promise<{ id: string } | null> => ({ id: COPY })),
       register: vi.fn(async (_id: string, _name: string, _metadata: Partial<SessionMetadata>) => {}),
       deferNaming: vi.fn(async (_id: string) => {}),
-      delete: vi.fn(async (_id: string) => true),
-      deleteLive: vi.fn(async (_id: string) => true),
     },
     messages: {
       threadForkBoundary: vi.fn(async (_sessionId: string, _anchor: string) => agent.boundary),
@@ -70,6 +72,7 @@ function stubAgent() {
 let agent: ReturnType<typeof stubAgent>
 
 beforeEach(() => {
+  vi.clearAllMocks()
   agent = stubAgent()
   state.agent = agent
   state.authMode = false
@@ -145,12 +148,18 @@ describe('GET /api/agents/:id/sessions/:sessionId/threads', () => {
 })
 
 describe('POST /api/agents/:id/sessions/:sessionId/threads', () => {
-  it('answers 201 with the thread it opened', async () => {
+  it('answers 201 with the thread it opened: the parent copied through the message\'s turn, then registered as its thread', async () => {
     const response = await create({ anchorMessageUuid: ANCHOR })
 
     expect(response.status).toBe(201)
-    expect(await response.json()).toEqual({ id: expect.stringMatching(UUID), anchorMessageUuid: ANCHOR, name: 'Ship on Friday.' })
-    expect(agent.sessions.delete).not.toHaveBeenCalled()
+    expect(await response.json()).toEqual({ id: COPY, anchorMessageUuid: ANCHOR, name: 'Ship on Friday.' })
+    expect(agent.sessions.fork).toHaveBeenCalledWith(PARENT, BOUNDARY)
+    expect(agent.sessions.register).toHaveBeenCalledWith(COPY, 'Ship on Friday.', expect.objectContaining({ thread: { parentSessionId: PARENT, anchorMessageUuid: ANCHOR } }))
+    expect(agent.sessions.fork.mock.invocationCallOrder[0]).toBeLessThan(agent.sessions.register.mock.invocationCallOrder[0]!)
+    expect(deleteSessionAndRecords).not.toHaveBeenCalled()
+    // A session list that read the copy before it was registered reads again; the parent's viewers read its threads.
+    expect(globalFeed.publish).toHaveBeenCalledWith({ type: 'session_updated', agentSlug: 'sales', sessionId: COPY })
+    expect(agent.messages.broadcastEvent).toHaveBeenCalledWith(PARENT, { type: 'threads_updated' })
   })
 
   it('records who opened it, in auth mode only', async () => {
@@ -168,7 +177,7 @@ describe('POST /api/agents/:id/sessions/:sessionId/threads', () => {
   })
 
   it('names the thread plainly when the message has no text to name it by', async () => {
-    agent.boundary = { kind: 'found', upToMessageId: BOUNDARY, anchorText: '' }
+    agent.boundary = { kind: 'found', upToMessageId: BOUNDARY, anchorText: '', endsAtUnansweredRequest: false }
     expect(await (await create({ anchorMessageUuid: ANCHOR })).json()).toMatchObject({ name: 'Thread' })
   })
 
@@ -206,52 +215,55 @@ describe('POST /api/agents/:id/sessions/:sessionId/threads', () => {
     expect(agent.sessions.fork).not.toHaveBeenCalled()
   })
 
-  /** The registration made for the thread was taken back, with anything the container holds for it. */
-  const expectThreadDiscarded = () => {
-    const [id] = agent.sessions.register.mock.calls[0]!
-    expect(agent.sessions.delete).toHaveBeenCalledWith(id)
-    expect(agent.sessions.deleteLive).toHaveBeenCalledWith(id)
+  /** No copy was made, so there is nothing to register, remove or announce. */
+  const expectNoThread = () => {
+    expect(agent.sessions.register).not.toHaveBeenCalled()
+    expect(deleteSessionAndRecords).not.toHaveBeenCalled()
+    expect(globalFeed.publish).not.toHaveBeenCalled()
     expect(agent.messages.broadcastEvent).not.toHaveBeenCalled()
   }
 
-  it('answers 409 on an agent image from before the bounded fork, and leaves no thread', async () => {
+  it('answers 409 on an agent image from before the fork through a message, and makes no thread', async () => {
     agent.sessions.fork.mockResolvedValue(null)
 
     const response = await create({ anchorMessageUuid: ANCHOR })
 
     expect(response.status).toBe(409)
     expect(await response.json()).toEqual({ error: 'Restart the agent to enable threads' })
-    expectThreadDiscarded()
+    expect(agent.sessions.fork).toHaveBeenCalledTimes(1)
+    expectNoThread()
   })
 
-  it('answers 404 when the container no longer has the session, and leaves no thread', async () => {
+  it('answers 404 when the container no longer has the session, and makes no thread', async () => {
     agent.sessions.fork.mockRejectedValue(new ContainerNotFoundError('Session not found'))
 
     expect((await create({ anchorMessageUuid: ANCHOR })).status).toBe(404)
-    expectThreadDiscarded()
+    expectNoThread()
   })
 
-  it('leaves no thread when the copy fails, even if taking it back fails too', async () => {
-    agent.sessions.fork.mockRejectedValue(new Error('The requested answer is no longer available'))
-    agent.sessions.delete.mockRejectedValue(new Error('Container did not drop session'))
+  it('makes no thread when the copy fails', async () => {
+    agent.sessions.fork.mockRejectedValue(new Error('disk full'))
     vi.spyOn(console, 'error').mockImplementation(() => {})
 
     const response = await create({ anchorMessageUuid: ANCHOR })
     vi.restoreAllMocks()
 
     expect(response.status).toBe(500)
-    expectThreadDiscarded()
+    expectNoThread()
   })
 
-  it('copies nothing when the thread cannot be registered', async () => {
+  it('removes the copy when it cannot be registered as a thread, even if removing it fails too', async () => {
     agent.sessions.register.mockRejectedValue(new Error('index write failed'))
+    vi.mocked(deleteSessionAndRecords).mockResolvedValueOnce(true).mockRejectedValueOnce(new Error('Container did not drop session'))
     vi.spyOn(console, 'error').mockImplementation(() => {})
 
-    const response = await create({ anchorMessageUuid: ANCHOR })
+    const responses = [await create({ anchorMessageUuid: ANCHOR }), await create({ anchorMessageUuid: ANCHOR })]
     vi.restoreAllMocks()
 
-    expect(response.status).toBe(500)
-    expect(agent.sessions.fork).not.toHaveBeenCalled()
+    expect(responses.map((response) => response.status)).toEqual([500, 500])
+    expect(vi.mocked(deleteSessionAndRecords).mock.calls).toEqual([['sales', COPY], ['sales', COPY]])
+    expect(agent.sessions.deferNaming).not.toHaveBeenCalled()
+    expect(globalFeed.publish).not.toHaveBeenCalled()
     expect(agent.messages.broadcastEvent).not.toHaveBeenCalled()
   })
 

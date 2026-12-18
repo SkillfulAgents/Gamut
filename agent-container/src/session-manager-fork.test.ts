@@ -85,23 +85,13 @@ describe('SessionManager.forkSession', () => {
     expect(persisted.get('src-1')).toEqual(source) // source untouched
   })
 
-  it('refuses to register a bounded fork the SDK wrote no copy for', async () => {
-    // The SDK double never calls the store, so there is no copy to publish.
-    sdkFork.mockResolvedValue({ sessionId: 'unverified' })
+  it('copies only through one message when asked, and records the id the SDK chose', async () => {
+    sdkFork.mockResolvedValue({ sessionId: 'fork-1' })
 
-    await expect(manager.forkSession('src-1', { upToMessageId: 'boundary', targetId: 'unverified' })).rejects.toThrow()
+    expect(await manager.forkSession('src-1', 'boundary')).toBe('fork-1')
 
-    expect(sdkFork).toHaveBeenCalledWith('src-1', expect.objectContaining({ dir: '/workspace', upToMessageId: 'boundary', sessionStore: expect.anything() }))
-    expect(sdkDelete).not.toHaveBeenCalled()
-    expect(persisted.has('unverified')).toBe(false)
-    expect(persisted.get('src-1')).toEqual(source)
-  })
-
-  it('refuses a bounded fork onto a session id that is taken', async () => {
-    persisted.set('taken', { ...source, sessionId: 'taken', claudeSessionId: 'taken' })
-
-    await expect(manager.forkSession('src-1', { upToMessageId: 'boundary', targetId: 'taken' })).rejects.toThrow('Session already exists')
-    expect(sdkFork).not.toHaveBeenCalled()
+    expect(sdkFork).toHaveBeenCalledWith('src-1', { dir: '/workspace', upToMessageId: 'boundary' })
+    expect(persisted.get('fork-1')!.claudeSessionId).toBe('fork-1')
   })
 
   it('does not inherit isAutomated or the session context from the source', async () => {

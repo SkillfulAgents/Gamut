@@ -1,19 +1,22 @@
 /**
  * Threads: side conversations about one message of a session.
  *
- * A thread is nothing but a child session, a bounded fork of its parent whose
- * metadata carries `thread`. This file only creates one and lists a parent's;
- * every reply, read, rename and delete is the ordinary session route on the
- * child's id. Nothing else stores thread state.
+ * A thread is nothing but a child session, a fork of its parent through one
+ * message, whose metadata carries `thread`. This file only creates one and
+ * lists a parent's; every reply, read, rename and delete is the ordinary
+ * session route on the child's id. Nothing else stores thread state.
  */
 import { randomUUID } from 'node:crypto'
 import type { AgentOperations } from '@shared/lib/agent-actor'
-import { ContainerNotFoundError } from '@shared/lib/container/types'
+import { automatedSender, ContainerNotFoundError } from '@shared/lib/container/types'
 import { captureException } from '@shared/lib/error-reporting'
+import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { sortSessionsByActivity } from '@shared/lib/session-ordering'
 import type { SessionMetadata } from '@shared/lib/types/agent'
 import type { ApiCreatedSessionThread, ApiSessionThread } from '@shared/lib/types/api'
+import { SYSTEM_MESSAGE_PREFIX } from '@shared/lib/utils/system-message'
 import { getSessionIdsWithUnreadNotifications } from './notification-service'
+import { deleteSessionAndRecords } from './session-deletion'
 import { runtimeChoices } from './session-fork-service'
 import { getSessionIdsMarkedUnread } from './session-unread-service'
 
@@ -25,6 +28,13 @@ export interface ThreadRefusal {
 
 const PARENT_NOT_FOUND: ThreadRefusal = { status: 404, error: 'Session not found' }
 
+/**
+ * Written into a thread whose copy ends at a request the agent has not
+ * answered. Nothing in such a copy says the main session is on it, so at the
+ * first reply the thread's agent would carry the request out a second time.
+ */
+const UNANSWERED_REQUEST_NOTE = `${SYSTEM_MESSAGE_PREFIX}This is a side thread about the request above. The main session is already carrying that request out. Answer what is asked here about it; do not carry the request out again.`
+
 /** The parent's metadata, or undefined when the id is not a session a thread can hang from. */
 async function threadParentMetadata(actor: AgentOperations, sessionId: string): Promise<SessionMetadata | null | undefined> {
   const parent = await actor.sessions.getWithMetadata(sessionId)
@@ -34,26 +44,9 @@ async function threadParentMetadata(actor: AgentOperations, sessionId: string): 
 }
 
 /**
- * Take back a thread whose copy was not made: its registration, and whatever
- * the container wrote or holds for it (a fork whose answer was lost may have
- * landed). A registration this cannot remove is pruned like any whose
- * transcript never came.
- */
-async function discardThread(actor: AgentOperations, id: string): Promise<void> {
-  try {
-    await actor.sessions.delete(id)
-  } catch (error) {
-    console.error(`thread: host delete of ${id} failed`, error)
-    captureException(error, { tags: { area: 'threads', op: 'discard' }, extra: { agentSlug: actor.slug, sessionId: id } })
-  } finally {
-    await actor.sessions.deleteLive(id).catch(console.error)
-  }
-}
-
-/**
  * Open a thread on one message of `parentSessionId`: fork the parent through
- * the end of that message's turn into a new session, and register it as the
- * parent's thread. The first reply is then an ordinary send to the new id.
+ * that message's turn into a new session, and register it as the parent's
+ * thread. The first reply is then an ordinary send to the new id.
  */
 export async function createSessionThread(
   actor: AgentOperations,
@@ -72,37 +65,52 @@ export async function createSessionThread(
   // Only now: a request that is refused above does not wake the agent.
   await actor.container.start()
 
-  // The id is chosen here so the thread is registered before its transcript
-  // exists. Copied first, the transcript would be an unregistered file for a
-  // moment, and every listing would show it as an ordinary session.
-  const id = randomUUID()
-  const name = boundary.anchorText || 'Thread'
-  await actor.sessions.register(id, name, {
-    thread: { parentSessionId, anchorMessageUuid },
-    ...runtimeChoices(parentMetadata),
-    ...(createdBy.userId ? { createdByUserId: createdBy.userId } : {}),
-    ...(createdBy.deviceId ? { createdByDeviceId: createdBy.deviceId } : {}),
-  })
-
   let forked: { id: string } | null
   try {
-    forked = await actor.sessions.fork(parentSessionId, { targetId: id, upToMessageId: boundary.upToMessageId })
+    forked = await actor.sessions.fork(parentSessionId, boundary.upToMessageId)
   } catch (error) {
-    await discardThread(actor, id)
     if (error instanceof ContainerNotFoundError) return PARENT_NOT_FOUND
     throw error
   }
-  if (!forked) {
-    // An agent image from before the bounded fork: never fall back to a full
-    // copy, which would hand the thread everything said after the message.
-    await discardThread(actor, id)
-    return { status: 409, error: 'Restart the agent to enable threads' }
+  // An agent image from before this fork: a full copy would hand the thread
+  // everything said after the message, so there is no thread.
+  if (!forked) return { status: 409, error: 'Restart the agent to enable threads' }
+
+  const { id } = forked
+  const name = boundary.anchorText || 'Thread'
+  try {
+    await actor.sessions.register(id, name, {
+      thread: { parentSessionId, anchorMessageUuid },
+      ...runtimeChoices(parentMetadata),
+      ...(createdBy.userId ? { createdByUserId: createdBy.userId } : {}),
+      ...(createdBy.deviceId ? { createdByDeviceId: createdBy.deviceId } : {}),
+    })
+    if (boundary.endsAtUnansweredRequest) {
+      // Transcript only: it asks the agent for nothing, and is read with the first reply.
+      await actor.messages.deliver({
+        sessionId: id,
+        content: UNANSWERED_REQUEST_NOTE,
+        uuid: randomUUID(),
+        options: { shouldQuery: false },
+        context: { sender: automatedSender('thread-unanswered-request-note') },
+      })
+    }
+  } catch (error) {
+    // Unregistered, the copy is an ordinary session in every list; without
+    // its note, a thread whose first reply repeats the request.
+    await deleteSessionAndRecords(actor.slug, id).catch((cleanupError) => {
+      console.error(`thread: delete of the unfinished copy ${id} failed`, cleanupError)
+      captureException(cleanupError, { tags: { area: 'threads', op: 'remove-copy' }, extra: { agentSlug: actor.slug, sessionId: id } })
+    })
+    throw error
   }
 
   // Until someone asks the agent something here, the thread goes by the
   // message it is about. The first request then names it, as a new session's
   // first message names the session.
   await actor.sessions.deferNaming(id)
+  // A session list read between the copy and its registration shows the copy: it reads again.
+  globalFeed.publish({ type: 'session_updated', agentSlug: actor.slug, sessionId: id })
   await actor.messages.broadcastEvent(parentSessionId, { type: 'threads_updated' })
   return { id, anchorMessageUuid, name }
 }

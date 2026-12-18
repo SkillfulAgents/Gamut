@@ -41,7 +41,7 @@ export function ThreadProvider(props: ThreadProviderProps) {
 function SessionThreads({ agentSlug, sessionId, canReply, tray, children }: ThreadProviderProps & { tray: SessionTray }) {
   const { data: threads } = useSessionThreads(agentSlug, sessionId)
 
-  // A notification's link (`?thread=<child id>`): the drawer opens on that thread once, then the URL drops it.
+  // A link to a thread, as its own page hands it on (`?thread=<child id>`): the drawer opens on that thread once, then the URL drops it.
   const navigate = useNavigate()
   const routeSearch: { thread?: unknown } = useSearch({ strict: false })
   const linkedThreadId = sessionId && typeof routeSearch.thread === 'string' ? routeSearch.thread : undefined

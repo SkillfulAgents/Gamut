@@ -466,7 +466,7 @@ function createSessionOps(
         throw error instanceof MessageNotAcceptedError ? notAcceptedError(error) : error
       }),
     start: (request) => delivery.start(request),
-    fork: async (sessionId, bounded) => (await client()).forkSession(sessionId, bounded),
+    fork: async (sessionId, upToMessageId) => (await client()).forkSession(sessionId, upToMessageId),
     deleteLive: async (sessionId) => (await client()).deleteSession(sessionId),
     warm: async (sessionId) => (await client()).warmSession(sessionId),
 
@@ -533,9 +533,7 @@ function createMessageOps(
     findDeliveredFile: (sessionId, deliveryId) =>
       findDeliveredFile(sessionService.streamSessionMessagesWithCompact(store, sessionId), deliveryId),
     threadForkBoundary: (sessionId, anchorMessageUuid) =>
-      findThreadForkBoundary(sessionService.streamSessionMessagesWithCompact(store, sessionId), anchorMessageUuid, {
-        sessionIsRunning: live.isActive(sessionId),
-      }),
+      findThreadForkBoundary(sessionService.streamSessionMessagesWithCompact(store, sessionId), anchorMessageUuid),
     page: async (sessionId, { subagent, ...opts }) =>
       subagent
         ? sessionService.getTranscriptMessagesPage(store, await transcripts.subagentTranscriptFile(store, sessionId, subagent), opts)

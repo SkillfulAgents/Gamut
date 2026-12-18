@@ -5611,11 +5611,6 @@ describe('message author attribution — GET /:id/sessions/:sessionId/messages',
     app = createApp()
     vi.mocked(getSessionMessagesWithCompact).mockResolvedValue([])
     vi.mocked(sessionExists).mockResolvedValue(true)
-    // A messages read asks more than once (is it a thread, whose error copy), so tests set it to stay.
-    vi.mocked(getSessionMetadata).mockResolvedValue(null)
-  })
-  afterEach(() => {
-    vi.mocked(getSessionMetadata).mockReset()
   })
 
   it('returns 404 when the session transcript is missing', async () => {
@@ -5681,6 +5676,7 @@ describe('message author attribution — GET /:id/sessions/:sessionId/messages',
     try {
       mockIsAuthMode.mockReturnValue(false)
       if (path.startsWith('/subagent')) vi.mocked(readJsonl).mockResolvedValueOnce([])
+      // Not once: a paged read also asks whether the session is a thread.
       vi.mocked(getSessionMetadata).mockResolvedValue({ llmProviderId: 'subscription-account', model: 'retired-model' } as never)
       const messages = [{ id: 'error-1', type: 'assistant', content: { text }, apiError, toolCalls: [], createdAt: new Date() }]
       mockTransformMessages.mockReturnValue(messages)
@@ -5695,6 +5691,7 @@ describe('message author attribution — GET /:id/sessions/:sessionId/messages',
       expect(lookup).toHaveBeenCalledExactlyOnceWith('subscription-account')
     } finally {
       lookup.mockRestore()
+      vi.mocked(getSessionMetadata).mockReset()
     }
   })
 
@@ -5707,7 +5704,7 @@ describe('message author attribution — GET /:id/sessions/:sessionId/messages',
     } as never)
     try {
       mockIsAuthMode.mockReturnValue(false)
-      vi.mocked(getSessionMetadata).mockResolvedValue({ errorProviders: { 'error-1': 'claude-subscription' } } as never)
+      vi.mocked(getSessionMetadata).mockResolvedValueOnce({ errorProviders: { 'error-1': 'claude-subscription' } } as never)
       mockTransformMessages.mockReturnValue([
         { id: 'error-1', type: 'assistant', content: { text: 'Invalid credential' }, apiError: 'authentication_failed', toolCalls: [] },
         { id: 'error-2', type: 'assistant', content: { text: 'Invalid credential' }, apiError: 'authentication_failed', toolCalls: [] },
@@ -5734,7 +5731,7 @@ describe('message author attribution — GET /:id/sessions/:sessionId/messages',
     try {
       mockIsAuthMode.mockReturnValue(false)
       const readsFor = async (count: number) => {
-        vi.mocked(getSessionMetadata).mockResolvedValue({} as never)
+        vi.mocked(getSessionMetadata).mockResolvedValueOnce({} as never)
         mockTransformMessages.mockReturnValue(Array.from({ length: count }, (_, i) => (
           { id: `error-${i}`, type: 'assistant', content: { text: 'Insufficient credits' }, apiError: 'billing_error', toolCalls: [] }
         )))
@@ -5763,7 +5760,7 @@ describe('message author attribution — GET /:id/sessions/:sessionId/messages',
     mockRuntimeSettings.mockReturnValue({ ...settings, llmLegacyProviderId: 'legacy-anthropic' } as never)
     try {
       mockIsAuthMode.mockReturnValue(false)
-      vi.mocked(getSessionMetadata).mockResolvedValue({ llmProviderId } as never)
+      vi.mocked(getSessionMetadata).mockResolvedValueOnce({ llmProviderId } as never)
       mockTransformMessages.mockReturnValue([
         { id: 'error-1', type: 'assistant', content: { text: 'Invalid credential' }, apiError: 'authentication_failed', toolCalls: [] },
       ])

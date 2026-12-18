@@ -67,6 +67,13 @@ export function SessionView({ agentSlug, sessionId, onSessionCreated: handleSess
     [targetMessageId, settleTarget],
   )
 
+  // A thread has no page of its own: a link to it (a notification, a pasted URL) opens its parent with the thread in the drawer.
+  const threadParentId = session?.thread?.parentSessionId
+  useEffect(() => {
+    if (!sessionId || !threadParentId) return
+    void navigate({ to: '/agents/$slug/sessions/$sessionId', params: { slug: agentSlug, sessionId: threadParentId }, search: { thread: sessionId }, replace: true })
+  }, [sessionId, threadParentId, agentSlug, navigate])
+
   // Context usage: prefer live stream data, fall back to persisted session metadata
   const contextUsage = sessionId ? streamContextUsage ?? session?.lastUsage ?? null : null
   const contextPercent = contextUsage ? computeContextPercent(contextUsage) : null

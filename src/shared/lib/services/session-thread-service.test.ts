@@ -15,6 +15,11 @@ vi.mock('@shared/lib/config/settings', () => ({
   getAgentCapabilitySettings: () => ({ subagents: 'allow', workflows: 'review' }),
   getModelCatalogSettings: () => ({}),
 }))
+// The delete of a session finds its agent in the catalog: this one.
+vi.mock('@shared/lib/agent-actor', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@shared/lib/agent-actor')>()),
+  agents: { require: async () => actor },
+}))
 vi.mock('@shared/lib/services/session-activity', () => ({
   recordSessionActivity: vi.fn(),
   recordProvisionalSessionActivity: (_store: unknown, _id: string, at: number) => ({ recordedAtMs: at, previousMs: null }),
@@ -94,12 +99,15 @@ describe('a thread on a message of a session', () => {
     const parent = await parentSession()
     const heard: SessionEvent[] = []
     actor.state.sessions.listen(parent.id, (event) => heard.push(event))
+    const delivered = vi.spyOn(actor.messages, 'deliver')
 
     const thread = await createSessionThread(actor, parent.id, parent.answer)
 
     if ('error' in thread) throw new Error(thread.error)
     expect(thread).toEqual({ id: expect.any(String), anchorMessageUuid: parent.answer, name: 'Ship on Friday.' })
     expect(heard).toEqual([{ type: 'threads_updated' }])
+    // The copy ends with an answer: nothing in it is left for the thread's agent to carry out, so no note is written.
+    expect(delivered).not.toHaveBeenCalled()
 
     // The copy holds the first exchange and nothing said after it.
     const copy = (await fs.promises.readFile(path.join(dataDir, 'agents', AGENT, 'workspace', '.claude', 'projects', '-workspace', `${thread.id}.jsonl`), 'utf8'))
@@ -151,7 +159,8 @@ describe('a thread on a message of a session', () => {
     // A reply among people joins the transcript, starts no turn, and leaves the agent out.
     await actor.messages.deliver({ sessionId: thread.id, content: 'Does Tuesday work for everyone?', uuid: randomUUID(), options: { shouldQuery: false }, context })
     expect(await joined()).toEqual([false, false])
-    expect(heard).toEqual([])
+    // The parent's viewers hear of the reply: their list orders threads by activity.
+    expect(heard.splice(0)).toEqual([{ type: 'threads_updated' }])
 
     // The first reply for the agent joins it: the list and the thread's own session both say so.
     await actor.messages.deliver({ sessionId: thread.id, content: '@Scout why Friday?', uuid: randomUUID(), context })
@@ -169,6 +178,50 @@ describe('a thread on a message of a session', () => {
     expect(thread.name).toBe('And after that?')
     const copy = await fs.promises.readFile(path.join(dataDir, 'agents', AGENT, 'workspace', '.claude', 'projects', '-workspace', `${thread.id}.jsonl`), 'utf8')
     expect(copy.trim().split('\n')).toHaveLength(4)
+  })
+
+  it('on a prompt whose answer has not finished, copies through the prompt and notes that the main session is on it, and refuses the unfinished answer', async () => {
+    const parent = await parentSession()
+    const [prompt, working] = [randomUUID(), randomUUID()]
+    client.writeJsonlEntry(parent.id, { type: 'user', uuid: prompt, timestamp: new Date().toISOString(), message: { role: 'user', content: 'Check the file' } })
+    client.writeJsonlEntry(parent.id, {
+      type: 'assistant', uuid: working, timestamp: new Date().toISOString(),
+      message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tool-1', name: 'Read', input: {} }] },
+    })
+
+    const delivered = vi.spyOn(actor.messages, 'deliver')
+
+    const thread = await createSessionThread(actor, parent.id, prompt)
+
+    if ('error' in thread) throw new Error(thread.error)
+    expect(thread.name).toBe('Check the file')
+    const copy = (await fs.promises.readFile(path.join(dataDir, 'agents', AGENT, 'workspace', '.claude', 'projects', '-workspace', `${thread.id}.jsonl`), 'utf8'))
+      .trim().split('\n').map((line) => JSON.parse(line) as { forkedFrom?: { messageUuid: string } })
+    expect(copy.slice(0, -1).map((line) => line.forkedFrom?.messageUuid)).toEqual([parent.question, parent.answer, parent.later, parent.laterAnswer, prompt])
+    // The copy ends with a request and no sign that it is being worked on: without the note,
+    // the first reply here would make the thread's agent carry it out a second time.
+    const note = '[SYSTEM] This is a side thread about the request above. The main session is already carrying that request out. Answer what is asked here about it; do not carry the request out again.'
+    expect(copy.at(-1)).toMatchObject({ type: 'user', message: { role: 'user', content: note } })
+    // Written for the transcript only: it asks the agent for no turn, and joins it to nothing.
+    expect(delivered).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: thread.id, content: note, options: { shouldQuery: false } }))
+    expect(await listSessionThreads(actor, parent.id, 'alice')).toEqual([expect.objectContaining({ id: thread.id, isActive: false, agentJoined: false })])
+
+    expect(await createSessionThread(actor, parent.id, working)).toEqual({ status: 409, error: expect.stringContaining('finish') })
+    expect(await actor.sessions.threads(parent.id)).toHaveLength(1)
+  })
+
+  it('leaves no thread behind when the note cannot be written', async () => {
+    const parent = await parentSession()
+    const prompt = randomUUID()
+    client.writeJsonlEntry(parent.id, { type: 'user', uuid: prompt, timestamp: new Date().toISOString(), message: { role: 'user', content: 'Check the file' } })
+    vi.spyOn(client, 'sendMessage').mockRejectedValueOnce(new Error('container went away'))
+
+    await expect(createSessionThread(actor, parent.id, prompt)).rejects.toThrow('container went away')
+
+    // A thread on an unanswered request without its note would repeat the request: the copy is removed instead.
+    expect(await actor.sessions.threads(parent.id)).toEqual([])
+    const transcripts = await fs.promises.readdir(path.join(dataDir, 'agents', AGENT, 'workspace', '.claude', 'projects', '-workspace'))
+    expect(transcripts.filter((name) => name.endsWith('.jsonl'))).toEqual([`${parent.id}.jsonl`])
   })
 
   it('leaves nothing behind when the message is unknown', async () => {

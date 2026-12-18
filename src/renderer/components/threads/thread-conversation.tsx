@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getUserImage } from '@shared/lib/user-profile-schema'
 import { parseUserMessageParts } from '@shared/lib/utils/user-message-parts'
 import type { Mention } from '@shared/lib/utils/mentions'
@@ -28,6 +28,7 @@ import { consumeDiscardedCommand, removePeerUserMessage, useMessageStream, type 
 import { useInterruptSession, useMessages } from '@renderer/hooks/use-messages'
 import { useMarkSessionNotificationsRead } from '@renderer/hooks/use-notifications'
 import { useSetSessionMarkedUnread } from '@renderer/hooks/use-sessions'
+import { useThreadOnShow } from '@renderer/hooks/use-session-threads'
 import type { SessionThread } from '@renderer/hooks/session-threads-schema'
 import { labelBackgroundTasks } from '@renderer/lib/background-task-label'
 import { ThreadComposer, type SentThreadReply } from './thread-composer'
@@ -36,11 +37,20 @@ import { ThreadEntry, type ThreadPerson } from './thread-entry'
 /** Someone whose account is gone: their messages stay. */
 const FORMER_MEMBER: ThreadPerson = { id: 'unknown', name: 'Former member' }
 
-/** A reply this window sent, shown until the transcript holds it. */
-interface PendingReply extends SentThreadReply {
+/** A reply shown ahead of the transcript: this window's own, or another member's from the stream. */
+interface AwaitedReply {
+  /** Names it among the replies waiting. */
+  localId: string
   uuid?: string
+  text: string
   /** It joined a running turn: the runtime gives it an id of its own. */
   queued?: boolean
+  /** The last row of the transcript when it was sent. Only a later row can be this reply. */
+  after?: string
+}
+
+/** A reply this window sent, shown until the transcript holds it. */
+interface PendingReply extends SentThreadReply, AwaitedReply {
   /** It did not go: the entry offers to send it again. */
   failed?: boolean
 }
@@ -58,21 +68,28 @@ function isThreadRow(row: ApiMessageOrBoundary): row is ApiMessage {
 }
 
 /**
- * Whether the transcript holds a reply. By the id the server gave it, or the
- * turn the runtime merged it into. A reply that joined a running turn gets
- * another id from the runtime, and one still on its way has none yet: those
- * are known by their text, among rows no older than the send.
+ * The replies the transcript does not hold yet. It holds one under the id the
+ * server gave it, or in the turn the runtime merged it into. A reply that
+ * joined a running turn gets another id from the runtime, and one still on its
+ * way has none yet: those are known by their text, among the rows that came
+ * after the reply was sent. Not by the time on either: the row's is the
+ * server's clock and the reply's is this window's.
+ *
+ * A row is one reply. `claimed` says which reply each row already is, and
+ * gains the rows found here, so two identical replies each wait for their own.
  */
-function isInTranscript(rows: readonly ApiMessage[], sent: { uuid?: string; text: string; sentAt: number; queued?: boolean }): boolean {
-  const { uuid } = sent
-  if (uuid && rows.some((row) => carriesSend(row, uuid))) return true
-  if (uuid && !sent.queued) return false
-  const text = sent.text.trim()
-  return rows.some((row) => row.type === 'user' && new Date(row.createdAt).getTime() >= sent.sentAt - 5000 && isSentText(row.content.text, text))
+function notInTranscript<Reply extends AwaitedReply>(rows: readonly ApiMessage[], replies: readonly Reply[], claimed: Map<string, string>): Reply[] {
+  return replies.filter((reply) => {
+    const { uuid, localId } = reply
+    const text = reply.text.trim()
+    const row = (uuid ? rows.find((candidate) => carriesSend(candidate, uuid)) : undefined)
+      ?? (uuid && !reply.queued ? undefined : rows
+        .slice(rows.findIndex((candidate) => candidate.id === reply.after) + 1)
+        .find((candidate) => candidate.type === 'user' && (claimed.get(candidate.id) ?? localId) === localId && isSentText(candidate.content.text, text)))
+    if (row) claimed.set(row.id, localId)
+    return !row
+  })
 }
-
-/** Another member's reply as the stream announced it, in the terms a sent reply is looked up by. */
-const asSent = (peer: PeerUserMessage) => ({ uuid: peer.uuid, text: peer.content, sentAt: peer.receivedAt, queued: peer.queued })
 
 interface PersonReplyProps {
   /** The transcript row's id, or what stands for it until there is one. */
@@ -155,20 +172,30 @@ export function ThreadConversation({
   const [pending, setPending] = useState<PendingReply[]>([])
   const setReply = useCallback((localId: string, change: Partial<PendingReply>) =>
     setPending((current) => current.map((reply) => (reply.localId === localId ? { ...reply, ...change } : reply))), [])
+  const lastRowId = rows.at(-1)?.id
   // Another member's reply, from the stream, until the transcript holds it. This window's own echo is its pending entry.
   const isOwnEcho = (peer: PeerUserMessage) => !!peer.sender && peer.sender.id === user?.id
-  const peers = peerUserMessages.filter((peer) => !isOwnEcho(peer))
+  // The stream does not know the transcript: what `after` is for each of the others' replies is kept here, from when it first shows.
+  const peerShownAfter = useRef(new Map<string, string | undefined>())
+  const peers = peerUserMessages.filter((peer) => !isOwnEcho(peer)).map((peer) => {
+    if (!peerShownAfter.current.has(peer.uuid)) peerShownAfter.current.set(peer.uuid, lastRowId)
+    return { ...peer, localId: peer.uuid, text: peer.content, after: peerShownAfter.current.get(peer.uuid) }
+  })
+  // Outlives the replies: one that has left the list must not free its row for an identical one still waiting.
+  const claimedRows = useRef(new Map<string, string>())
+  const claimed = new Map(claimedRows.current)
+  const shownPending = notInTranscript(rows, pending, claimed)
+  const shownPeers = notInTranscript(rows, peers, claimed)
   useEffect(() => {
-    setPending((current) => {
-      const kept = current.filter((reply) => !isInTranscript(rows, reply))
-      return kept.length === current.length ? current : kept
-    })
+    claimedRows.current = claimed
+    const landed = new Set(pending.filter((reply) => !shownPending.includes(reply)).map((reply) => reply.localId))
+    if (landed.size > 0) setPending((current) => current.filter((reply) => !landed.has(reply.localId)))
     if (!threadId) return
     for (const peer of peerUserMessages) {
-      if (isOwnEcho(peer) || isInTranscript(rows, asSent(peer))) removePeerUserMessage(threadId, peer.uuid)
+      if (!shownPeers.some((shown) => shown.uuid === peer.uuid)) removePeerUserMessage(threadId, peer.uuid)
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `isOwnEcho` reads only the user id
-  }, [rows, peerUserMessages, threadId, user?.id])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- what was found is this render's, and follows from these
+  }, [rows, pending, peerUserMessages, threadId, user?.id])
 
   // A reply that joined a running turn and was dropped with it (a Stop) will never reach the
   // transcript: the runtime names it, and its text goes back to the reply box, as in the main chat.
@@ -186,6 +213,7 @@ export function ThreadConversation({
   useEffect(() => { engageFollow('instant') }, [engageFollow])
 
   // Open in a visible drawer is read, as a session open on the page is.
+  useThreadOnShow(threadId)
   const { mutateAsync: markNotificationsRead } = useMarkSessionNotificationsRead()
   const { mutateAsync: setMarkedUnread } = useSetSessionMarkedUnread()
   const hasUnread = thread?.hasUnread ?? false
@@ -215,8 +243,6 @@ export function ThreadConversation({
 
   const anchorParts = useMemo(() => (anchor?.type === 'user' ? parseUserMessageParts(anchor.content.text) : null), [anchor])
   const streamed = streamingMessage?.trim()
-  const shownPending = pending.filter((reply) => !isInTranscript(rows, reply))
-  const shownPeers = peers.filter((peer) => !isInTranscript(rows, asSent(peer)))
   const replyCount = rows.filter((row) => row.type === 'user' || row.content.text.trim()).length + shownPending.length + shownPeers.length
   const typists = typingUsers.filter((typist) => typist.id !== user?.id)
 
@@ -367,7 +393,7 @@ export function ThreadConversation({
               agentJoined={!!thread?.agentJoined}
               autoFocus
               onSent={(reply) => {
-                setPending((current) => [...current, reply])
+                setPending((current) => [...current, { ...reply, after: lastRowId }])
                 engageFollow('instant')
               }}
               onDelivered={setReply}

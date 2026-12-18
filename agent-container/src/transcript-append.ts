@@ -1,27 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import * as fs from 'node:fs'
-import { z } from 'zod'
+import { appendedUserEntrySchema, conversationEntrySchema } from './transcript-entry-schema'
 
 /** How much of the transcript's end is read first. A longer last entry (an attached image) widens it. */
 const TAIL_BYTES = 1024 * 1024
-
-/**
- * An entry of the conversation, as the CLI writes it: it names its parent and
- * says it is not a subagent's. Bookkeeping lines (a title, a summary) and the
- * notes the host adds for display carry neither, and are not the conversation.
- */
-const conversationEntrySchema = z
-  .object({
-    uuid: z.string(),
-    parentUuid: z.string().nullable(),
-    isSidechain: z.literal(false),
-    userType: z.string().optional(),
-    entrypoint: z.string().optional(),
-    cwd: z.string().optional(),
-    version: z.string().optional(),
-    gitBranch: z.string().optional(),
-  })
-  .loose()
 
 /**
  * Write a message at the end of a transcript that no CLI holds, the way the
@@ -47,7 +29,7 @@ export function appendUserEntry(path: string, sessionId: string, text: string, u
         try { raw = JSON.parse(lines[index]) } catch { continue }
         const last = conversationEntrySchema.safeParse(raw)
         if (!last.success) continue
-        const entry = {
+        const entry = appendedUserEntrySchema.parse({
           parentUuid: last.data.uuid,
           isSidechain: false,
           type: 'user',
@@ -62,7 +44,7 @@ export function appendUserEntry(path: string, sessionId: string, text: string, u
           sessionId,
           version: last.data.version,
           gitBranch: last.data.gitBranch,
-        }
+        })
         // Appended, so it lands at the end whatever else was added meanwhile. A
         // last line still without its newline must not be joined to this one.
         fs.appendFileSync(path, `${lines.at(-1) === '' ? '' : '\n'}${JSON.stringify(entry)}\n`)

@@ -350,29 +350,6 @@ describe('triggerSessionComplete — automated-session gating', () => {
     expect(mockPublishGlobal).toHaveBeenCalledTimes(1)
   })
 
-  it('links a session’s notification to the session', async () => {
-    await notificationManager.triggerSessionComplete('sess-1', 'agent-x')
-
-    expect(mockPublishGlobal).toHaveBeenCalledWith(expect.objectContaining({ navigatePath: '/agents/agent-x/sessions/sess-1' }))
-  })
-
-  it('links a thread’s notification to its parent session with the thread open', async () => {
-    mockGetSessionMetadata.mockResolvedValue({ thread: { parentSessionId: 'parent 1', anchorMessageUuid: 'm1' } })
-
-    await notificationManager.triggerSessionComplete('thread-1', 'agent-x')
-    await notificationManager.triggerSessionWaitingInput('thread-1', 'agent-x', { kind: 'question', payload: {} })
-
-    // The row stays the thread's own, so its unread state is the thread's.
-    expect(mockCreateNotification).toHaveBeenCalledWith(expect.objectContaining({ type: 'session_complete', sessionId: 'thread-1' }))
-    for (const notificationType of ['session_complete', 'session_waiting']) {
-      expect(mockPublishGlobal).toHaveBeenCalledWith(expect.objectContaining({
-        notificationType,
-        sessionId: 'thread-1',
-        navigatePath: '/agents/agent-x/sessions/parent%201?thread=thread-1',
-      }))
-    }
-  })
-
   it('creates a notification when no metadata exists (treat as user session)', async () => {
     mockGetSessionMetadata.mockResolvedValue(null)
     await notificationManager.triggerSessionComplete('sess-1', 'agent-x')

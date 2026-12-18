@@ -28,6 +28,7 @@ import { backgroundSettled } from '@shared/lib/background'
 import { LocalAgentActor, type LocalActorParts } from './local-agent-actor'
 import type { SessionEvent } from './live/session-channel'
 import { CLI_TRANSCRIPTS_DIR } from './session-store'
+import { createStreamClient } from './testing/live-sessions-harness'
 import { createRecordingHostPort } from './testing/recording-host-port'
 
 const PARENT = '0b6f1d2e-3c4a-4b5c-8d6e-7f8091a2b3c4'
@@ -46,7 +47,7 @@ const client = {
   deleteSession: vi.fn(async () => true),
   isDefinitelyStopped: vi.fn(async () => false),
   getInfoFromRuntime: vi.fn(async () => ({ status: 'running', port: 4321 })),
-  forkSession: vi.fn(async (_sessionId: string, bounded?: { targetId: string }) => ({ id: bounded?.targetId ?? 'named-by-container' })),
+  forkSession: vi.fn(async (_sessionId: string, _upToMessageId?: string) => ({ id: 'named-by-container' })),
 }
 
 const deps = () =>
@@ -138,31 +139,34 @@ describe('a thread of a session', () => {
     expect(ids(await actor.messages.page(PLAIN_FORK, { limit: 20 }))).toEqual(['copy-question', 'copy-answer', 'own-question', 'own-answer'])
   })
 
-  it('finds where a thread on a message would end its copy, with whether the session is running', async () => {
+  it('finds where a thread on a message would end its copy', async () => {
     const actor = new LocalAgentActor('agent', deps())
     await seed(actor)
 
-    expect(await actor.messages.threadForkBoundary(PARENT, QUESTION)).toEqual({ kind: 'found', upToMessageId: ANSWER, anchorText: 'What is the plan?' })
+    expect(await actor.messages.threadForkBoundary(PARENT, QUESTION)).toEqual({ kind: 'found', upToMessageId: ANSWER, anchorText: 'What is the plan?', endsAtUnansweredRequest: false })
     expect(await actor.messages.threadForkBoundary(PARENT, 'not-a-message')).toEqual({ kind: 'anchor-missing' })
 
-    // A second answer is being written: no thread on it until its turn ends.
+    // A second prompt and the answer being written to it: a thread on the prompt
+    // ends with it, and there is none on the answer until its turn ends.
+    const prompt = '6b1c7384-92a0-4b12-a324-d5e6f708192a'
     const running = '5a0b6273-819f-4a01-9213-c4d5e6f70819'
-    fs.appendFileSync(transcriptFile(PARENT), JSON.stringify({
-      ...answer(running, PARENT, 'Looking.'), message: { role: 'assistant', id: 'msg-running', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'tool-1', name: 'Read', input: {} }] },
-    }) + '\n')
-    await actor.sessions.markActive(PARENT)
+    fs.appendFileSync(transcriptFile(PARENT), [
+      question(prompt, PARENT, 'Check the file'),
+      { ...answer(running, PARENT, 'Looking.'), message: { role: 'assistant', id: 'msg-running', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'tool-1', name: 'Read', input: {} }] } },
+    ].map((row) => JSON.stringify(row) + '\n').join(''))
+    expect(await actor.messages.threadForkBoundary(PARENT, prompt)).toEqual({ kind: 'found', upToMessageId: prompt, anchorText: 'Check the file', endsAtUnansweredRequest: true })
     expect(await actor.messages.threadForkBoundary(PARENT, running)).toEqual({ kind: 'not-ready' })
   })
 
-  it('forks through one message into the id the caller chose', async () => {
+  it('forks through one message', async () => {
     const actor = new LocalAgentActor('agent', deps())
     await seed(actor)
 
-    expect(await actor.sessions.fork(PARENT, { targetId: 'chosen', upToMessageId: ANSWER })).toEqual({ id: 'chosen' })
-    expect(client.forkSession).toHaveBeenCalledWith(PARENT, { targetId: 'chosen', upToMessageId: ANSWER })
+    expect(await actor.sessions.fork(PARENT, ANSWER)).toEqual({ id: 'named-by-container' })
+    expect(client.forkSession).toHaveBeenCalledWith(PARENT, ANSWER)
   })
 
-  it('tells its parent\'s viewers when it is renamed, deleted, or ends a turn, and tells them nothing of its content', async () => {
+  it('tells its parent\'s viewers when it is renamed, deleted, or starts or ends a turn, and tells them nothing of its content', async () => {
     const actor = new LocalAgentActor('agent', deps())
     await seed(actor)
     const parent = heardOn(actor, PARENT)
@@ -174,6 +178,8 @@ describe('a thread of a session', () => {
     await actor.sessions.rename(THREAD, 'Why Friday')
     expect(await heard()).toEqual([{ type: 'threads_updated' }])
 
+    actor.state.sessions.emit(THREAD, { type: 'session_active', isActive: true })
+    expect(await heard()).toEqual([{ type: 'threads_updated' }])
     actor.state.sessions.emit(THREAD, { type: 'stream_delta', text: 'The freeze' })
     expect(await heard()).toEqual([])
     actor.state.sessions.emit(THREAD, { type: 'session_idle', isActive: false })
@@ -186,12 +192,33 @@ describe('a thread of a session', () => {
     expect(await actor.sessions.threads(PARENT)).toEqual([])
   })
 
-  it('tells nobody when an ordinary session is renamed, deleted, or ends a turn', async () => {
+  it('tells its parent\'s viewers when it starts waiting on someone', async () => {
+    const actor = new LocalAgentActor('agent', deps())
+    await seed(actor)
+    const stream = createStreamClient()
+    await actor.state.sessions.subscribe(THREAD, stream, THREAD)
+    actor.state.sessions.markActive(THREAD)
+    await backgroundSettled()
+    const parent = heardOn(actor, PARENT)
+
+    // The agent asks the person a question, as the container streams it.
+    stream.emit({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'tool_use', id: 'tool-1', name: 'AskUserQuestion' } } })
+    stream.emit({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'input_json_delta', partial_json: JSON.stringify({ questions: [{ question: 'Pick?', header: 'Q', options: [], multiSelect: false }] }) } } })
+    stream.emit({ type: 'stream_event', event: { type: 'content_block_stop' } })
+    await backgroundSettled()
+
+    expect(actor.state.sessions.isAwaitingInput(THREAD)).toBe(true)
+    expect(parent).toEqual([{ type: 'threads_updated' }])
+    actor.state.sessions.unsubscribe(THREAD)
+  })
+
+  it('tells nobody when an ordinary session is renamed, deleted, or starts and ends a turn', async () => {
     const actor = new LocalAgentActor('agent', deps())
     await seed(actor)
     const parent = heardOn(actor, PARENT)
 
     await actor.sessions.rename(PLAIN_FORK, 'Renamed')
+    actor.state.sessions.emit(PLAIN_FORK, { type: 'session_active', isActive: true })
     actor.state.sessions.emit(PLAIN_FORK, { type: 'session_idle', isActive: false })
     await actor.sessions.delete(PLAIN_FORK)
     await backgroundSettled()

@@ -184,8 +184,10 @@ export function createSessionDelivery(
       if (append) {
         echo(sessionId, uuid, false, request.echo)
         await send(sessionId, content, uuid, { shouldQuery: false, preserveRuntime: true, messageContext }, null)
-        // No stream frame follows an append: the summary is told directly.
+        // No stream frame follows an append: the summary is told directly,
+        // and so is a thread's parent, whose list orders threads by activity.
         deps.recordSessionActivity(store, sessionId)
+        if (metadata?.thread) live.emit(metadata.thread.parentSessionId, { type: 'threads_updated' })
         return { status: 'sent', queued: false }
       }
 
