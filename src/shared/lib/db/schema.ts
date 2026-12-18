@@ -545,8 +545,7 @@ export const scheduledTasks = sqliteTable('scheduled_tasks', {
   lastSessionId: text('last_session_id'),
   createdBySessionId: text('created_by_session_id'),
   createdByUserId: text('created_by_user_id'), // For ACL purposes in auth mode
-  // When set, this task is a session "wake": firing resumes the referenced
-  // existing session (sendMessage into it) instead of creating a new one.
+  // Older session wakes retained in task history.
   resumeSessionId: text('resume_session_id'),
 
   // Timezone (IANA identifier, e.g. 'America/New_York')
@@ -560,10 +559,7 @@ export const scheduledTasks = sqliteTable('scheduled_tasks', {
   cancelledAt: integer('cancelled_at', { mode: 'timestamp_ms' }),
   pausedAt: integer('paused_at', { mode: 'timestamp_ms' }),
 }, (table) => ({
-  // One pending wake per session, enforced at the storage layer: the
-  // replace-on-create logic in createSessionWake runs in a transaction, and
-  // this partial index makes any interleaving that slips past it a hard
-  // constraint error instead of a silent duplicate wake.
+  // Kept for builds that still write wakes here.
   pendingWakePerSession: uniqueIndex('scheduled_tasks_pending_wake_unique')
     .on(table.resumeSessionId)
     .where(sql`status = 'pending' AND resume_session_id IS NOT NULL`),
@@ -574,12 +570,12 @@ export const scheduledTasks = sqliteTable('scheduled_tasks', {
 }))
 
 // Session waits - one row per wait a session holds: an agent's session
-// waiting on a session it invoked, or on a person's answer to its request.
+// waiting on a session it invoked, on a person's answer, or on a wake time.
 // Deleted when the wait resolves, so there is no status column. Keys are
 // `session:<agentSlug>/<sessionId>`, and `<agentSlug>/<requestId>` for a request.
 export const sessionWaits = sqliteTable('session_waits', {
   id: text('id').primaryKey(),
-  kind: text('kind', { enum: ['agent-session', 'user-request'] }).notNull(),
+  kind: text('kind', { enum: ['agent-session', 'user-request', 'wake'] }).notNull(),
   waiterKey: text('waiter_key').notNull(),
   onKey: text('on_key').notNull(),
   // Validated on read (session-waits/session-wait-schema.ts).

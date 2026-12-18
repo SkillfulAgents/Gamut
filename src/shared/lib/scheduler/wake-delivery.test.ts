@@ -1,16 +1,16 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import type { ScheduledTask } from '@shared/lib/services/scheduled-task-service'
+import type { SessionWait } from '@shared/lib/session-waits'
 
 vi.mock('@shared/lib/agent-actor/agent-catalog', async () =>
   (await import('@shared/lib/agent-actor/testing/agent-fixture')).catalogFixture('agent-one'))
 
-const mockGetScheduledTask = vi.fn()
-const mockMarkTaskExecuted = vi.fn()
-
-vi.mock('@shared/lib/services/scheduled-task-service', () => ({
-  getScheduledTask: (...args: unknown[]) => mockGetScheduledTask(...args),
-  markTaskExecuted: (...args: unknown[]) => mockMarkTaskExecuted(...args),
+const mockGetWake = vi.fn()
+const mockClose = vi.fn()
+vi.mock('@shared/lib/session-waits', async (original) => ({
+  ...await original<typeof import('@shared/lib/session-waits')>(),
+  sessionWaits: { heldBy: async () => [], get: (...args: unknown[]) => mockGetWake(...args), close: (...args: unknown[]) => mockClose(...args) },
 }))
+vi.mock('@shared/lib/services/x-agent/wait-notices', () => ({ lookAtCallee: vi.fn() }))
 
 const mockSendMessage = vi.fn()
 const mockEnsureRunning = vi.fn()
@@ -86,42 +86,20 @@ import { MessageNotAcceptedError } from '@shared/lib/container/message-dispatch-
 
 const wakeExecutionAt = new Date('2026-06-26T17:00:00.000Z')
 
-function createWakeTask(overrides: Partial<ScheduledTask> = {}): ScheduledTask {
+function createWakeTask(): SessionWait<'wake'> {
   return {
-    id: 'wake-task-1',
-    agentSlug: 'agent-one',
-    scheduleType: 'at',
-    scheduleExpression: 'at tomorrow 9am',
-    prompt: 'Check whether Dana replied',
-    name: null,
-    status: 'pending',
-    nextExecutionAt: wakeExecutionAt,
-    lastExecutedAt: null,
-    isRecurring: false,
-    executionCount: 0,
-    consecutiveSkips: 0,
-    lastSkippedAt: null,
-    lastSessionId: null,
-    createdBySessionId: 'sleeping-session-1',
-    createdByUserId: null,
-    timezone: null,
-    model: null,
-  llmProviderId: null,
-    effort: null,
-    speed: null,
-    resumeSessionId: 'sleeping-session-1',
-    createdAt: new Date('2026-06-25T16:00:00.000Z'),
-    cancelledAt: null,
-    pausedAt: null,
-    ...overrides,
+    id: 'wake-task-1', createdAt: new Date('2026-06-25T16:00:00.000Z'),
+    waiter: { type: 'session', agentSlug: 'agent-one', sessionId: 'sleeping-session-1' },
+    on: { kind: 'wake' }, wakeAt: wakeExecutionAt.getTime(),
+    scheduleExpression: 'at tomorrow 9am', note: 'Check whether Dana replied',
   }
 }
 
 describe('deliverSessionWake', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    mockGetScheduledTask.mockImplementation(async () => createWakeTask())
-    mockMarkTaskExecuted.mockResolvedValue(undefined)
+    mockGetWake.mockImplementation(async () => createWakeTask())
+    mockClose.mockResolvedValue(true)
     mockEnsureRunning.mockResolvedValue({ sendMessage: mockSendMessage })
     mockSendMessage.mockResolvedValue({})
     mockSubscribeToSession.mockResolvedValue(undefined)
@@ -149,7 +127,7 @@ describe('deliverSessionWake', () => {
       'sleeping-session-1',
       { lastWake: { taskId: 'wake-task-1', executionAt: wakeExecutionAt.toISOString() } }
     )
-    expect(mockMarkTaskExecuted).toHaveBeenCalledWith('wake-task-1', 'sleeping-session-1')
+    expect(mockClose).toHaveBeenCalledWith('wake-task-1')
     expect(mockTriggerScheduledSessionResumed).toHaveBeenCalledWith('session_scheduled', 'sleeping-session-1', 'agent-one')
     expect(mockPublishGlobal).toHaveBeenCalledWith({ type: 'scheduled_task_ran', taskId: 'wake-task-1', agentSlug: 'agent-one' })
     expect(mockPublishGlobal).toHaveBeenCalledWith(
@@ -188,15 +166,14 @@ describe('deliverSessionWake', () => {
     expect(mockSendMessage).toHaveBeenCalledTimes(1)
   })
 
-  it('re-reads task status under the claim and skips a task that is no longer pending', async () => {
-    // Caller holds a stale pending copy; the fresh read says executed
-    mockGetScheduledTask.mockResolvedValue(createWakeTask({ status: 'executed' }))
+  it('re-reads under the claim and skips a wake that was replaced', async () => {
+    mockGetWake.mockResolvedValue(null)
 
     const result = await deliverSessionWake(createWakeTask(), 'scheduled')
 
     expect(result.outcome).toBe('not-pending')
     expect(mockSendMessage).not.toHaveBeenCalled()
-    expect(mockMarkTaskExecuted).not.toHaveBeenCalled()
+    expect(mockClose).not.toHaveBeenCalled()
   })
 
   it('reconciles an already-delivered wake slot without re-sending', async () => {
@@ -210,7 +187,7 @@ describe('deliverSessionWake', () => {
     expect(result.outcome).toBe('reconciled')
     expect(mockSendMessage).not.toHaveBeenCalled()
     expect(mockEnsureRunning).not.toHaveBeenCalled()
-    expect(mockMarkTaskExecuted).toHaveBeenCalledWith('wake-task-1', 'sleeping-session-1')
+    expect(mockClose).toHaveBeenCalledWith('wake-task-1')
   })
 
   it('reports a missing session without sending', async () => {
@@ -219,6 +196,7 @@ describe('deliverSessionWake', () => {
     const result = await deliverSessionWake(createWakeTask(), 'scheduled')
 
     expect(result.outcome).toBe('session-missing')
+    expect(mockClose).toHaveBeenCalledWith('wake-task-1')
     expect(mockSendMessage).not.toHaveBeenCalled()
   })
 
@@ -228,6 +206,7 @@ describe('deliverSessionWake', () => {
     const result = await deliverSessionWake(createWakeTask(), 'scheduled')
 
     expect(result.outcome).toBe('agent-missing')
+    expect(mockClose).toHaveBeenCalledWith('wake-task-1')
     expect(mockSendMessage).not.toHaveBeenCalled()
   })
 
@@ -240,7 +219,7 @@ describe('deliverSessionWake', () => {
 
     expect(mockMarkSessionActive).toHaveBeenCalledWith('agent-one', 'sleeping-session-1')
     expect(mockMarkSessionIdle).toHaveBeenCalledWith('agent-one', 'sleeping-session-1')
-    expect(mockMarkTaskExecuted).not.toHaveBeenCalled()
+    expect(mockClose).not.toHaveBeenCalled()
     expect(mockUpdateSessionMetadata).not.toHaveBeenCalled()
   })
 

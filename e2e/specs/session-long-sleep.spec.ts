@@ -117,7 +117,7 @@ test.describe('Session long sleep (schedule_resume)', () => {
 
   test('Run now resumes the session and clears the wake', async ({ page, request }) => {
     const { agentSlug, sessionId } = await scheduleResumeInNewSession(page)
-    const session = await waitForPendingWake(request, agentSlug, sessionId)
+    await waitForPendingWake(request, agentSlug, sessionId)
 
     await gotoSession(page, agentSlug, sessionId)
 
@@ -135,17 +135,13 @@ test.describe('Session long sleep (schedule_resume)', () => {
 
     await page.locator('[data-testid="pending-wake-wake-now"]').click()
 
-    // The wake task is executed against the SAME session (no new session)
+    // The wake is delivered and gone from this session
     await expect.poll(async () => {
-      const res = await request.get(`/api/scheduled-tasks/${session.pendingWakeTaskId}`)
-      if (!res.ok()) return null
-      const task = (await res.json()) as { status: string; lastSessionId?: string }
-      return task.status
-    }, { timeout: 15000 }).toBe('executed')
-
-    const taskRes = await request.get(`/api/scheduled-tasks/${session.pendingWakeTaskId}`)
-    const task = (await taskRes.json()) as { lastSessionId?: string }
-    expect(task.lastSessionId).toBe(sessionId)
+      const response = await request.get(`/api/agents/${agentSlug}/sessions`)
+      const sessions = (await response.json()) as SessionWithWake[]
+      const updated = sessions.find((s) => s.id === sessionId)
+      return updated ? updated.pendingWakeTaskId ?? null : 'session missing'
+    }, { timeout: 15000 }).toBeNull()
 
     // Banner clears once the wake is gone
     await expect(banner).not.toBeVisible({ timeout: 15000 })
@@ -176,20 +172,13 @@ test.describe('Session long sleep (schedule_resume)', () => {
 
   test('Cancel clears the pending wake without resuming', async ({ page, request }) => {
     const { agentSlug, sessionId } = await scheduleResumeInNewSession(page)
-    const session = await waitForPendingWake(request, agentSlug, sessionId)
+    await waitForPendingWake(request, agentSlug, sessionId)
 
     await gotoSession(page, agentSlug, sessionId)
 
     const banner = page.locator('[data-testid="pending-wake-banner"]')
     await expect(banner).toBeVisible({ timeout: 15000 })
     await page.locator('[data-testid="pending-wake-cancel"]').click()
-
-    await expect.poll(async () => {
-      const res = await request.get(`/api/scheduled-tasks/${session.pendingWakeTaskId}`)
-      if (!res.ok()) return null
-      const task = (await res.json()) as { status: string }
-      return task.status
-    }, { timeout: 15000 }).toBe('cancelled')
 
     await expect(banner).not.toBeVisible({ timeout: 15000 })
 

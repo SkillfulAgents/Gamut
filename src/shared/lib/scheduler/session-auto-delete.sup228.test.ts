@@ -63,10 +63,6 @@ vi.mock('@shared/lib/agent-actor/live/live-sessions', async () => ({
   }),
 }))
 
-vi.mock('@shared/lib/services/scheduled-task-service', () => ({
-  listSessionIdsWithPendingWakes: () => Promise.resolve(new Set<string>()),
-}))
-
 // Import after mocks are set up.
 import { sessionAutoDeleteMonitor } from './session-auto-delete-monitor'
 import { registerTasks } from '@shared/lib/background-work/testing/register-tasks'

@@ -617,6 +617,13 @@
       "when": 1797368211595,
       "tag": "0087_agent_resource_level",
       "breakpoints": true
+    },
+    {
+      "idx": 88,
+      "version": "6",
+      "when": 1797548070828,
+      "tag": "0088_session_wakes_to_waits",
+      "breakpoints": true
     }
   ]
 }

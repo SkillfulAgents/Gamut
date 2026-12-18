@@ -57,7 +57,7 @@ import os from 'node:os'
 import net from 'node:net'
 import { fileURLToPath } from 'node:url'
 
-import { DEFAULT_SOURCE_DATA_DIR, exec } from './slack-chat/lib/data-dir.mjs'
+import { DEFAULT_SOURCE_DATA_DIR, exec, query } from './slack-chat/lib/data-dir.mjs'
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 
@@ -151,6 +151,7 @@ const TABLES_TO_EMPTY = [
   'chat_integration_sessions',
   'chat_integration_access',
   'scheduled_tasks',
+  'session_waits',
   'webhook_triggers',
   'notifications',
   'agent_acl',
@@ -195,7 +196,8 @@ function seed() {
   for (const sidecar of ['superagent.db-wal', 'superagent.db-shm']) {
     rmSync(path.join(TARGET, sidecar), { force: true })
   }
-  exec(TARGET, TABLES_TO_EMPTY.map((t) => `delete from ${t};`).join('\n'))
+  const present = new Set(query(TARGET, "select name from sqlite_master where type = 'table';").map((row) => row.name))
+  exec(TARGET, TABLES_TO_EMPTY.filter((t) => present.has(t)).map((t) => `delete from ${t};`).join('\n'))
   log(`seeded data dir: ${TARGET}`)
 }
 

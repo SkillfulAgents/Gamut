@@ -440,6 +440,7 @@ vi.mock('@shared/lib/services/x-agent/wait-notices', async (importOriginal) => (
 }))
 vi.mock('@shared/lib/session-waits', async (importOriginal) => ({
   ...await importOriginal<typeof import('@shared/lib/session-waits')>(),
+  wakesOf: vi.fn(async () => []),
   sessionWaits: { heldBy: vi.fn(async () => []), touching: vi.fn(async () => []), all: vi.fn(async () => []), deleteHeldBy: vi.fn(async () => {}) },
 }))
 vi.mock('@shared/lib/services/user-requests', async (importOriginal) => ({
@@ -660,9 +661,6 @@ vi.mock('@shared/lib/services/scheduled-task-service', () => ({
   listCompletedOneTimeTasks: vi.fn(),
   createScheduledTask: vi.fn(),
   updateScheduleExpression: vi.fn(),
-  listPendingWakesByAgent: vi.fn(() => Promise.resolve([])),
-  getPendingWakeForSession: vi.fn(() => Promise.resolve(null)),
-  cancelPendingWakeForSession: vi.fn(() => Promise.resolve(false)),
 }))
 
 vi.mock('@shared/lib/account-providers', () => ({
@@ -981,10 +979,10 @@ import { notificationManager } from '@shared/lib/notifications/notification-mana
 import { appendMentions } from '@shared/lib/utils/mentions'
 import { appendComputerUseNote } from '@shared/lib/utils/computer-use-note'
 import { listSessions, listSessionsByIds, getSessionMessagesWithCompact, getSessionMessagesPage, getSessionMessagesDelta, getSessionSummary, sessionExists, sessionIsKnown, isSessionRegistered, deleteSession, getSession, getSessionWithMetadata, getSessionMetadata, updateSessionName, registerSession, readSessionMetadata, updateSessionMetadata } from '@shared/lib/services/session-service'
-import { sessionWaits } from '@shared/lib/session-waits'
+import { sessionWaits, wakesOf } from '@shared/lib/session-waits'
 import { stopWaitsOf } from '@shared/lib/services/x-agent/wait-notices'
 import { closeUserRequestsOf } from '@shared/lib/services/user-requests'
-import { createScheduledTask, getPendingWakeForSession, listCompletedOneTimeTasks, listPendingScheduledTasks, listPendingWakesByAgent, updateScheduleExpression } from '@shared/lib/services/scheduled-task-service'
+import { createScheduledTask, listCompletedOneTimeTasks, listPendingScheduledTasks, updateScheduleExpression } from '@shared/lib/services/scheduled-task-service'
 import { listArtifactsFromFilesystem } from '@shared/lib/services/artifact-service'
 import { scanArtifactsIn } from '@shared/lib/services/artifact-scan'
 
@@ -11407,15 +11405,12 @@ describe('sessions list query contract — GET /:id/sessions', () => {
       sessionInfo('s-plain', '2025-12-31T00:00:00Z'),
     ])
     vi.mocked(getSessionIdsWithUnreadNotifications).mockResolvedValue(new Set(['s-unread']))
-    vi.mocked(listPendingWakesByAgent).mockResolvedValue([
-      {
-        id: 'wake-1',
-        resumeSessionId: 's-waking',
-        nextExecutionAt: new Date('2026-02-01T09:30:00.000Z'),
-        prompt: 'Check the deploy',
-        name: 'Waiting on the deploy',
-      } as never,
-    ])
+    vi.mocked(wakesOf).mockResolvedValueOnce([{
+      id: 'wake-1', createdAt: new Date(), on: { kind: 'wake' },
+      waiter: { type: 'session', agentSlug: 'test-agent', sessionId: 's-waking' },
+      wakeAt: Date.parse('2026-02-01T09:30:00.000Z'), scheduleExpression: 'at 9:30',
+      note: 'Check the deploy', summary: 'Waiting on the deploy',
+    }])
 
     const res = await getReq(app, URL)
     expect(res.status).toBe(200)
@@ -12007,7 +12002,7 @@ describe('session existence guards read metadata, not the transcript', () => {
     sessionWith(null)
     vi.mocked(getSessionMetadata).mockResolvedValue(null)
     vi.mocked(readSessionMetadata).mockResolvedValue({})
-    vi.mocked(getPendingWakeForSession).mockResolvedValue(null)
+    vi.mocked(sessionWaits.heldBy).mockResolvedValue([])
     vi.mocked(getAgentRecord).mockResolvedValue(null)
   })
 
@@ -12098,7 +12093,7 @@ describe('session existence guards read metadata, not the transcript', () => {
     const res = await getReq(app, '/api/agents/test-agent/sessions/sess-1')
 
     expect(res.status).toBe(404)
-    expect(getPendingWakeForSession).not.toHaveBeenCalled()
+    expect(sessionWaits.heldBy).not.toHaveBeenCalled()
     expect(getSessionMetadata).not.toHaveBeenCalled()
     expect(getAgentRecord).not.toHaveBeenCalled()
     expect(mockRuntimeSettings).not.toHaveBeenCalled()
@@ -12113,14 +12108,14 @@ describe('session existence guards read metadata, not the transcript', () => {
     const held: Array<() => void> = []
     const hold = <T,>(value: T) => () => new Promise<T>((resolve) => { held.push(() => resolve(value)) })
     const inherit = vi.spyOn(runtime, 'resolveConnectionRuntimeInherit').mockImplementation(hold({ model: 'model-a', llmProviderId: 'conn-1' }) as never)
-    vi.mocked(getPendingWakeForSession).mockImplementation(hold(null))
+    vi.mocked(sessionWaits.heldBy).mockImplementationOnce(hold([]))
     vi.mocked(getAgentRecord).mockImplementation(hold({ slug: 'caller-agent', name: 'Caller Agent' }) as never)
     vi.mocked(getSessionMetadata).mockImplementation(hold({ name: 'Pricing' }))
     try {
       const pending = getReq(app, '/api/agents/test-agent/sessions/sess-1')
       await vi.waitFor(() => expect(held).toHaveLength(4))
       expect(inherit).toHaveBeenCalledTimes(1)
-      expect(getPendingWakeForSession).toHaveBeenCalledWith('test-agent', 'sess-1')
+      expect(sessionWaits.heldBy).toHaveBeenCalledWith({ type: 'session', agentSlug: 'test-agent', sessionId: 'sess-1' })
       expect(getAgentRecord).toHaveBeenCalledWith('caller-agent')
       expect(getSessionMetadata).toHaveBeenCalledWith(expect.anything(), 'src-1')
       // Answered in the reverse of the order they were asked in.
@@ -12141,9 +12136,12 @@ describe('session existence guards read metadata, not the transcript', () => {
   })
 
   it('carries a pending wake beside the other fields', async () => {
-    vi.mocked(getPendingWakeForSession).mockResolvedValue({
-      id: 'wake-1', nextExecutionAt: new Date('2026-03-02T09:00:00.000Z'), prompt: 'Check the build', name: 'Build check',
-    } as never)
+    vi.mocked(sessionWaits.heldBy).mockResolvedValueOnce([{
+      id: 'wake-1', createdAt: new Date(), on: { kind: 'wake' },
+      waiter: { type: 'session', agentSlug: 'test-agent', sessionId: 'sess-1' },
+      wakeAt: Date.parse('2026-03-02T09:00:00.000Z'), scheduleExpression: 'at 9am',
+      note: 'Check the build', summary: 'Build check',
+    }])
 
     const res = await getReq(app, '/api/agents/test-agent/sessions/sess-1')
 
@@ -12170,7 +12168,7 @@ describe('session existence guards read metadata, not the transcript', () => {
   })
 
   it.each([
-    ['the pending wake', () => { vi.mocked(getPendingWakeForSession).mockRejectedValue(new Error('db down')) }],
+    ['the session waits', () => { vi.mocked(sessionWaits.heldBy).mockRejectedValueOnce(new Error('db down')) }],
     ['the fork source', () => {
       sessionWith({ forkedFromSessionId: 'src-1' })
       vi.mocked(getSessionMetadata).mockRejectedValue(new Error('db down'))

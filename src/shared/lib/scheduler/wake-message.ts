@@ -1,4 +1,4 @@
-import type { ScheduledTask } from '@shared/lib/services/scheduled-task-service'
+import type { SessionWait } from '@shared/lib/session-waits'
 import { SYSTEM_MESSAGE_PREFIX } from '@shared/lib/utils/system-message'
 
 /**
@@ -11,13 +11,13 @@ import { SYSTEM_MESSAGE_PREFIX } from '@shared/lib/utils/system-message'
  * both deliver the same shape.
  */
 export function buildWakeMessage(
-  task: ScheduledTask,
+  task: SessionWait<'wake'>,
   trigger: 'scheduled' | 'manual' = 'scheduled'
 ): string {
-  const scheduledFor = `${task.nextExecutionAt.toISOString()}${task.timezone ? ` (${task.timezone})` : ''}`
+  const scheduledFor = `${new Date(task.wakeAt).toISOString()}${task.timezone ? ` (${task.timezone})` : ''}`
   const intro =
     trigger === 'manual'
       ? `This session is resuming now — the user chose to wake it early (it was scheduled to resume at ${scheduledFor}).`
       : `This session is resuming as scheduled. You asked (on ${task.createdAt.toISOString()}) to be woken at ${scheduledFor}.`
-  return `${SYSTEM_MESSAGE_PREFIX}${intro}\nYour note: ${task.prompt}`
+  return `${SYSTEM_MESSAGE_PREFIX}${intro}\nYour note: ${task.note}`
 }

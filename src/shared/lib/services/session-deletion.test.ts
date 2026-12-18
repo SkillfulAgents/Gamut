@@ -14,13 +14,7 @@ vi.mock('@shared/lib/agent-actor', () => ({
     }),
   },
 }))
-const cancelled = vi.hoisted(() => [] as string[][])
-vi.mock('./scheduled-task-service', () => ({
-  cancelPendingWakeForSession: async (slug: string, id: string) => {
-    cancelled.push([slug, id])
-  },
-}))
-
+import { sessionWaits } from '@shared/lib/session-waits'
 import { messageAuthor, notifications, sessionUnreadMarks, todos } from '@shared/lib/db/schema'
 import { createNotification } from './notification-service'
 import { deleteSessionAndRecords, deleteSessionRecords } from './session-deletion'
@@ -33,7 +27,6 @@ const notified = async () =>
 
 beforeEach(async () => {
   actors.sessions = { agent: new Set(['s1', 's2']), other: new Set(['s1']) }
-  cancelled.length = 0
   for (const [agentSlug, sessionId] of [['agent', 's1'], ['agent', 's2'], ['other', 's1']]) {
     await database.db.insert(messageAuthor).values({
       id: `${agentSlug}-${sessionId}`, agentSlug, sessionId, integrationId: 'slack', display: '{}',
@@ -44,12 +37,13 @@ beforeEach(async () => {
 
 describe('deleteSessionAndRecords', () => {
   it('deletes the session and what the host keeps about it, and nothing of its other sessions', async () => {
+    const wake = await sessionWaits.open({ waiter: { type: 'session', agentSlug: 'agent', sessionId: 's2' }, on: { kind: 'wake' }, wakeAt: Date.now() + 60_000, scheduleExpression: 'in 1 minute', note: 'check' })
     expect(await deleteSessionAndRecords('agent', 's2')).toBe(true)
 
     expect(actors.sessions.agent).toEqual(new Set(['s1']))
     expect(await authors()).toEqual(['agent/s1', 'other/s1'])
     expect(await notified()).toEqual(['agent/s1', 'other/s1'])
-    expect(cancelled).toEqual([['agent', 's2']])
+    expect(await sessionWaits.get(wake.id, 'wake')).toBeNull()
   })
 
   it('leaves another agent\'s records alone when it has a session with the same id', async () => {
@@ -67,7 +61,6 @@ describe('deleteSessionAndRecords', () => {
 
     expect(await authors()).toHaveLength(3)
     expect(await notified()).toHaveLength(3)
-    expect(cancelled).toEqual([])
   })
 })
 

@@ -11,6 +11,8 @@ import { Hono } from 'hono'
 import { createSummarizerText, getConfiguredLlmClientAndModel } from '@shared/lib/llm-provider/helpers'
 import {
   getScheduledTask,
+  getTaskOrWake,
+  closeWake,
   cancelScheduledTask,
   resetScheduledTask,
   updateTaskTimezone,
@@ -27,7 +29,6 @@ import { promptUpdateSchema } from './trigger-prompt-schema'
 import { getSecretEnvVars } from '@shared/lib/services/secrets-service'
 import { agents } from '@shared/lib/agent-actor'
 import { withSessionStatus } from '@shared/lib/session-status'
-import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { getSettings } from '@shared/lib/config/settings'
 import { resolveSessionDefaults } from '@shared/lib/services/session-defaults'
 import { validateCronExpression, getFrequencyWarning } from '@shared/lib/services/schedule-parser'
@@ -37,9 +38,17 @@ import { logAuditEvent } from '@shared/lib/services/audit-log-service'
 import { deliverSessionWake } from '@shared/lib/scheduler/wake-delivery'
 import { Authenticated, EntityAgentRole } from '../middleware/auth'
 
-const scheduledTasksRouter = new Hono()
+type TaskOrWake = NonNullable<Awaited<ReturnType<typeof getTaskOrWake>>>
+const scheduledTasksRouter = new Hono<{ Variables: { taskOrWake: TaskOrWake } }>()
 
 scheduledTasksRouter.use('*', Authenticated())
+
+const TaskOrWakeRole = EntityAgentRole({
+  paramName: 'taskId',
+  lookupFn: getTaskOrWake,
+  contextKey: 'taskOrWake',
+  entityName: 'Scheduled task',
+})
 
 const TaskAgentRole = EntityAgentRole({
   paramName: 'taskId',
@@ -73,27 +82,14 @@ scheduledTasksRouter.get('/:taskId/sessions', TaskAgentRole('viewer'), async (c)
 })
 
 // DELETE /api/scheduled-tasks/:taskId - Cancel a scheduled task
-scheduledTasksRouter.delete('/:taskId', TaskAgentRole('user'), async (c) => {
+scheduledTasksRouter.delete('/:taskId', TaskOrWakeRole('user'), async (c) => {
   try {
-    const task = c.get('scheduledTask' as never) as Awaited<ReturnType<typeof getScheduledTask>>
-    const cancelled = await cancelScheduledTask(task!.id)
-
-    if (!cancelled) {
+    const task = c.get('taskOrWake')
+    if (!('wake' in task ? await closeWake(task.wake) : await cancelScheduledTask(task.id))) {
       return c.json({ error: 'Scheduled task not found or already cancelled' }, 404)
     }
 
-    await logAuditEvent({ userId: getCurrentUserId(c), object: 'task', objectId: task!.id, action: 'deleted' })
-
-    // Cancelling a session wake changes that session's list/badge state.
-    if (task!.resumeSessionId) {
-      globalFeed.publish({
-        type: 'session_updated',
-        sessionId: task!.resumeSessionId,
-        agentSlug: task!.agentSlug,
-      })
-      await (await agents.require(task!.agentSlug)).sessions.broadcastUpdate(task!.resumeSessionId)
-    }
-
+    await logAuditEvent({ userId: getCurrentUserId(c), object: 'task', objectId: task.id, action: 'deleted' })
     return c.body(null, 204)
   } catch (error) {
     console.error('Failed to cancel scheduled task:', error)
@@ -145,6 +141,7 @@ scheduledTasksRouter.post('/:taskId/resume', TaskAgentRole('user'), async (c) =>
 scheduledTasksRouter.post('/:taskId/reset', TaskAgentRole('user'), async (c) => {
   try {
     const task = c.get('scheduledTask' as never) as Awaited<ReturnType<typeof getScheduledTask>>
+    if (task?.resumeSessionId != null) return c.json({ error: 'Cannot reset a session wake' }, 400)
     const reset = await resetScheduledTask(task!.id)
 
     if (!reset) {
@@ -267,22 +264,21 @@ scheduledTasksRouter.patch('/:taskId/runtime-options', TaskAgentRole('user'), as
 })
 
 // POST /api/scheduled-tasks/:taskId/run-now - Execute a scheduled task immediately
-scheduledTasksRouter.post('/:taskId/run-now', TaskAgentRole('user'), async (c) => {
+scheduledTasksRouter.post('/:taskId/run-now', TaskOrWakeRole('user'), async (c) => {
   try {
-    const task = c.get('scheduledTask' as never) as Awaited<ReturnType<typeof getScheduledTask>>
-    if (!task || (task.status !== 'pending' && task.status !== 'paused')) {
+    const task = c.get('taskOrWake')
+    if (task.status !== 'pending' && task.status !== 'paused') {
       return c.json({ error: 'Task is not pending' }, 400)
     }
 
     // Session wake ("Run now"): resume the target session instead of creating
     // a new one. deliverSessionWake is the same claimed path the scheduler
     // uses, so a wakeup firing at the same instant can never double-deliver.
-    if (task.resumeSessionId) {
-      const result = await deliverSessionWake(task, 'manual')
+    if ('wake' in task) {
+      const result = await deliverSessionWake(task.wake, 'manual')
 
       if (result.outcome === 'delivered' || result.outcome === 'reconciled') {
-        const updated = await getScheduledTask(task.id)
-        return c.json({ sessionId: result.sessionId, agentSlug: task.agentSlug, task: updated }, 201)
+        return c.json({ sessionId: result.sessionId, agentSlug: task.agentSlug, task: null }, 201)
       }
       if (result.outcome === 'in-flight') {
         return c.json({ error: 'This wake is already being delivered' }, 409)
@@ -297,6 +293,7 @@ scheduledTasksRouter.post('/:taskId/run-now', TaskAgentRole('user'), async (c) =
       return c.json({ error: 'Task is not pending' }, 400)
     }
 
+    if (task.resumeSessionId != null) return c.json({ error: 'Cannot run a legacy session wake' }, 400)
     const actor = await agents.require(task.agentSlug)
     await actor.container.start()
     const availableEnvVars = await getSecretEnvVars(task.agentSlug)

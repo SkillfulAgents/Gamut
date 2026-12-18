@@ -10,14 +10,18 @@ import { globalFeed } from '@shared/lib/notifications/global-feed'
 import {
   cancelScheduledTask,
   createScheduledTask,
-  createSessionWake,
+  closeWake,
+  getTaskOrWake,
+  openWake,
+  patchWake,
+  wakeSchedule,
   getScheduledTask,
   listPendingScheduledTasks,
   patchScheduledTask,
   pauseScheduledTask,
   resumeScheduledTask,
-  type ScheduledTask,
 } from '@shared/lib/services/scheduled-task-service'
+import { wakesOf, type SessionWait } from '@shared/lib/session-waits'
 import { updateScheduledTaskInputSchema, type ScheduledTaskUpdateInput } from '@shared/lib/services/automation-update-schema'
 import { resolveTimezoneForAgent } from '@shared/lib/services/timezone-resolver'
 import { getFrequencyWarning, getScheduleCountWarning, validateScheduleExpression } from '@shared/lib/services/schedule-parser'
@@ -83,7 +87,7 @@ export async function scheduleTask({ agentSlug, sessionId, toolUseId, input: raw
   // is visible to it. Best-effort: without them the base result still goes.
   let result = persistedResult(taskId, () => formatScheduleTaskResult(input, taskId, timezone))
   try {
-    result += formatActiveScheduleSummary(await listPendingScheduledTasks(agentSlug))
+    result += formatActiveScheduleSummary(await activeSchedules(agentSlug))
   } catch (summaryError) {
     console.error('[HostTools] Failed to build active-schedule summary:', summaryError)
   }
@@ -101,7 +105,7 @@ export async function scheduleTask({ agentSlug, sessionId, toolUseId, input: raw
 }
 
 /**
- * Persist a session wake: a one-shot scheduled task that resumes THIS
+ * Persist a session wake: a one-shot wait that resumes THIS
  * session instead of starting a new one. Same contract as `scheduleTask`.
  */
 export async function scheduleResume({ agentSlug, sessionId, toolUseId, input: raw }: HostToolRequest): Promise<HostToolResult> {
@@ -121,11 +125,11 @@ export async function scheduleResume({ agentSlug, sessionId, toolUseId, input: r
   const scheduleExpression = /^at\s/i.test(trimmed) ? trimmed : `at ${trimmed}`
 
   let taskId: string
-  let replaced: ScheduledTask | null
+  let replaced: SessionWait<'wake'> | undefined
   let timezone: string | undefined
   try {
     timezone = input.timezone || (await resolveTimezoneForAgent(agentSlug))
-    ;({ taskId, replaced } = await createSessionWake({
+    ;({ taskId, replaced } = await openWake({
       agentSlug,
       scheduleExpression,
       note: input.note,
@@ -140,8 +144,6 @@ export async function scheduleResume({ agentSlug, sessionId, toolUseId, input: r
   }
 
   globalFeed.publish({ type: 'scheduled_task_created', taskId, agentSlug, resumeSessionId: sessionId })
-  // The pending wake is session-level state (badges, the resume banner).
-  globalFeed.publish({ type: 'session_updated', sessionId, agentSlug })
 
   const result = persistedResult(taskId, () => {
     const parsed = validateScheduleExpression('at', scheduleExpression, timezone)
@@ -150,7 +152,7 @@ export async function scheduleResume({ agentSlug, sessionId, toolUseId, input: r
       `Scheduled this session to auto-resume at ${resolvedTime}${timezone ? ` (${timezone})` : ''} (wake ID: ${taskId}).\n\n` +
       `Your note (echoed back to you on wake): "${input.note}"`
     if (replaced) {
-      text += `\n\nReplaced this session's previous pending wake (was scheduled for ${replaced.nextExecutionAt.toISOString()}). A session holds at most one pending wake.`
+      text += `\n\nReplaced this session's previous pending wake (was scheduled for ${new Date(replaced.wakeAt).toISOString()}). A session holds at most one pending wake.`
     }
     return (
       text +
@@ -168,7 +170,6 @@ export async function scheduleResume({ agentSlug, sessionId, toolUseId, input: r
       agentSlug,
       resumeSessionId: sessionId,
     },
-    { type: 'session_updated' },
   ])
 }
 
@@ -186,9 +187,14 @@ function persistedResult(taskId: string, build: () => string): string {
   }
 }
 
+async function activeSchedules(agentSlug: string) {
+  const [tasks, wakes] = await Promise.all([listPendingScheduledTasks(agentSlug), wakesOf(agentSlug)])
+  return [...tasks, ...wakes.map(wakeSchedule)]
+}
+
 export async function listScheduledTasks({ agentSlug }: HostToolRequest): Promise<HostToolResult> {
   try {
-    const tasks = await listPendingScheduledTasks(agentSlug)
+    const tasks = await activeSchedules(agentSlug)
     if (tasks.length === 0) return resolved('No scheduled tasks on the schedule for this agent.')
     const lines = tasks.map((t) => {
       const kind = t.resumeSessionId
@@ -215,7 +221,7 @@ export async function updateScheduledTask({ agentSlug, toolUseId, input: raw }: 
       return rejected(`Invalid tool input: ${error instanceof Error ? error.message : 'Invalid tool input'}`)
     }
 
-    const task = await getScheduledTask(input.task_id)
+    const task = await getTaskOrWake(input.task_id)
     if (!task || task.agentSlug !== agentSlug) return rejected(`Scheduled task ${input.task_id} not found`)
 
     if (input.schedule_expression !== undefined) {
@@ -225,15 +231,16 @@ export async function updateScheduledTask({ agentSlug, toolUseId, input: raw }: 
       }
     }
 
-    const updated = await patchScheduledTask(input.task_id, {
+    const patch = {
       ...(input.schedule_expression !== undefined ? { scheduleExpression: input.schedule_expression } : {}),
       ...(input.prompt !== undefined ? { prompt: input.prompt } : {}),
-    })
+    }
+    const updated = 'wake' in task ? await patchWake(task.wake, patch) : await patchScheduledTask(input.task_id, patch)
     if (!updated) {
       return rejected(`Scheduled task ${input.task_id} could not be updated — only pending or paused tasks are editable`)
     }
 
-    const refreshed = await getScheduledTask(input.task_id)
+    const refreshed = await getTaskOrWake(input.task_id)
     globalFeed.publish({ type: 'scheduled_task_updated', taskId: input.task_id, agentSlug })
 
     const changed = [
@@ -259,10 +266,10 @@ export async function cancelScheduledTaskTool({ agentSlug, toolUseId, input: raw
     if (input === undefined) return rejected('Invalid tool input')
     if (!input.task_id) return rejected('Missing required field: task_id')
 
-    const task = await getScheduledTask(input.task_id)
+    const task = await getTaskOrWake(input.task_id)
     if (!task || task.agentSlug !== agentSlug) return rejected(`Scheduled task ${input.task_id} not found`)
 
-    if (!(await cancelScheduledTask(input.task_id))) {
+    if (!('wake' in task ? await closeWake(task.wake) : await cancelScheduledTask(input.task_id))) {
       return rejected(`Scheduled task ${input.task_id} could not be cancelled — it may have already executed or been cancelled`)
     }
 
@@ -346,7 +353,7 @@ ${continuation}`
  * warning when that is high, and the full list, so the agent can spot a
  * duplicate or an overlap and correct itself.
  */
-function formatActiveScheduleSummary(tasks: ScheduledTask[]): string {
+function formatActiveScheduleSummary(tasks: Awaited<ReturnType<typeof activeSchedules>>): string {
   const count = tasks.length
   let summary = `\n\nActive schedules for this agent: ${count}`
 

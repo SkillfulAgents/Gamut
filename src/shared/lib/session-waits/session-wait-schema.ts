@@ -15,8 +15,10 @@ const agentSessionOn = sessionAddress.extend({ kind: z.literal('agent-session'),
 /** A person answering a request card the waiter's session raised. */
 const userRequestOn = z.object({ kind: z.literal('user-request'), agentSlug: z.string(), requestId: z.string() })
 
+const wakeOn = z.object({ kind: z.literal('wake') })
+
 /** What it waits on. */
-export const waitOnSchema = z.discriminatedUnion('kind', [agentSessionOn, userRequestOn])
+export const waitOnSchema = z.discriminatedUnion('kind', [agentSessionOn, userRequestOn, wakeOn])
 export type WaitOn = z.infer<typeof waitOnSchema>
 
 /** How a turn of the waited-on session ended, as its actor reported it, and when the host heard it (epoch ms). */
@@ -63,9 +65,21 @@ const userRequestWaitDataSchema = z.object({
   firstFailedAt: z.number().optional(),
 })
 
+const wakeWaitDataSchema = z.object({
+  waiter: waiterSchema,
+  on: wakeOn,
+  wakeAt: z.number(),
+  scheduleExpression: z.string(),
+  note: z.string(),
+  summary: z.string().nullish(),
+  timezone: z.string().nullish(),
+  createdByUserId: z.string().nullish(),
+})
+export const wakePatchSchema = wakeWaitDataSchema.pick({ wakeAt: true, scheduleExpression: true, note: true }).partial()
+
 /** The `data` column of each kind's rows. A new kind adds its schema here and its variant to `waitOnSchema`. */
-const waitDataSchemas = { 'agent-session': agentSessionWaitDataSchema, 'user-request': userRequestWaitDataSchema } as const
-export const sessionWaitDataSchema = z.union([agentSessionWaitDataSchema, userRequestWaitDataSchema])
+const waitDataSchemas = { 'agent-session': agentSessionWaitDataSchema, 'user-request': userRequestWaitDataSchema, wake: wakeWaitDataSchema } as const
+export const sessionWaitDataSchema = z.union([agentSessionWaitDataSchema, userRequestWaitDataSchema, wakeWaitDataSchema])
 
 export type WaitKind = keyof typeof waitDataSchemas
 
@@ -74,7 +88,7 @@ export type WaitKind = keyof typeof waitDataSchemas
  * session invoked again is a new wait: the old row's state is not carried over.
  * A request's id is the request itself: its row may hold the answer already kept.
  */
-export const reopenPolicy: Record<WaitKind, 'replace' | 'keep'> = { 'agent-session': 'replace', 'user-request': 'keep' }
+export const reopenPolicy: Record<WaitKind, 'replace' | 'keep'> = { 'agent-session': 'replace', 'user-request': 'keep', wake: 'replace' }
 type DataByKind = { [K in WaitKind]: z.infer<(typeof waitDataSchemas)[K]> }
 /** One kind's row data. Without a kind, an agent-session wait's. */
 export type SessionWaitData<K extends WaitKind = 'agent-session'> = DataByKind[K]
@@ -97,6 +111,7 @@ export function waiterKey(waiter: SessionWaiter): string {
 export function onKey(on: WaitOn): string {
   switch (on.kind) {
     case 'agent-session': return `${on.agentSlug}/${on.sessionId}`
+    case 'wake': return 'wake'
     case 'user-request': return `${on.agentSlug}/${on.requestId}`
   }
 }

@@ -345,6 +345,16 @@ describe('the wait', () => {
     expect(waited.value).toMatchObject({ status: 'completed', last_message: 'Done at last' })
   })
 
+  it('settles a finished turn while its wake is still open', async () => {
+    const { value } = await call(invokeAgentTool, { agent: 'alpha', prompt: 'Sleep [slow]', wait_seconds: 0 }, person('alice'))
+    const session = fake.state.sessions.get(value.session_id)!
+    await sessionWaits.open({ waiter: { type: 'session', agentSlug: session.agent, sessionId: session.id }, on: { kind: 'wake' }, wakeAt: Date.now() + 60_000, scheduleExpression: 'in 1 minute', note: 'check' })
+    fake.say(session, 'Sleeping')
+    session.active = false
+    const waited = await call(waitForSessionTool, { agent: 'alpha', session_id: session.id, wait_seconds: 1 }, person('alice'))
+    expect(waited.value.status).toBe('completed')
+  })
+
   it('a session idle while it waits on a session it invoked answers running, not completed', async () => {
     const { value } = await call(invokeAgentTool, { agent: 'alpha', prompt: 'Delegate [slow]', wait_seconds: 0 }, person('alice'))
     const session = fake.state.sessions.get(value.session_id)!

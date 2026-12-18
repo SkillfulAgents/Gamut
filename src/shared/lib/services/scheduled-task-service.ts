@@ -8,7 +8,9 @@ import { storedRuntimeOptionsUpdate, type StoredRuntimeOptions } from '@shared/l
  */
 
 import { db } from '@shared/lib/db'
-import { batch, changesOf } from '@shared/lib/db/batch'
+import { sessionWaits, ofKind, type SessionRef, type SessionWait, type SessionWaiter } from '@shared/lib/session-waits'
+import { globalFeed } from '@shared/lib/notifications/global-feed'
+import { changesOf } from '@shared/lib/db/batch'
 import { scheduledTasks, type ScheduledTask, type NewScheduledTask } from '@shared/lib/db/schema'
 import { eq, and, lte, inArray, isNotNull, isNull, desc, sql } from 'drizzle-orm'
 import { getNextCronTime, parseAtSyntax } from './schedule-parser'
@@ -34,21 +36,16 @@ export interface CreateScheduledTaskParams extends Partial<StoredRuntimeOptions>
   createdBySessionId?: string
   createdByUserId?: string
   timezone?: string
-  // When set, firing this task resumes the referenced session instead of
-  // creating a new one. Prefer createSessionWake(), which also enforces the
-  // one-pending-wake-per-session invariant.
-  resumeSessionId?: string
 }
 
-export interface CreateSessionWakeParams {
+export interface OpenWakeParams {
   agentSlug: string
   // 'at' syntax expression, e.g. "at tomorrow 9am"
   scheduleExpression: string
   // Why the session is sleeping / what to check on wake — echoed back verbatim
-  // in the wake message. Stored as the task prompt.
+  // in the wake message.
   note: string
-  // One line for the user, shown in the pending-wake banner. Stored as the task
-  // name (the scheduled task's display name).
+  // One line for the user, shown in the pending-wake banner.
   summary?: string
   sessionId: string
   createdByUserId?: string
@@ -83,7 +80,7 @@ const SYNC_RETRY_MS = 60_000
 export async function syncScheduleWakeup(taskId: string): Promise<void> {
   if (!isBackgroundWorkInitialized() || !taskManager().handles(AGENT_CRON_TASK_TYPE)) return
   await serializeByKey(`schedule-wakeup:${taskId}`, async () => {
-    const task = await getScheduledTask(taskId)
+    const task = await getTaskOrWake(taskId)
     if (task?.status !== 'pending') {
       await taskManager().cancel(agentCronJobId(taskId))
       return
@@ -114,18 +111,26 @@ async function afterScheduleWrite(taskId: string): Promise<void> {
 }
 
 /**
- * After a write that landed: a wake that will not fire. A session waiting on
- * the session it would have woken looks at it again, as it may have finished.
- * In the background, so a failure here never fails the write. Loaded on use,
- * as error reporting is above: the notices reach the agents.
+ * Notify the list and the open session. A failed broadcast cannot undo the write.
  */
-function afterWakeEnded(taskId: string): void {
+function announceWake({ agentSlug, sessionId }: SessionRef): void {
+  globalFeed.publish({ type: 'session_updated', sessionId, agentSlug })
   background(async () => {
-    const task = await getScheduledTask(taskId)
-    if (!task?.resumeSessionId) return
+    const { agents } = await import('@shared/lib/agent-actor')
+    await (await agents.get(agentSlug))?.sessions.broadcastUpdate(sessionId)
+  }, { name: 'scheduled-task-service.announce-wake' })
+}
+
+/** Only the closer of this exact row cancels its timer and rechecks its callers. */
+export async function closeWake(wake: SessionWait<'wake'>): Promise<boolean> {
+  if (!(await sessionWaits.close(wake.id))) return false
+  await afterScheduleWrite(wake.id)
+  announceWake(wake.waiter)
+  background(async () => {
     const { lookAtCallee } = await import('./x-agent/wait-notices')
-    await lookAtCallee({ agentSlug: task.agentSlug, sessionId: task.resumeSessionId })
+    await lookAtCallee(wake.waiter)
   }, { name: 'scheduled-task-service.recheck-callee' })
+  return true
 }
 
 // ============================================================================
@@ -168,7 +173,6 @@ export async function createScheduledTask(
     model: params.model || null,
     effort: params.effort || null,
     speed: params.speed || null,
-    resumeSessionId: params.resumeSessionId || null,
   }
 
   await db.insert(scheduledTasks).values(newTask)
@@ -185,102 +189,34 @@ export async function createScheduledTask(
 }
 
 /**
- * Create a session wake: a one-shot task that resumes an existing session when
- * it fires. A session can hold at most one pending wake — creating a new one
- * cancels and replaces any existing pending wake for the same session, and the
- * replaced task is returned so callers can surface the swap.
- *
- * The schedule expression is validated BEFORE any mutation (a bad wakeTime
- * must never cancel the session's valid wake), and the cancel+insert pair runs
- * as one batch so concurrent calls can't interleave into duplicate pending
- * wakes. A partial unique index on pending wakes backstops both.
+ * Read the displaced wake for the tool result, then swap ids in one write.
+ * Serialize replacements so each one cancels the timer it displaced.
  */
-const MAX_WAKE_REPLACE_ATTEMPTS = 5
+export function openWake(params: OpenWakeParams) {
+  return serializeByKey(`session-wake:${params.agentSlug}\u0000${params.sessionId}`, async () => {
+    const { agentSlug, sessionId, ...fields } = params
+    const wakeAt = parseAtSyntax(params.scheduleExpression, params.timezone).getTime()
+    const waiter: SessionWaiter = { type: 'session', agentSlug, sessionId }
+    const [replaced] = ofKind(await sessionWaits.heldBy(waiter), 'wake')
+    const { id } = await sessionWaits.open({ waiter, on: { kind: 'wake' }, wakeAt, ...fields })
+    if (replaced) await afterScheduleWrite(replaced.id)
+    await afterScheduleWrite(id)
+    announceWake(waiter)
 
-/** The partial unique index on pending wakes rejected an insert (SQLite names the column, not the index). */
-function isPendingWakeConflict(error: unknown): boolean {
-  return error instanceof Error
-    && error.message.includes('UNIQUE constraint failed')
-    && error.message.includes('resume_session_id')
-}
-
-export function createSessionWake(
-  params: CreateSessionWakeParams
-): Promise<{ taskId: string; replaced: ScheduledTask | null }> {
-  // Wakes for one session are serialized within this process, so a burst of
-  // replacements lands in arrival order with every call succeeding, each
-  // reporting the wake it displaced. The batch below still guards against
-  // another process through the partial unique index.
-  return serializeByKey(`session-wake:${params.agentSlug}\u0000${params.sessionId}`, () =>
-    replaceSessionWake(params),
-  )
-}
-
-async function replaceSessionWake(
-  params: CreateSessionWakeParams
-): Promise<{ taskId: string; replaced: ScheduledTask | null }> {
-  // Throws on unparseable/past expressions — before existing state is touched.
-  const nextExecutionAt = parseAtSyntax(params.scheduleExpression, params.timezone || undefined)
-
-  const id = crypto.randomUUID()
-  const now = new Date()
-  const newTask: NewScheduledTask = {
-    id,
-    agentSlug: params.agentSlug,
-    scheduleType: 'at',
-    scheduleExpression: params.scheduleExpression,
-    prompt: params.note,
-    name: params.summary,
-    status: 'pending',
-    nextExecutionAt,
-    isRecurring: false,
-    executionCount: 0,
-    createdAt: now,
-    createdBySessionId: params.sessionId,
-    createdByUserId: params.createdByUserId,
-    timezone: params.timezone || null,
-    resumeSessionId: params.sessionId,
-  }
-
-  const pendingWake = and(
-    eq(scheduledTasks.agentSlug, params.agentSlug),
-    eq(scheduledTasks.resumeSessionId, params.sessionId),
-    eq(scheduledTasks.status, 'pending')
-  )
-  // `replaced` is the wake this call cancels, so cancel it by id and let the
-  // change count say whether it was still pending: a concurrent cancel that
-  // got there first means nothing was replaced. A concurrent create that got
-  // there first leaves its own pending wake, which the partial unique index
-  // rejects the insert against; read again and replace that one instead.
-  let replaced: ScheduledTask | null = null
-  for (let attempt = 1; ; attempt++) {
-    const existing = (await db.select().from(scheduledTasks).where(pendingWake).get()) ?? null
-    const cancelExisting = existing
-      ? [
-          db.update(scheduledTasks)
-            .set({ status: 'cancelled', cancelledAt: now })
-            .where(and(eq(scheduledTasks.id, existing.id), eq(scheduledTasks.status, 'pending'))),
-        ]
-      : []
-    try {
-      const results = await batch([...cancelExisting, db.insert(scheduledTasks).values(newTask)])
-      replaced = existing && changesOf(results[0]) > 0 ? existing : null
-      if (existing) await afterScheduleWrite(existing.id)
-      await afterScheduleWrite(id)
-      break
-    } catch (error) {
-      if (attempt >= MAX_WAKE_REPLACE_ATTEMPTS || !isPendingWakeConflict(error)) throw error
-    }
-  }
-
-  trackServerEvent('task_scheduled', {
-    scheduleType: 'at',
-    isRecurring: false,
-    scheduleExpression: params.scheduleExpression,
-    agentSlug: params.agentSlug,
+    trackServerEvent('task_scheduled', {
+      scheduleType: 'at', isRecurring: false, scheduleExpression: params.scheduleExpression, agentSlug,
+    })
+    return { taskId: id, replaced }
   })
+}
 
-  return { taskId: id, replaced }
+export async function patchWake(wake: SessionWait<'wake'>, patch: ScheduledTaskPatch): Promise<boolean> {
+  const { scheduleExpression, prompt: note } = patch
+  const wakeAt = scheduleExpression === undefined ? undefined : parseAtSyntax(scheduleExpression, wake.timezone ?? undefined).getTime()
+  if (!(await sessionWaits.patchWake(wake.id, { scheduleExpression, wakeAt, note }))) return false
+  if (wakeAt !== undefined) await afterScheduleWrite(wake.id)
+  announceWake(wake.waiter)
+  return true
 }
 
 // ============================================================================
@@ -288,51 +224,20 @@ async function replaceSessionWake(
 // ============================================================================
 
 /**
- * Get the pending wake for a session, if any. There is at most one — the
- * one-pending-wake-per-session invariant is enforced by createSessionWake.
+ * The fields shared by the schedule tools and the two routes that accept wake ids.
  */
-export async function getPendingWakeForSession(
-  agentSlug: string,
-  sessionId: string
-): Promise<ScheduledTask | null> {
-  const results = await db
-    .select()
-    .from(scheduledTasks)
-    .where(
-      and(
-        eq(scheduledTasks.agentSlug, agentSlug),
-        eq(scheduledTasks.resumeSessionId, sessionId),
-        eq(scheduledTasks.status, 'pending')
-      )
-    )
-
-  return results[0] || null
+export function wakeSchedule(wake: SessionWait<'wake'>) {
+  const scheduleType: ScheduledTask['scheduleType'] = 'at'
+  return {
+    wake, id: wake.id, agentSlug: wake.waiter.agentSlug, resumeSessionId: wake.waiter.sessionId,
+    scheduleType, scheduleExpression: wake.scheduleExpression, nextExecutionAt: new Date(wake.wakeAt),
+    status: 'pending', name: wake.summary, prompt: wake.note, timezone: wake.timezone,
+  }
 }
 
-/**
- * List all pending session wakes for an agent (tasks that resume an existing
- * session rather than create a new one).
- */
-export async function listPendingWakesByAgent(agentSlug: string): Promise<ScheduledTask[]> {
-  return db
-    .select()
-    .from(scheduledTasks)
-    .where(
-      and(
-        eq(scheduledTasks.agentSlug, agentSlug),
-        isNotNull(scheduledTasks.resumeSessionId),
-        eq(scheduledTasks.status, 'pending')
-      )
-    )
-}
-
-/**
- * Session ids with a pending wake for an agent. Used by cleanup paths (e.g.
- * auto-delete) that must not destroy a session scheduled to resume.
- */
-export async function listSessionIdsWithPendingWakes(agentSlug: string): Promise<Set<string>> {
-  const wakes = await listPendingWakesByAgent(agentSlug)
-  return new Set(wakes.map((w) => w.resumeSessionId!))
+export async function getTaskOrWake(id: string) {
+  const wake = await sessionWaits.get(id, 'wake')
+  return wake ? wakeSchedule(wake) : getScheduledTask(id)
 }
 
 /**
@@ -481,24 +386,8 @@ export async function cancelScheduledTask(taskId: string): Promise<boolean> {
     )
 
   const cancelled = changesOf(result) > 0
-  if (cancelled) {
-    await afterScheduleWrite(taskId)
-    afterWakeEnded(taskId)
-  }
+  if (cancelled) await afterScheduleWrite(taskId)
   return cancelled
-}
-
-/**
- * Cancel the pending wake targeting a session, if any. Called when the session
- * is deleted so the scheduler never fires a wake at a session that's gone.
- */
-export async function cancelPendingWakeForSession(
-  agentSlug: string,
-  sessionId: string
-): Promise<boolean> {
-  const wake = await getPendingWakeForSession(agentSlug, sessionId)
-  if (!wake) return false
-  return cancelScheduledTask(wake.id)
 }
 
 /**
@@ -634,7 +523,6 @@ export async function markTaskFailed(taskId: string, _error: string): Promise<vo
       lastExecutedAt: new Date(),
     })
     .where(eq(scheduledTasks.id, taskId))
-  afterWakeEnded(taskId)
 }
 
 /**

@@ -15,7 +15,7 @@ export function agentCronJobId(scheduleId: string): string {
 
 /**
  * How long an overdue session wake keeps retrying (via its wakeup)
- * before being marked failed. Unlike regular one-shot tasks, a wake may be
+ * before it closes. Unlike regular one-shot tasks, a wake may be
  * days in the making — a transient failure at fire time (runtime restarting,
  * machine waking from sleep) must not permanently kill it. A session wait's
  * notice that cannot go retries as long.

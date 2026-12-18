@@ -16,7 +16,6 @@ const state = vi.hoisted(() => ({
   names: new Map<string, string>(),
   sessions: new Map<string, { isActive: boolean; isAwaitingInput: boolean }>(),
   requests: new Map<string, { kind: string; blocking: boolean; autoApproved: boolean }[]>(),
-  wakes: [] as { agentSlug: string; resumeSessionId: string; nextExecutionAt: Date }[],
   workspace: new Map<string, Map<string, { kind: 'file' | 'directory'; bytes?: Uint8Array }>>(),
   decisions: [] as { questions: Record<string, { options?: Record<string, string> }> }[],
   agentProbabilities: {} as Record<string, number>,
@@ -45,9 +44,7 @@ vi.mock('../middleware/auth', () => ({
 vi.mock('@shared/lib/services/user-settings-service', () => ({
   isExperimentEnabled: async (userId: string, id: string) => id === 'todo-board' && state.experimentOn.has(userId),
 }))
-vi.mock('@shared/lib/services/scheduled-task-service', () => ({
-  listPendingWakesByAgent: async (slug: string) => state.wakes.filter((w) => w.agentSlug === slug),
-}))
+import { sessionWaits } from '@shared/lib/session-waits'
 vi.mock('@shared/lib/decision', () => ({
   configuredDecisionProviderFrom: () => ({
     decideFrom: async (_settings: unknown, request: { questions: Record<string, { options?: Record<string, string> }> }) => {
@@ -153,7 +150,6 @@ beforeEach(async () => {
   state.names = new Map()
   state.sessions = new Map()
   state.requests = new Map()
-  state.wakes = []
   state.workspace = new Map()
   state.decisions = []
   state.agentProbabilities = {}
@@ -514,14 +510,14 @@ describe('board columns', () => {
   it('say when idle work is asleep until a scheduled wake', async () => {
     const item = await startDraft()
     const wakeAt = new Date(Date.now() + 3 * 60 * 60_000)
-    state.wakes = [{ agentSlug: 'agent-a', resumeSessionId: 'session-1', nextExecutionAt: wakeAt }]
+    const wake = await sessionWaits.open({ waiter: { type: 'session', agentSlug: 'agent-a', sessionId: 'session-1' }, on: { kind: 'wake' }, wakeAt: wakeAt.getTime(), scheduleExpression: 'at noon', note: 'check' })
     // Still working: not asleep yet.
     expect((await (await call('')).json()).todos[0]).toMatchObject({ id: item.id, column: 'working', pendingWakeAt: null })
 
     state.sessions.set('agent-a/session-1', { isActive: false, isAwaitingInput: false })
     expect((await (await call('')).json()).todos[0]).toMatchObject({ column: 'has_updates', pendingWakeAt: wakeAt.getTime() })
 
-    state.wakes = []
+    await sessionWaits.close(wake.id)
     expect((await (await call('')).json()).todos[0]).toMatchObject({ column: 'has_updates', pendingWakeAt: null })
   })
 

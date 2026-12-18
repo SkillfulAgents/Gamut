@@ -19,7 +19,7 @@ import { normalizeWorkspacePath } from '@shared/lib/agent-actor/workspace-path'
 import { getCurrentUserId } from '@shared/lib/auth/config'
 import type { TodoRow } from '@shared/lib/db/schema'
 import { assertConnectionSelectionAccess } from '@shared/lib/llm-provider/connection-runtime'
-import { listPendingWakesByAgent } from '@shared/lib/services/scheduled-task-service'
+import { wakesOf } from '@shared/lib/session-waits'
 import {
   addSessionTodo,
   claimStart,
@@ -76,8 +76,8 @@ const wakeKey = (agentSlug: string, sessionId: string) => `${agentSlug}/${sessio
 async function pendingWakesFor(rows: TodoRow[], readableAgents: ReadonlySet<string>): Promise<PendingWakes> {
   const slugs = [...new Set(rows.flatMap((row) =>
     row.status === 'active' && row.sessionId && row.agentSlug && readableAgents.has(row.agentSlug) ? [row.agentSlug] : []))]
-  const wakes = (await Promise.all(slugs.map(listPendingWakesByAgent))).flat()
-  return new Map(wakes.map((w) => [wakeKey(w.agentSlug, w.resumeSessionId!), w.nextExecutionAt.getTime()]))
+  const wakes = (await Promise.all(slugs.map(wakesOf))).flat()
+  return new Map(wakes.map((w) => [wakeKey(w.waiter.agentSlug, w.waiter.sessionId), w.wakeAt]))
 }
 
 /** The session metadata of each readable agent that runs some of the started work among `rows`, read once per agent. */

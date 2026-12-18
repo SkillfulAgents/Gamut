@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import type { HostToolName, HostToolRequest, HostToolResult } from '@shared/lib/agent-actor/host-port'
+import type { SessionWait } from '@shared/lib/session-waits'
 
 type MockFn = (...args: any[]) => any
 const mockListPendingScheduledTasks = vi.fn<MockFn>(() => Promise.resolve([]))
@@ -9,16 +10,27 @@ const mockPauseScheduledTask = vi.fn<MockFn>(() => Promise.resolve(true))
 const mockResumeScheduledTask = vi.fn<MockFn>(() => Promise.resolve(true))
 const mockPatchScheduledTask = vi.fn<MockFn>(() => Promise.resolve(true))
 const mockCreateScheduledTask = vi.fn<MockFn>(() => Promise.resolve('task_new_id'))
-const mockCreateSessionWake = vi.fn<MockFn>(() => Promise.resolve({ taskId: 'wake_new_id', replaced: null }))
-vi.mock('@shared/lib/services/scheduled-task-service', () => ({
+const mockOpenWake = vi.fn<MockFn>(() => Promise.resolve({ taskId: 'wake_new_id', replaced: null }))
+const mockWakesOf = vi.fn<MockFn>(() => Promise.resolve([]))
+const mockCloseWake = vi.fn<MockFn>(() => Promise.resolve(true))
+const mockPatchWake = vi.fn<MockFn>(() => Promise.resolve(true))
+vi.mock('@shared/lib/session-waits', async (original) => ({
+  ...await original<typeof import('@shared/lib/session-waits')>(),
+  wakesOf: (...args: unknown[]) => mockWakesOf(...args),
+}))
+vi.mock('@shared/lib/services/scheduled-task-service', async (original) => ({
+  ...await original<typeof import('@shared/lib/services/scheduled-task-service')>(),
+  getTaskOrWake: (...args: unknown[]) => mockGetScheduledTask(...args),
   createScheduledTask: (...args: unknown[]) => mockCreateScheduledTask(...args),
-  createSessionWake: (...args: unknown[]) => mockCreateSessionWake(...args),
+  openWake: (...args: unknown[]) => mockOpenWake(...args),
   listPendingScheduledTasks: (...args: unknown[]) => mockListPendingScheduledTasks(...args),
   getScheduledTask: (...args: unknown[]) => mockGetScheduledTask(...args),
   cancelScheduledTask: (...args: unknown[]) => mockCancelScheduledTask(...args),
   pauseScheduledTask: (...args: unknown[]) => mockPauseScheduledTask(...args),
   resumeScheduledTask: (...args: unknown[]) => mockResumeScheduledTask(...args),
   patchScheduledTask: (...args: unknown[]) => mockPatchScheduledTask(...args),
+  closeWake: (...args: unknown[]) => mockCloseWake(...args),
+  patchWake: (...args: unknown[]) => mockPatchWake(...args),
 }))
 
 // The real parser, unless a test makes the result formatting fail after the write.
@@ -43,6 +55,7 @@ vi.mock('@shared/lib/services/timezone-resolver', () => ({
 const mockSessionMetadata = vi.fn<MockFn>(() => Promise.resolve(null))
 vi.mock('@shared/lib/agent-actor', () => ({
   agents: {
+    get: async () => ({ sessions: { broadcastUpdate: vi.fn() } }),
     require: (agentSlug: string) => ({
       sessions: { metadata: (sessionId: string) => mockSessionMetadata(agentSlug, sessionId) },
     }),
@@ -104,7 +117,7 @@ describe('a schedule that was written', () => {
 
   it('schedule_resume resolves with its id when the result cannot be formatted', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
-    mockCreateSessionWake.mockResolvedValue({ taskId: 'wake_written', replaced: null })
+    mockOpenWake.mockResolvedValue({ taskId: 'wake_written', replaced: null })
     parser.failFormatting = true
 
     const result = await scheduleResume(request('schedule_resume', 'wake-tool-x', {
@@ -123,7 +136,7 @@ describe('schedule_resume', () => {
       note: 'Check whether Dana replied',
     }))
 
-    expect(mockCreateSessionWake).toHaveBeenCalledWith({
+    expect(mockOpenWake).toHaveBeenCalledWith({
       agentSlug: AGENT_SLUG,
       scheduleExpression: 'at tomorrow 9am',
       summary: "Waiting on Dana's reply",
@@ -146,18 +159,18 @@ describe('schedule_resume', () => {
       note: 'Check app review status',
     })))
 
-    expect(mockCreateSessionWake).toHaveBeenCalledWith(
+    expect(mockOpenWake).toHaveBeenCalledWith(
       expect.objectContaining({ scheduleExpression: 'at in 72 hours', summary: undefined })
     )
   })
 
   it('mentions the replaced wake in the tool result', async () => {
-    mockCreateSessionWake.mockResolvedValue({
+    mockOpenWake.mockResolvedValue({
       taskId: 'wake_new_id',
       replaced: {
         id: 'wake_old_id',
-        nextExecutionAt: new Date('2027-01-01T09:00:00.000Z'),
-        prompt: 'Old note',
+        wakeAt: Date.parse('2027-01-01T09:00:00.000Z'),
+        note: 'Old note',
       },
     })
 
@@ -177,18 +190,18 @@ describe('schedule_resume', () => {
     }))
 
     expect(reasonOf(result)).toBe('Missing required fields: wakeTime and note are required')
-    expect(mockCreateSessionWake).not.toHaveBeenCalled()
+    expect(mockOpenWake).not.toHaveBeenCalled()
   })
 
   it('rejects when the wakeTime is missing', async () => {
     const result = await scheduleResume(request('schedule_resume', 'wake-tool-5', { note: 'A note' }))
 
     expect(reasonOf(result)).toBe('Missing required fields: wakeTime and note are required')
-    expect(mockCreateSessionWake).not.toHaveBeenCalled()
+    expect(mockOpenWake).not.toHaveBeenCalled()
   })
 
   it('rejects when wake creation fails (e.g. time in the past)', async () => {
-    mockCreateSessionWake.mockRejectedValue(
+    mockOpenWake.mockRejectedValue(
       new Error('Scheduled time "at yesterday" is in the past')
     )
 
@@ -201,7 +214,7 @@ describe('schedule_resume', () => {
     expect(publish).not.toHaveBeenCalled()
   })
 
-  it('emits scheduled_task_created then session_updated on the session stream and the global feed', async () => {
+  it('emits scheduled_task_created on the session stream and the global feed', async () => {
     const result = await scheduleResume(request('schedule_resume', 'wake-tool-7', {
       wakeTime: 'at tomorrow 9am',
       note: 'Check back',
@@ -217,11 +230,9 @@ describe('schedule_resume', () => {
         agentSlug: AGENT_SLUG,
         resumeSessionId: SESSION_ID,
       },
-      { type: 'session_updated' },
     ])
     expect(publish.mock.calls.map(([event]) => event)).toEqual([
       { type: 'scheduled_task_created', taskId: 'wake_new_id', agentSlug: AGENT_SLUG, resumeSessionId: SESSION_ID },
-      { type: 'session_updated', sessionId: SESSION_ID, agentSlug: AGENT_SLUG },
     ])
   })
 
@@ -234,7 +245,7 @@ describe('schedule_resume', () => {
     })))
 
     expect(mockSessionMetadata).toHaveBeenCalledWith(AGENT_SLUG, SESSION_ID)
-    expect(mockCreateSessionWake).toHaveBeenCalledWith(expect.objectContaining({ createdByUserId: 'user_owner' }))
+    expect(mockOpenWake).toHaveBeenCalledWith(expect.objectContaining({ createdByUserId: 'user_owner' }))
   })
 
   it("prefers the agent's explicit timezone over the owner's", async () => {
@@ -245,7 +256,7 @@ describe('schedule_resume', () => {
     })))
 
     expect(mockResolveTimezoneForAgent).not.toHaveBeenCalled()
-    expect(mockCreateSessionWake).toHaveBeenCalledWith(expect.objectContaining({ timezone: 'America/New_York' }))
+    expect(mockOpenWake).toHaveBeenCalledWith(expect.objectContaining({ timezone: 'America/New_York' }))
     expect(value).toContain('(America/New_York)')
   })
 })
@@ -490,12 +501,12 @@ describe('list_scheduled_tasks', () => {
         scheduleExpression: '0 8 * * *', status: 'pending',
         nextExecutionAt: new Date('2026-06-04T08:00:00Z'), timezone: null, prompt,
       },
-      {
-        id: 'task_wake', name: null, scheduleType: 'at', resumeSessionId: 'sess_1',
-        scheduleExpression: 'at +30 minutes', status: 'pending',
-        nextExecutionAt: new Date('2026-06-04T08:30:00Z'), timezone: null, prompt: note,
-      },
     ])
+    const wake: SessionWait<'wake'> = {
+      id: 'task_wake', createdAt: new Date('2026-06-04T08:00:00Z'), waiter: { type: 'session', agentSlug: AGENT_SLUG, sessionId: 'sess_1' },
+      on: { kind: 'wake' }, scheduleExpression: 'at +30 minutes', wakeAt: Date.parse('2026-06-04T08:30:00Z'), note,
+    }
+    mockWakesOf.mockResolvedValue([wake])
 
     const { value } = resolvedOf(await listScheduledTasks(request('list_scheduled_tasks', 'tool-sched-list-long', {})))
 
@@ -513,7 +524,32 @@ describe('list_scheduled_tasks', () => {
   })
 })
 
+function sleepingWake(): SessionWait<'wake'> {
+  return {
+    id: 'task_wake', createdAt: new Date('2026-06-04T08:00:00Z'), waiter: { type: 'session', agentSlug: AGENT_SLUG, sessionId: 'sess_1' },
+    on: { kind: 'wake' }, scheduleExpression: 'at +30 minutes', wakeAt: Date.parse('2026-06-04T08:30:00Z'), note: 'check',
+  }
+}
+
 describe('update_scheduled_task', () => {
+  it('edits a sleep through patchWake, keeping its id', async () => {
+    const wake = sleepingWake()
+    mockGetScheduledTask.mockResolvedValue({
+      id: wake.id, agentSlug: AGENT_SLUG, scheduleType: 'at', scheduleExpression: wake.scheduleExpression,
+      timezone: null, nextExecutionAt: new Date(wake.wakeAt), wake,
+    })
+    mockPatchWake.mockResolvedValue(true)
+
+    const result = await updateScheduledTask(request('update_scheduled_task', 'tool-sched-update-wake', {
+      task_id: wake.id,
+      prompt: 'Check the reply instead',
+    }))
+
+    expect(mockPatchWake).toHaveBeenCalledWith(wake, { prompt: 'Check the reply instead' })
+    expect(mockPatchScheduledTask).not.toHaveBeenCalled()
+    expect(resolvedOf(result).value).toContain(`scheduled task ${wake.id}`)
+  })
+
   it('updates schedule and prompt in one mutation and preserves the task ID', async () => {
     mockGetScheduledTask.mockResolvedValue({
       id: 'task_existing',
@@ -621,6 +657,21 @@ describe('cancel_scheduled_task', () => {
 
     expect(reasonOf(result)).toContain('could not be cancelled')
     expect(publish).not.toHaveBeenCalled()
+  })
+
+  it('cancels a sleep through closeWake, and rejects when the sleep already ended', async () => {
+    const wake = sleepingWake()
+    mockGetScheduledTask.mockResolvedValue({ id: wake.id, agentSlug: AGENT_SLUG, wake })
+    mockCloseWake.mockResolvedValue(true)
+
+    const cancelled = await cancelScheduledTaskTool(request('cancel_scheduled_task', 'tool-sched-cancel-wake', { task_id: 'task_wake' }))
+    expect(mockCloseWake).toHaveBeenCalledWith(wake)
+    expect(mockCancelScheduledTask).not.toHaveBeenCalled()
+    expect(resolvedOf(cancelled).value).toContain('has been cancelled')
+
+    mockCloseWake.mockResolvedValueOnce(false)
+    const ended = await cancelScheduledTaskTool(request('cancel_scheduled_task', 'tool-sched-cancel-wake-2', { task_id: 'task_wake' }))
+    expect(reasonOf(ended)).toContain('could not be cancelled')
   })
 
   it('rejects when task_id is missing', async () => {

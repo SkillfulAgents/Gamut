@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { sql } from 'drizzle-orm'
 import type { AppDatabase } from '../../db/drivers/types'
 import { createTestDatabase, type TestDatabase } from '../../db/testing/create-test-database'
 import type { DeliverRequest } from '@shared/lib/agent-actor/types'
@@ -20,8 +21,6 @@ vi.mock('@shared/lib/background-work', async (importOriginal) => ({
   taskManager: () => ({ handles: () => true, at: async (at: number) => mockLookAgain(Math.ceil((at - Date.now()) / 1000) * 1000), cancel: async () => {} }),
 }))
 
-const mockPendingWake = vi.fn(async (..._args: unknown[]): Promise<{ id: string; createdAt: Date; nextExecutionAt: Date } | null> => null)
-vi.mock('@shared/lib/services/scheduled-task-service', () => ({ getPendingWakeForSession: (...args: unknown[]) => mockPendingWake(...args) }))
 const REPLY = { content: 'Done.\nSee report.md', isApiErrorMessage: false }
 const mockReply = vi.fn(async (..._args: unknown[]): Promise<typeof REPLY | null> => REPLY)
 vi.mock('./last-assistant-reply', () => ({ readLastAssistantReply: (...args: unknown[]) => mockReply(...args) }))
@@ -64,6 +63,7 @@ vi.mock('@shared/lib/agent-actor', () => ({
   },
 }))
 
+import { closeWake } from '../scheduled-task-service'
 import { backgroundSettled } from '@shared/lib/background'
 import { agents } from '@shared/lib/agent-actor'
 import { DeliveryError } from '@shared/lib/agent-actor/delivery-errors'
@@ -77,6 +77,13 @@ const A = { agentSlug: 'a', sessionId: 's1' }
 const B = { agentSlug: 'b', sessionId: 's9' }
 const Z = { agentSlug: 'z', sessionId: 's0' }
 const waiter = (ref: typeof A) => ({ type: 'session' as const, ...ref })
+const openWake = (ref = B) => sessionWaits.open({
+  waiter: waiter(ref), on: { kind: 'wake' }, wakeAt: Date.parse('2026-12-07T18:40:00Z'), scheduleExpression: 'at 18:40', note: 'check',
+})
+async function removeWake() {
+  const [wake] = ofKind(await sessionWaits.heldBy(waiter(B)), 'wake')
+  await sessionWaits.close(wake.id)
+}
 const agentWaitsHeldBy = async (held: ReturnType<typeof waiter>) => ofKind(await sessionWaits.heldBy(held), 'agent-session')
 const on = (ref: typeof A) => ({ kind: 'agent-session' as const, ...ref })
 const settled = (ref: typeof A, status: 'completed' | 'cancelled' | 'failed', error?: string) =>
@@ -110,7 +117,6 @@ beforeEach(async () => {
     agent.messages.stop.mockClear()
     agent.sessions.attach.mockClear()
   }
-  mockPendingWake.mockResolvedValue(null)
   mockReply.mockResolvedValue(REPLY)
   mockLookAgain.mockClear()
   await cancelSweep()
@@ -179,14 +185,14 @@ describe('a session waiting on the session it invoked', () => {
   it('keeps a finish whose first send cannot reach the waiter, after a long pause, and the next sweep delivers it once', async () => {
     await openWait()
     calleeRunning = false
-    mockPendingWake.mockResolvedValue({ id: 'w1', createdAt: new Date(), nextExecutionAt: new Date('2026-12-07T18:40:00Z') })
+    await openWake()
     await settled(B, 'completed')
     expect(sent().options).toEqual({ shouldQuery: true })
 
     // Seven hours on, the wake is gone and the callee finishes.
     const later = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 7 * 60 * 60 * 1000)
     try {
-      mockPendingWake.mockResolvedValue(null)
+      await removeWake()
       deliver.mockRejectedValueOnce(new DeliveryError('unavailable', 'container unreachable'))
       await settled(B, 'completed')
       expect(await agentWaitsHeldBy(waiter(A))).toMatchObject([{ firstFailedAt: Date.now() }])
@@ -318,7 +324,7 @@ describe('a session waiting on the session it invoked', () => {
   it('counts a wake\'s retry window for a pause notice whose record failed, and never sends it twice', async () => {
     await openWait()
     calleeRunning = false
-    mockPendingWake.mockResolvedValue({ id: 'w1', createdAt: new Date(), nextExecutionAt: new Date('2026-12-07T18:40:00Z') })
+    await openWake()
     // The settle heard is recorded first; the pause note's record is the write that fails.
     const record = sessionWaits.update.bind(sessionWaits)
     const update = vi.spyOn(sessionWaits, 'update').mockImplementationOnce(record).mockRejectedValueOnce(new Error('database busy'))
@@ -337,7 +343,7 @@ describe('a session waiting on the session it invoked', () => {
   it('leaves a pause notice that cannot reach the waiter unnoted, sends it again from the sweep, stops after a wake\'s retry window, and the finish still comes', async () => {
     await openWait()
     calleeRunning = false
-    mockPendingWake.mockResolvedValue({ id: 'w1', createdAt: new Date(), nextExecutionAt: new Date('2026-12-07T18:40:00Z') })
+    await openWake()
     deliver.mockRejectedValue(new DeliveryError('unavailable', 'container unreachable'))
     await settled(B, 'completed')
     const [first] = await agentWaitsHeldBy(waiter(A))
@@ -359,7 +365,7 @@ describe('a session waiting on the session it invoked', () => {
 
       deliver.mockReset()
       deliver.mockResolvedValue({ status: 'sent', queued: false })
-      mockPendingWake.mockResolvedValue(null)
+      await removeWake()
       await settled(B, 'completed')
     } finally {
       later.mockRestore()
@@ -401,7 +407,7 @@ describe('a session waiting on the session it invoked', () => {
     const now = new Date()
     await testDb.insert(sessionWaitsTable).values([
       { id: 'bad', kind: 'agent-session', waiterKey: 'session:a/s1', onKey: 'b/s9', data: { broken: true }, createdAt: now },
-      { id: 'future', kind: 'wake' as never, waiterKey: 'session:a/s1', onKey: 'task-1', data: {}, createdAt: now },
+      { id: 'future', kind: sql`'unknown'`, waiterKey: 'session:a/s1', onKey: 'task-1', data: {}, createdAt: now },
     ])
     expect(await agentWaitsHeldBy(waiter(A))).toEqual([])
     expect((await testDb.select().from(sessionWaitsTable)).map((row) => row.id)).toEqual(['future'])
@@ -435,13 +441,13 @@ describe('a session waiting on the session it invoked', () => {
       resume: () => { calleeAwaiting = false; return afterCalleeEvent({ type: 'session_input_provided', ...B }) },
     }, {
       text: 'it scheduled a wake-up for 2026-12-07T18:40:00.000Z',
-      pause: () => {
+      pause: async () => {
         calleeRunning = false
-        mockPendingWake.mockResolvedValue({ id: 'w1', createdAt: new Date(), nextExecutionAt: new Date('2026-12-07T18:40:00Z') })
+        await openWake()
         return settled(B, 'completed')
       },
       // The wake fires; the run it starts settles below.
-      resume: async () => { mockPendingWake.mockResolvedValue(null) },
+      resume: async () => { await removeWake() },
     }]
     for (const cause of causes) {
       deliver.mockClear()
@@ -489,15 +495,28 @@ describe('a session waiting on the session it invoked', () => {
     expect(sent().content).toContain('finished: completed')
   })
 
+  it('rechecks the paused caller when closeWake cancels the wake', async () => {
+    await openWait()
+    calleeRunning = false
+    await openWake()
+    await settled(B, 'completed')
+    expect(sent().content).toContain('paused:')
+    const [wake] = ofKind(await sessionWaits.heldBy(waiter(B)), 'wake')
+    await closeWake(wake)
+    await backgroundSettled()
+    expect(sent(1).content).toContain('finished: completed.')
+    expect(await agentWaitsHeldBy(waiter(A))).toEqual([])
+  })
+
   it('hears the outcome heard during a pause once the pause ends with no new turn, and lost once a turn started since', async () => {
     await openWait()
     calleeRunning = false
-    mockPendingWake.mockResolvedValue({ id: 'w1', createdAt: new Date(), nextExecutionAt: new Date('2026-12-07T18:40:00Z') })
+    await openWake()
     await settled(B, 'completed')
     expect(deliver).toHaveBeenCalledOnce()
 
     // The wake is cancelled: the callee never runs again, and only the sweep looks at it.
-    mockPendingWake.mockResolvedValue(null)
+    await removeWake()
     stored.set('b/s9', { lastActivityAt: Date.now() - 2 * LOST_AFTER_MS })
     await sweepWaits()
     expect(deliver).toHaveBeenCalledTimes(2)
@@ -507,12 +526,12 @@ describe('a session waiting on the session it invoked', () => {
     // The wake fires and its turn's end is never heard: the earlier outcome is not its answer.
     await openWait()
     calleeRunning = false
-    mockPendingWake.mockResolvedValue({ id: 'w1', createdAt: new Date(), nextExecutionAt: new Date('2026-12-07T18:40:00Z') })
+    await openWake()
     await settled(B, 'completed')
     calleeRunning = true
     await afterCalleeEvent({ type: 'session_active', ...B })
     calleeRunning = false
-    mockPendingWake.mockResolvedValue(null)
+    await removeWake()
     stored.set('b/s9', { lastActivityAt: Date.now() - 2 * LOST_AFTER_MS })
     await sweepWaits()
     expect(deliver).toHaveBeenCalledTimes(4)
@@ -533,61 +552,63 @@ describe('a session waiting on the session it invoked', () => {
   it('keeps the outcome heard during a pause through a provisional active mark, which is no new turn', async () => {
     await openWait()
     calleeRunning = false
-    mockPendingWake.mockResolvedValue({ id: 'w1', createdAt: new Date(), nextExecutionAt: new Date('2026-12-07T18:40:00Z') })
+    await openWake()
     await settled(B, 'completed')
     await afterCalleeEvent({ type: 'session_active', provisional: true, ...B })
-    mockPendingWake.mockResolvedValue(null)
+    await removeWake()
     stored.set('b/s9', { lastActivityAt: Date.now() - 2 * LOST_AFTER_MS })
     await sweepWaits()
     expect(sent(1).content).toMatch(/finished: completed\./)
   })
 
   it('orders a settle and a turn start by when the host heard them, not by which look saves first', async () => {
-    const wake = { id: 'w1', createdAt: new Date(), nextExecutionAt: new Date('2026-12-07T18:40:00Z') }
-    const cancelWake = () => {
+    const cancelWake = async () => {
       calleeRunning = false
-      mockPendingWake.mockResolvedValue(null)
+      await removeWake()
       stored.set('b/s9', { lastActivityAt: Date.now() - 2 * LOST_AFTER_MS })
     }
     let release!: () => void
-    const held = () => new Promise<typeof wake>((resolve) => { release = () => resolve(wake) })
+    const holdWake = async () => {
+      const wake = await openWake()
+      return vi.spyOn(sessionWaits, 'heldBy').mockImplementationOnce(() => new Promise((resolve) => { release = () => resolve([wake]) }))
+    }
 
     // The earlier turn's settle is heard first, but saves after the next turn's start: it is not that turn's answer.
     await openWait()
-    mockPendingWake.mockResolvedValue(wake)
-    mockPendingWake.mockImplementationOnce(held)
+    const first = await holdWake()
     const early = settled(B, 'completed')
     await new Promise((resolve) => setTimeout(resolve, 5))
     await afterCalleeEvent({ type: 'session_active', ...B })
     release()
     await early
-    cancelWake()
+    first.mockRestore()
+    await cancelWake()
     await sweepWaits()
     expect(sent().content).toMatch(/went idle without a result the app heard/)
 
     // The turn start is heard first, but saves after that turn's own settle: the settle stays its answer.
     await openWait()
-    mockPendingWake.mockResolvedValue(wake)
-    mockPendingWake.mockImplementationOnce(held)
+    const second = await holdWake()
     const start = afterCalleeEvent({ type: 'session_active', ...B })
     await new Promise((resolve) => setTimeout(resolve, 5))
     await settled(B, 'completed')
     release()
     await start
-    cancelWake()
+    second.mockRestore()
+    await cancelWake()
     await sweepWaits()
     expect(sent(deliver.mock.calls.length - 1).content).toMatch(/finished: completed\./)
   })
 
   it('keeps the settle of a turn that started and settled within one millisecond', async () => {
     await openWait()
-    mockPendingWake.mockResolvedValue({ id: 'w1', createdAt: new Date(), nextExecutionAt: new Date('2026-12-07T18:40:00Z') })
+    await openWake()
     const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now())
     await afterCalleeEvent({ type: 'session_active', ...B })
     calleeRunning = false
     await settled(B, 'completed')
     now.mockRestore()
-    mockPendingWake.mockResolvedValue(null)
+    await removeWake()
     stored.set('b/s9', { lastActivityAt: Date.now() - 2 * LOST_AFTER_MS })
     await sweepWaits()
     expect(sent(deliver.mock.calls.length - 1).content).toMatch(/finished: completed\./)
@@ -595,7 +616,7 @@ describe('a session waiting on the session it invoked', () => {
 
   it('stores no outcome its look inferred: a pause that ends with no turn heard is lost', async () => {
     calleeRunning = false
-    mockPendingWake.mockResolvedValue({ id: 'w1', createdAt: new Date(), nextExecutionAt: new Date('2026-12-07T18:40:00Z') })
+    await openWake()
     stored.set('b/s9', { lastActivityAt: Date.now() })
     expect(await openCalleeWait({ waiter: waiter(A), on: on(B), since: Date.now() - 1_000, cardsBefore: [] })).toBe(true)
     await backgroundSettled()
@@ -820,6 +841,13 @@ describe('the person stopping a waiter', () => {
     expect((await agentWaitsHeldBy(waiter(A))).map((wait) => wait.on)).toMatchObject([C])
     expect(await agentWaitsHeldBy(waiter(Z))).toHaveLength(1)
     expect(deliver).not.toHaveBeenCalled()
+  })
+
+  it('leaves a wake open when Stop ends waits on other agents', async () => {
+    await openWait()
+    const wake = await openWake(A)
+    await stopWaitsOf(A)
+    expect(await sessionWaits.heldBy(waiter(A))).toEqual([wake])
   })
 
   it('closes the waits and leaves the sessions it waited on running, so their finish wakes nobody', async () => {
