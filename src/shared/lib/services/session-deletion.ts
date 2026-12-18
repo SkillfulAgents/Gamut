@@ -5,7 +5,6 @@ import { inList } from '@shared/lib/db/bound-parameters'
 import { messageAuthor } from '@shared/lib/db/schema'
 import { dropSessionGrants } from '@shared/lib/proxy/session-grants'
 import { deleteNotificationsBySessionIds } from './notification-service'
-import { cancelPendingWakeForSession } from './scheduled-task-service'
 import { deleteSessionUnreadMarks } from './session-unread-service'
 import { sessionWaits } from '@shared/lib/session-waits'
 import { unlinkTodosFromSessions } from './todo-service'
@@ -26,11 +25,6 @@ export async function deleteSessionAndRecords(agentSlug: string, sessionId: stri
   // Its own waits go, and a session waiting on it hears that it was deleted.
   await closeWaitsOf(agentSlug, sessionId).catch((error) => {
     console.error('Failed to close waits for deleted session:', error)
-  })
-  // A pending wake targeting this session would otherwise fire into nothing
-  // and be marked failed — cancel it alongside the session.
-  await cancelPendingWakeForSession(agentSlug, sessionId).catch((error) => {
-    console.error('Failed to cancel pending wake for deleted session:', error)
   })
   await deleteSessionRecords(agentSlug, [sessionId])
   return true

@@ -20,8 +20,9 @@ import { notificationManager } from '@shared/lib/notifications/notification-mana
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { runWithOptionalUser } from '@shared/lib/platform-attribution'
 import {
+  closeWake,
   getDueTasks,
-  getScheduledTask,
+  getTaskOrWake,
   listPendingScheduledTaskIds,
   markTaskExecuted,
   markTaskFailed,
@@ -38,6 +39,7 @@ import { captureException } from '@shared/lib/error-reporting'
 import { background } from '@shared/lib/background'
 import { PassTask, Task, taskManager, type Service, type TaskContext, type TaskResult } from '@shared/lib/background-work'
 import { AGENT_CRON_TASK_TYPE, WAKE_RETRY_WINDOW_MS, agentCronPayloadSchema, type AgentCronPayload } from './agent-cron-schema'
+import { sessionWaits, onKey, type SessionWait } from '@shared/lib/session-waits'
 import { deliverSessionWake } from './wake-delivery'
 import { cancelSweep, lookAgainSoon, SESSION_WAITS_SWEEP_TASK, sweepWaits } from '@shared/lib/services/x-agent/wait-notices'
 import { retryUserAnswers } from '@shared/lib/services/user-requests'
@@ -147,6 +149,7 @@ class TaskScheduler implements Service {
     if (!this.isRunning) return
     try {
       for (const id of await listPendingScheduledTaskIds()) await syncScheduleWakeup(id)
+      for (const wake of await sessionWaits.waitingOn('wake', onKey({ kind: 'wake' }))) await syncScheduleWakeup(wake.id)
     } catch (error) {
       console.error('[TaskScheduler] Could not set the schedule wakeups; trying again:', error)
       captureException(error, { tags: { component: 'task-scheduler', phase: 'initial-scan' } })
@@ -185,12 +188,12 @@ class TaskScheduler implements Service {
       if (ctx.signal.aborted || !this.isRunning) return { kind: 'done' }
       const firedAt = ctx.now()
       try {
-        const task = await getScheduledTask(payload.scheduleId)
+        const task = await getTaskOrWake(payload.scheduleId)
         if (task?.status !== 'pending') return { kind: 'done' }
         // It moved after this wakeup was set: wake again when the record says.
         if (task.nextExecutionAt.getTime() > firedAt) return this.nextWakeup(task.id, task.nextExecutionAt.getTime(), task.nextExecutionAt.getTime())
 
-        const outcome = await this.executeDueTask(task)
+        const outcome = 'wake' in task ? await this.executeSessionWake(task.wake) : await this.executeDueTask(task)
         switch (outcome.kind) {
           case 'finished':
             return { kind: 'done' }
@@ -234,15 +237,6 @@ class TaskScheduler implements Service {
       // For recurring tasks, schedule the next attempt without recording an
       // execution: lastSessionId keeps pointing at the previous run so the
       // overlap guard stays armed. For one-time tasks, mark as failed.
-      if (!task.isRecurring && task.resumeSessionId &&
-          Date.now() - task.nextExecutionAt.getTime() < WAKE_RETRY_WINDOW_MS) {
-        // Session wakes stay pending on transient failure so their wakeup retries
-        // them; they only fail once overdue past the retry window.
-        console.log(
-          `[TaskScheduler] Wake ${task.id} failed transiently; leaving pending for retry`
-        )
-        return { kind: 'held' }
-      }
       if (task.isRecurring) {
         try {
           const nextTime = getNextCronTime(task.scheduleExpression, task.timezone || undefined)
@@ -274,8 +268,10 @@ class TaskScheduler implements Service {
       `[TaskScheduler] Executing task ${task.id} for agent ${task.agentSlug}`
     )
 
-    if (task.resumeSessionId) {
-      return this.executeSessionWake(task, task.resumeSessionId)
+    // TODO: delete with the resume_session_id column. Only a rolled-back build writes these rows.
+    if (task.resumeSessionId != null) {
+      await markTaskFailed(task.id, 'Session wakes must run from session waits')
+      return { kind: 'finished' }
     }
 
     const actor = await agents.require(task.agentSlug)
@@ -366,48 +362,24 @@ class TaskScheduler implements Service {
   }
 
   /**
-   * Fire a session wake: resume the existing target session with a system
-   * message instead of creating a new session. Delivery (claim, guards, send,
-   * record) lives in deliverSessionWake, shared with the manual "Run now"
-   * route so the two paths can never double-deliver. Transient delivery
-   * errors propagate to the caller's retry handling.
+   * A failed send stays due until the retry window from the original wake time ends.
    */
-  private async executeSessionWake(task: ScheduledTask, sessionId: string): Promise<DueTaskOutcome> {
-    const result = await deliverSessionWake(task, 'scheduled')
-
-    switch (result.outcome) {
-      case 'delivered':
-        console.log(`[TaskScheduler] Wake ${task.id} resumed session ${sessionId}`)
-        return { kind: 'finished' }
-      case 'reconciled':
-        console.log(
-          `[TaskScheduler] Wake ${task.id} already delivered to session ${sessionId}; reconciled task status`
-        )
-        return { kind: 'finished' }
-      case 'in-flight':
-        // Another delivery (e.g. a "Run now" click) holds the claim — its
-        // completion records the execution; a look later finds it done, or
-        // tries again if that delivery failed.
-        console.log(`[TaskScheduler] Wake ${task.id} delivery already in flight; skipping`)
-        return { kind: 'held' }
-      case 'not-pending':
-        // Fresh read shows the task already reached a terminal state (a manual
-        // wake won the race) — the due-task batch was just stale.
-        console.log(`[TaskScheduler] Wake ${task.id} is ${result.status}; skipping`)
-        return { kind: 'finished' }
-      case 'session-missing':
-        console.error(
-          `[TaskScheduler] Wake ${task.id} target session ${sessionId} no longer exists`
-        )
-        await markTaskFailed(task.id, 'Session no longer exists')
-        return { kind: 'finished' }
-      case 'agent-missing':
-        console.error(
-          `[TaskScheduler] Agent ${task.agentSlug} no longer exists, marking wake as failed`
-        )
-        await markTaskFailed(task.id, 'Agent no longer exists')
-        return { kind: 'finished' }
+  private async executeSessionWake(task: SessionWait<'wake'>): Promise<DueTaskOutcome> {
+    const { sessionId } = task.waiter
+    let result
+    try {
+      result = await runWithOptionalUser(task.createdByUserId, () => deliverSessionWake(task, 'scheduled'))
+    } catch (error) {
+      captureException(error, { tags: { component: 'task-scheduler', phase: 'execute-task' }, extra: { taskId: task.id } })
+      if (Date.now() - task.wakeAt < WAKE_RETRY_WINDOW_MS) return { kind: 'held' }
+      await closeWake(task)
+      return { kind: 'finished' }
     }
+
+    // Another delivery (e.g. a "Run now" click) holds the claim; a look later finds it done or tries again.
+    if (result.outcome === 'in-flight') return { kind: 'held' }
+    console.log(`[TaskScheduler] Wake ${task.id} for session ${sessionId}: ${result.outcome}`)
+    return { kind: 'finished' }
   }
 
   private async recordTaskExecution(task: ScheduledTask, sessionId: string): Promise<DueTaskOutcome> {

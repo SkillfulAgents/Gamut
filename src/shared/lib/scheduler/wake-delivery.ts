@@ -2,35 +2,27 @@
  * Session wake delivery — the single path that resumes a sleeping session,
  * shared by the scheduler's wake branch and the manual "Run now" route.
  *
- * A per-task claim, a lock the task's agent holds, makes check-status → send
- * → record a critical section: a scheduled wakeup and a "Run now" click landing
- * simultaneously can never both deliver. The claim is taken before delivery
- * and the task status is re-read under it, while the durable status flip
- * (markTaskExecuted) stays AFTER the send — a crash between send and record is
- * caught by the lastWake metadata guard on the next attempt, and a crash
- * before the send loses nothing.
+ * The claim serializes scheduled and manual sends. The lastWake receipt
+ * reconciles a send that landed before a restart left its row open.
  */
 
 import { agents, type AgentReference } from '@shared/lib/agent-actor'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { notificationManager } from '@shared/lib/notifications/notification-manager'
-import {
-  getScheduledTask,
-  markTaskExecuted,
-  type ScheduledTask,
-} from '@shared/lib/services/scheduled-task-service'
+import { closeWake } from '@shared/lib/services/scheduled-task-service'
+import { sessionWaits, type SessionWait } from '@shared/lib/session-waits'
 import { agentExists } from '@shared/lib/services/agent-service'
 import { buildWakeMessage } from './wake-message'
 import { randomUUID } from 'crypto'
 
 export type WakeDeliveryResult =
   | { outcome: 'delivered'; sessionId: string }
-  // Already delivered for this exact slot (lastWake matches); task status reconciled
+  // Already delivered for this exact slot (lastWake matches); row closed
   | { outcome: 'reconciled'; sessionId: string }
   // Another caller holds the claim right now — nothing sent, nothing changed
   | { outcome: 'in-flight' }
-  // Fresh read shows the task is no longer deliverable (executed/cancelled/failed/missing)
-  | { outcome: 'not-pending'; status: string }
+  // Fresh read shows the row was closed or replaced
+  | { outcome: 'not-pending' }
   | { outcome: 'session-missing' }
   | { outcome: 'agent-missing' }
 
@@ -58,46 +50,38 @@ export async function withClaim<T>(agentSlug: string, key: string, fn: (actor: A
  * session busy until its stream settles it.
  */
 export async function deliverSessionWake(
-  staleTask: ScheduledTask,
+  staleTask: SessionWait<'wake'>,
   trigger: 'scheduled' | 'manual'
 ): Promise<WakeDeliveryResult> {
-  const sessionId = staleTask.resumeSessionId
-  if (!sessionId) {
-    throw new Error(`Task ${staleTask.id} is not a session wake`)
+  const { agentSlug, sessionId } = staleTask.waiter
+  if (!(await agentExists(agentSlug))) {
+    await closeWake(staleTask)
+    return { outcome: 'agent-missing' }
   }
 
-  // A task never changes agents, so the caller's copy names the one that
-  // holds the claim. Cross-restart duplication is the lastWake guard's.
-  return withClaim<WakeDeliveryResult>(staleTask.agentSlug, `wake:${staleTask.id}`, async () => {
-    // Re-read under the claim: the caller's copy may predate the other path's
-    // delivery (a due-task batch loaded just before a "Run now", or vice versa).
-    const task = await getScheduledTask(staleTask.id)
-    if (!task || (task.status !== 'pending' && task.status !== 'paused')) {
-      return { outcome: 'not-pending', status: task?.status ?? 'missing' }
-    }
-    const actor = await agents.require(task.agentSlug)
+  return withClaim<WakeDeliveryResult>(agentSlug, `wake:${staleTask.id}`, async (actor) => {
+    // A concurrent delivery or replacement may have removed this exact row.
+    const task = await sessionWaits.get(staleTask.id, 'wake')
+    if (!task) return { outcome: 'not-pending' }
 
     // Session-exists guard: the wake outlives most session lifecycles, so the
     // target may have been deleted while sleeping.
     const sessionMeta = await actor.sessions.metadata(sessionId)
     if (!sessionMeta) {
+      await closeWake(task)
       return { outcome: 'session-missing' }
     }
 
     // Duplicate-fire guard (mirrors getSessionForScheduledExecution on the
     // create path): if this exact wake slot was already delivered, the send
     // succeeded but recording the execution didn't — just reconcile.
-    const executionAt = task.nextExecutionAt.toISOString()
+    const executionAt = new Date(task.wakeAt).toISOString()
     if (
       sessionMeta.lastWake?.taskId === task.id &&
       sessionMeta.lastWake.executionAt === executionAt
     ) {
-      await markTaskExecuted(task.id, sessionId)
+      await closeWake(task)
       return { outcome: 'reconciled', sessionId }
-    }
-
-    if (!(await agentExists(task.agentSlug))) {
-      return { outcome: 'agent-missing' }
     }
 
     // Cold start is fine: the delivery starts the container, and a session
@@ -114,23 +98,15 @@ export async function deliverSessionWake(
     })
 
     // Side effect landed; record the slot so a crash between here and
-    // markTaskExecuted can't double-deliver on the next attempt.
+    // closeWake can't double-deliver on the next attempt.
     await actor.sessions.updateMetadata(sessionId, {
       lastWake: { taskId: task.id, executionAt },
     })
-    await markTaskExecuted(task.id, sessionId)
+    await closeWake(task)
 
-    if (trigger === 'scheduled') notificationManager.signalAutomationRun('session_scheduled', sessionId, task.agentSlug)
+    if (trigger === 'scheduled') notificationManager.signalAutomationRun('session_scheduled', sessionId, agentSlug)
 
-    // The pending wake is session-level state (badges, resume banner) — nudge
-    // session lists and the open session view to refetch — and the task ran.
-    globalFeed.publish({
-      type: 'session_updated',
-      sessionId,
-      agentSlug: task.agentSlug,
-    })
-    globalFeed.publish({ type: 'scheduled_task_ran', taskId: task.id, agentSlug: task.agentSlug })
-    await actor.sessions.broadcastUpdate(sessionId)
+    globalFeed.publish({ type: 'scheduled_task_ran', taskId: task.id, agentSlug })
 
     return { outcome: 'delivered', sessionId }
   })

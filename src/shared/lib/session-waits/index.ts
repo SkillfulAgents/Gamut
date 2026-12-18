@@ -17,6 +17,7 @@ import {
   reopenPolicy,
   sessionWaitDataSchema,
   waiterKey,
+  wakePatchSchema,
   waitOnSchema,
   type AnySessionWait,
   type PauseCause,
@@ -123,6 +124,12 @@ export const sessionWaits = {
     return changesOf(await db.update(table).set({ data: sessionWaitDataSchema.parse(data) }).where(eq(table.id, id))) > 0
   },
 
+  /** An edit to the note must not undo a concurrent change of time, or vice versa. */
+  async patchWake(id: string, patch: Partial<Pick<SessionWaitData<'wake'>, 'wakeAt' | 'scheduleExpression' | 'note'>>): Promise<boolean> {
+    const data = sql`json_patch(${table.data}, ${JSON.stringify(wakePatchSchema.parse(patch))})`
+    return changesOf(await db.update(table).set({ data }).where(and(eq(table.id, id), eq(table.kind, 'wake')))) > 0
+  },
+
   /** Keeps a request's notice only where its row holds none yet: true for the one caller that set it. */
   async setNotice(id: string, data: SessionWaitData<'user-request'>): Promise<boolean> {
     return changesOf(await db.update(table).set({ data: sessionWaitDataSchema.parse(data) }).where(and(eq(table.id, id), sql`json_extract(${table.data}, '$.notice') is null`))) > 0
@@ -144,10 +151,17 @@ export function deleteAgentWaitsStatement(agentSlug: string) {
   return db.delete(table).where(startsWith(table.waiterKey, waiterKey({ type: 'session', agentSlug, sessionId: '' })))
 }
 
-/** This agent's sessions at either end of a wait on a session: cleanup must not delete them. A request to a person keeps none. */
+export async function wakesOf(agentSlug: string) {
+  const sessionsOf = startsWith(table.waiterKey, waiterKey({ type: 'session', agentSlug, sessionId: '' }))
+  return ofKind(await waitsOf(await db.select().from(table).where(and(eq(table.kind, 'wake'), sessionsOf))), 'wake')
+}
+
+/** Cleanup keeps sleeping sessions and both ends of a wait on a session. */
 export async function sessionIdsInWaits(agentSlug: string): Promise<Set<string>> {
   const ids = new Set<string>()
-  for (const wait of ofKind(await sessionWaits.touching(agentSlug), 'agent-session')) {
+  const waits = await sessionWaits.touching(agentSlug)
+  for (const wake of ofKind(waits, 'wake')) ids.add(wake.waiter.sessionId)
+  for (const wait of ofKind(waits, 'agent-session')) {
     for (const end of [wait.waiter, wait.on]) if (end.agentSlug === agentSlug) ids.add(end.sessionId)
   }
   return ids

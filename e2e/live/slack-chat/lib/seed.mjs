@@ -67,6 +67,7 @@ const TABLES_TO_EMPTY = [
   'chat_integration_sessions',
   'chat_integration_access',
   'scheduled_tasks',
+  'session_waits',
   'webhook_triggers',
   'notifications',
   'agent_acl',
@@ -129,8 +130,9 @@ export function seed({ source, target = DEFAULT_TARGET_DIR, log = () => {} } = {
     rmSync(path.join(target, sidecar), { force: true })
   }
 
+  const present = new Set(query(target, "select name from sqlite_master where type = 'table';").map((row) => row.name))
   const statements = [
-    ...TABLES_TO_EMPTY.map((t) => `delete from ${t};`),
+    ...TABLES_TO_EMPTY.filter((t) => present.has(t)).map((t) => `delete from ${t};`),
     `delete from chat_integrations where id <> '${integration.id}';`,
     `update chat_integrations set agent_slug = '${VALIDATION_AGENT_SLUG}', status = 'active' where id = '${integration.id}';`,
   ]

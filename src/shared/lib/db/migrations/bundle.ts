@@ -1006,5 +1006,14 @@ export const migrationBundle: readonly MigrationMeta[] = [
     "bps": true,
     "folderMillis": 1797368211595,
     "hash": "e4fadad35c864c767bdc500e0ce3cda9955534684f46f91362f9dc68b27b2f93"
+  },
+  {
+    "sql": [
+      "-- Both timestamps are epoch milliseconds. Callers compare the original creation time to their wait.\nINSERT INTO session_waits (id, kind, waiter_key, on_key, data, created_at)\nSELECT id, 'wake', 'session:' || agent_slug || '/' || resume_session_id, 'wake',\n  json_object(\n    'waiter', json_object('type', 'session', 'agentSlug', agent_slug, 'sessionId', resume_session_id),\n    'on', json_object('kind', 'wake'),\n    'wakeAt', next_execution_at, 'scheduleExpression', schedule_expression,\n    'note', prompt, 'summary', name, 'timezone', timezone, 'createdByUserId', created_by_user_id\n  ), created_at\nFROM scheduled_tasks WHERE resume_session_id IS NOT NULL AND status = 'pending';\n",
+      "\nDELETE FROM scheduled_tasks WHERE resume_session_id IS NOT NULL AND status = 'pending';\n"
+    ],
+    "bps": true,
+    "folderMillis": 1797548070828,
+    "hash": "6ba3d14f4c347216d4d0917ad24d5bcc7d4f23ee80cb5227d4db6bdb980339e5"
   }
 ]

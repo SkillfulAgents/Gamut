@@ -85,6 +85,10 @@ vi.mock('@shared/lib/db', () => ({
     transaction: (cb: (tx: unknown) => unknown) => cb({}),
   },
 }))
+vi.mock('@shared/lib/session-waits', async (original) => ({
+  ...await original<typeof import('@shared/lib/session-waits')>(),
+  sessionWaits: { waitingOn: async () => [], heldBy: async () => [] },
+}))
 vi.mock('@shared/lib/session-waits/user-request-waits', () => ({ userRequestWaits: { heldBy: async () => [], get: async () => null } }))
 vi.mock('@shared/lib/db/schema', () => ({
   connectedAccounts: {}, agentConnectedAccounts: {}, proxyAuditLog: {}, remoteMcpServers: {},
@@ -146,7 +150,7 @@ vi.mock('@shared/lib/services/secrets-service', () => ({
 vi.mock('@shared/lib/services/scheduled-task-service', () => ({
   listScheduledTasks: vi.fn(), listPendingScheduledTasks: vi.fn(async () => []),
   listPendingScheduledTasksByAgents: vi.fn(async () => new Map()),
-  listCancelledScheduledTasks: vi.fn(), createScheduledTask: vi.fn(), createSessionWake: vi.fn(),
+  listCancelledScheduledTasks: vi.fn(), createScheduledTask: vi.fn(),
   getScheduledTask: vi.fn(async () => null), cancelScheduledTask: vi.fn(),
   pauseScheduledTask: vi.fn(), resumeScheduledTask: vi.fn(),
 }))

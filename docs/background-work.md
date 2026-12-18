@@ -143,6 +143,8 @@ A local agent's session index stores its recorded activity on a `session-index.s
 
 The `scheduled_tasks` table is the authority; `nextExecutionAt` and the status stay there, written by the existing domain code. Each pending schedule also has one local wakeup, an `agent.cron` job, which is in memory and only says "look at this record now". So a wakeup that is stale does no harm: when it fires, the record decides.
 
+A session's sleep is not a scheduled task. It is a `wake` row in `session_waits`, and that row is its record: the same wakeup looks the id up there first, and `closeWake()` ends the sleep.
+
 - **Pending and due:** execute it.
 - **Pending and not due:** it moved; wake again at the record's time.
 - **Not pending, or gone:** nothing.

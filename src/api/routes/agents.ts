@@ -218,8 +218,6 @@ import {
   listCompletedOneTimeTasks,
   createScheduledTask,
   updateScheduleExpression,
-  getPendingWakeForSession,
-  listPendingWakesByAgent,
 } from '@shared/lib/services/scheduled-task-service'
 import { db } from '@shared/lib/db'
 import { scheduledTasks, webhookTriggers, chatIntegrations, connectedAccounts, agentConnectedAccounts, proxyAuditLog, remoteMcpServers, agentRemoteMcps, mcpAuditLog, agentAcl, user, messageAuthor, apiScopePolicies, mcpToolPolicies } from '@shared/lib/db/schema'
@@ -268,7 +266,7 @@ import { widgetSchemeSchema, widgetSizeSchema } from '@shared/lib/widgets/widget
 import { getSessionIdsWithUnreadMentions, getSessionIdsWithUnreadNotifications, getUnreadMentionsByAgents, getUnreadNotificationPreviewsByAgents } from '@shared/lib/services/notification-service'
 import { invokedSessionResult, INVOKE_AGENT_TOOL, type InvokedSession } from '@shared/lib/services/x-agent/invoked-session-schema'
 import { recheckWaiter } from '@shared/lib/services/x-agent/wait-notices'
-import { ofKind, sessionWaits, type SessionWait } from '@shared/lib/session-waits'
+import { ofKind, sessionWaits, wakesOf, type SessionWait } from '@shared/lib/session-waits'
 import { notificationManager } from '@shared/lib/notifications/notification-manager'
 import { markSessionUnread, clearSessionUnread, getSessionIdsMarkedUnread, getSessionIdsMarkedUnreadByAgents } from '@shared/lib/services/session-unread-service'
 import { deleteSessionAndRecords } from '@shared/lib/services/session-deletion'
@@ -2193,7 +2191,7 @@ agents.get('/:id/sessions', AgentRead(), async (c) => {
     }
 
     // Independent lookups (session index, notifications table, unread
-    // marks, scheduled tasks table) — overlap them rather than paying their
+    // marks, session waits) — overlap them rather than paying their
     // latencies in series.
     const [listedSessions, unreadSessionIds, markedUnreadSessionIds, pendingWakes, mentionedSessionIds] = await Promise.all([
       actor.sessions.list({
@@ -2205,11 +2203,11 @@ agents.get('/:id/sessions', AgentRead(), async (c) => {
       }),
       getSessionIdsWithUnreadNotifications(slug, undefined, getCurrentUserId(c)),
       getSessionIdsMarkedUnread(slug, getCurrentUserId(c)),
-      listPendingWakesByAgent(slug),
+      wakesOf(slug),
       isAuthMode() ? getSessionIdsWithUnreadMentions(slug, getCurrentUserId(c)) : new Set<string>(),
     ])
     const sessionList = withTotal && resultLimit !== undefined ? listedSessions.slice(0, resultLimit) : listedSessions
-    const wakesBySession = new Map(pendingWakes.map((w) => [w.resumeSessionId!, w]))
+    const wakesBySession = new Map(pendingWakes.map((w) => [w.waiter.sessionId, w]))
     const listedIds = sessionList.map((s) => s.id)
     const [live, rosters, waiting] = await Promise.all([
       actor.live(),
@@ -2231,10 +2229,10 @@ agents.get('/:id/sessions', AgentRead(), async (c) => {
         ...(agentsHere ? { agentsHere } : {}),
         ...(wake
           ? {
-              pendingWakeAt: wake.nextExecutionAt.toISOString(),
+              pendingWakeAt: new Date(wake.wakeAt).toISOString(),
               pendingWakeTaskId: wake.id,
-              pendingWakeNote: wake.prompt,
-              pendingWakeSummary: wake.name ?? undefined,
+              pendingWakeNote: wake.note,
+              pendingWakeSummary: wake.summary ?? undefined,
             }
           : {}),
       }
@@ -3085,11 +3083,10 @@ agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
       }
     }
     // None of these reads needs another's answer, so none waits for another.
-    const [live, effective, pendingWake, invokingAgent, forkSource, rosters, held, agentsHere] = await Promise.all([
+    const [live, effective, invokingAgent, forkSource, rosters, held, agentsHere] = await Promise.all([
       // Its request rows come with the session's waits below, read once.
       actor.sessions.live(sessionId, { rows: false }),
       displayDefaults(),
-      getPendingWakeForSession(agentSlug, sessionId),
       // Only its name is used, which the catalog holds: its instructions are not read.
       metadata?.invokedByAgentSlug ? getAgentRecord(metadata.invokedByAgentSlug) : null,
       metadata?.forkedFromSessionId ? actor.sessions.metadata(metadata.forkedFromSessionId) : null,
@@ -3099,6 +3096,7 @@ agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
       // Shown in the header's row, which is auth mode's only.
       isAuthMode() ? agentsWaitingOnSessionsBestEffort(agentSlug, [sessionId]) : undefined,
     ])
+    const pendingWake = ofKind(held, 'wake')[0]
     const heldWaits = ofKind(held, 'agent-session')
     const requestRows = ofKind(held, 'user-request')
     // A callee this session waits on may have been lost while nobody looked.
@@ -3141,10 +3139,10 @@ agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
       ...(agentsHere ? { agentsHere: agentsHere.get(sessionId) ?? [] } : {}),
       ...(pendingWake
         ? {
-            pendingWakeAt: pendingWake.nextExecutionAt.toISOString(),
+            pendingWakeAt: new Date(pendingWake.wakeAt).toISOString(),
             pendingWakeTaskId: pendingWake.id,
-            pendingWakeNote: pendingWake.prompt,
-            pendingWakeSummary: pendingWake.name ?? undefined,
+            pendingWakeNote: pendingWake.note,
+            pendingWakeSummary: pendingWake.summary ?? undefined,
           }
         : {}),
       waitingOn,

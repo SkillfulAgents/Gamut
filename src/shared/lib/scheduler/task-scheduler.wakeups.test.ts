@@ -75,8 +75,10 @@ vi.mock('./wake-delivery', () => ({
 import { closeBackgroundWork, initializeBackgroundWork, taskManager } from '@shared/lib/background-work'
 import { LocalTaskManager } from '@shared/lib/background-work/local-task-manager'
 import { backgroundSettled } from '@shared/lib/background'
+import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { registerTasks } from '@shared/lib/background-work/testing/register-tasks'
 import * as schedules from '@shared/lib/services/scheduled-task-service'
+import { sessionWaits, wakesOf } from '../session-waits'
 import { agentCronJobId } from './agent-cron-schema'
 import { taskScheduler } from './task-scheduler'
 
@@ -188,6 +190,18 @@ describe('scheduled tasks fired by their wakeups', () => {
       expect(cronWakeups().map(job => job.id).sort()).toEqual([agentCronJobId('cron'), agentCronJobId('one-off')])
       expect(wakeupAt('cron')).toBe(inFive.getTime())
       expect(sessionsStarted()).toBe(0)
+    })
+
+    it('arms a sleeping session at startup and fires as its creator', async () => {
+      const wake = await sessionWaits.open({
+        waiter: { type: 'session', agentSlug: AGENT, sessionId: 'target' }, on: { kind: 'wake' },
+        wakeAt: Date.now() + MINUTE, scheduleExpression: 'in 1 minute', note: 'check', createdByUserId: 'creator',
+      })
+      await taskScheduler.start()
+      expect(wakeupAt(wake.id)).toBe(NOW.getTime() + MINUTE)
+      await advance(MINUTE)
+      expect(attributedTo).toEqual(['creator'])
+      expect(mockDeliverSessionWake).toHaveBeenCalledWith(wake, 'scheduled')
     })
 
     it('fires a recurring schedule on time, then at each next time it computes', async () => {
@@ -327,12 +341,32 @@ describe('scheduled tasks fired by their wakeups', () => {
     })
 
     it('replaces the wakeup of a session wake that a new one replaces', async () => {
-      const first = await schedules.createSessionWake({ agentSlug: AGENT, sessionId: 's', scheduleExpression: 'in 10 minutes', note: 'n' })
+      const first = await schedules.openWake({ agentSlug: AGENT, sessionId: 's', scheduleExpression: 'in 10 minutes', note: 'n' })
       expect(wakeupAt(first.taskId)).toBe(NOW.getTime() + 10 * MINUTE)
-      const second = await schedules.createSessionWake({ agentSlug: AGENT, sessionId: 's', scheduleExpression: 'in 20 minutes', note: 'n' })
+      const publish = vi.spyOn(globalFeed, 'publish')
+      const second = await schedules.openWake({ agentSlug: AGENT, sessionId: 's', scheduleExpression: 'in 20 minutes', note: 'n' })
+      expect(publish.mock.calls.filter(([event]) => event.type === 'session_updated')).toEqual([[{ type: 'session_updated', sessionId: 's', agentSlug: AGENT }]])
+      publish.mockRestore()
+      expect((await wakesOf(AGENT)).map(row => row.id)).toEqual([second.taskId])
       expect(second.replaced?.id).toBe(first.taskId)
       expect(wakeupAt(first.taskId)).toBeUndefined()
       expect(wakeupAt(second.taskId)).toBe(NOW.getTime() + 20 * MINUTE)
+    })
+
+    it('arms the time the last edit wrote, even when that edit read a stale copy', async () => {
+      const { taskId } = await schedules.openWake({ agentSlug: AGENT, sessionId: 's', scheduleExpression: 'in 10 minutes', note: 'n' })
+      const stale = await sessionWaits.get(taskId, 'wake')
+      if (!stale) throw new Error('wake not opened')
+      const publish = vi.spyOn(globalFeed, 'publish')
+      await schedules.patchWake(stale, { scheduleExpression: 'in 20 minutes' })
+      expect(publish.mock.calls.filter(([event]) => event.type === 'session_updated')).toHaveLength(1)
+      publish.mockRestore()
+      expect(wakeupAt(taskId)).toBe(NOW.getTime() + 20 * MINUTE)
+      await schedules.patchWake(stale, { prompt: 'later' })
+      expect(await sessionWaits.get(taskId, 'wake')).toMatchObject({ note: 'later', wakeAt: NOW.getTime() + 20 * MINUTE })
+      expect(wakeupAt(taskId)).toBe(NOW.getTime() + 20 * MINUTE)
+      await schedules.patchWake(stale, { scheduleExpression: 'in 10 minutes' })
+      expect(wakeupAt(taskId)).toBe(NOW.getTime() + 10 * MINUTE)
     })
 
     it('ends with the wakeup the last of several close writes asks for', async () => {
@@ -518,7 +552,7 @@ describe('scheduled tasks fired by their wakeups', () => {
     it('looks again a minute later when the record cannot be read, rather than dropping the schedule', async () => {
       const error = vi.spyOn(console, 'error').mockImplementation(() => {})
       await armed({ id: 'cron', nextExecutionAt: new Date(NOW.getTime() + 1_000) })
-      const read = vi.spyOn(schedules, 'getScheduledTask').mockRejectedValueOnce(new Error('database is locked'))
+      const read = vi.spyOn(schedules, 'getTaskOrWake').mockRejectedValueOnce(new Error('database is locked'))
       await advance(1_000)
       expect(sessionsStarted()).toBe(0)
       expect(mockCaptureException).toHaveBeenCalledWith(expect.objectContaining({ message: 'database is locked' }), expect.objectContaining({ tags: { component: 'task-scheduler', phase: 'poll' } }))
@@ -611,36 +645,37 @@ describe('scheduled tasks fired by their wakeups', () => {
       await taskScheduler.start()
     })
 
-    const wake = async (fields: Partial<Parameters<typeof insert>[0]> = {}) => {
-      await insert({
-        id: 'wake', scheduleType: 'at', isRecurring: false, scheduleExpression: 'in 1 minute',
-        resumeSessionId: 'target', nextExecutionAt: new Date(NOW.getTime() + 1_000), ...fields,
+    async function wake() {
+      const { id } = await sessionWaits.open({
+        waiter: { type: 'session', agentSlug: AGENT, sessionId: 'target' }, on: { kind: 'wake' },
+        wakeAt: Date.now() + 1_000, scheduleExpression: 'in 1 second', note: 'check',
       })
-      await schedules.syncScheduleWakeup('wake')
+      await schedules.syncScheduleWakeup(id)
+      return id
     }
 
     it('delivers at its time, and creates no session', async () => {
-      await wake()
+      const id = await wake()
       await advance(1_000)
-      expect(mockDeliverSessionWake).toHaveBeenCalledWith(expect.objectContaining({ id: 'wake' }), 'scheduled')
+      expect(mockDeliverSessionWake).toHaveBeenCalledWith(expect.objectContaining({ id }), 'scheduled')
       expect(sessionsStarted()).toBe(0)
       expect(cronWakeups()).toEqual([])
     })
 
-    it('retries a transient failure each minute, then fails it past the retry window', async () => {
+    it('retries a transient failure each minute, then closes it past the retry window', async () => {
       const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-      await wake()
+      const id = await wake()
       mockDeliverSessionWake.mockRejectedValue(new Error('container unreachable'))
       await advance(1_000)
       expect(mockDeliverSessionWake).toHaveBeenCalledTimes(1)
-      expect((await row('wake')).status).toBe('pending')
+      expect(await sessionWaits.get(id, 'wake')).not.toBeNull()
 
       await advance(MINUTE)
       expect(mockDeliverSessionWake).toHaveBeenCalledTimes(2)
-      expect((await row('wake')).status).toBe('pending')
+      expect(await sessionWaits.get(id, 'wake')).not.toBeNull()
 
       await advance(6 * HOUR)
-      expect((await row('wake')).status).toBe('failed')
+      expect(await sessionWaits.get(id, 'wake')).toBeNull()
       expect(cronWakeups()).toEqual([])
       const attempts = mockDeliverSessionWake.mock.calls.length
       await advance(HOUR)
@@ -649,24 +684,14 @@ describe('scheduled tasks fired by their wakeups', () => {
     })
 
     it('looks again when a manual wake holds the claim, and finds it done', async () => {
-      await wake()
+      const id = await wake()
       mockDeliverSessionWake.mockResolvedValueOnce({ outcome: 'in-flight' })
       await advance(1_000)
-      expect(wakeupAt('wake')).toBe(Date.now() + MINUTE)
-      await schedules.markTaskExecuted('wake', 'target')
+      expect(wakeupAt(id)).toBe(Date.now() + MINUTE)
+      await sessionWaits.close(id)
       await advance(MINUTE)
       expect(mockDeliverSessionWake).toHaveBeenCalledTimes(1)
       expect(cronWakeups()).toEqual([])
-    })
-
-    it('fails a wake whose session is gone', async () => {
-      const error = vi.spyOn(console, 'error').mockImplementation(() => {})
-      await wake()
-      mockDeliverSessionWake.mockResolvedValueOnce({ outcome: 'session-missing' })
-      await advance(1_000)
-      expect((await row('wake')).status).toBe('failed')
-      expect(cronWakeups()).toEqual([])
-      error.mockRestore()
     })
   })
 

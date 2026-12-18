@@ -1,7 +1,6 @@
 import { listAgents } from '@shared/lib/services/agent-service'
 import { readStoredAgentPreferences } from '@shared/lib/services/agent-preferences-service'
 import { deleteSessionRecords } from '@shared/lib/services/session-deletion'
-import { listSessionIdsWithPendingWakes } from '@shared/lib/services/scheduled-task-service'
 import { sessionIdsInWaits } from '@shared/lib/session-waits'
 import type { AgentOperations } from '@shared/lib/agent-actor'
 import { getSettings } from '@shared/lib/config/settings'
@@ -82,10 +81,7 @@ class SessionAutoDeleteMonitor implements Service {
 
     const metadata = await actor.sessions.readMetadata()
     const cutoff = Date.now() - inactiveDays * 86_400_000
-    // A long-sleeping session can be inactive far past the cutoff by design —
-    // deleting it would silently destroy the very session its wake resumes.
-    const pendingWakeSessionIds = await listSessionIdsWithPendingWakes(agentSlug)
-    // A session waiting on another, or waited on, would leave the other end with no answer.
+    // Keep sleeping sessions and both ends of a session wait.
     const waitSessionIds = await sessionIdsInWaits(agentSlug)
 
     const active = new Set((await actor.live()).activeSessionIds)
@@ -94,7 +90,6 @@ class SessionAutoDeleteMonitor implements Service {
         if (s.lastActivityAt.getTime() >= cutoff) return false
         if (metadata[s.id]?.starred) return false
         if (active.has(s.id)) return false
-        if (pendingWakeSessionIds.has(s.id)) return false
         if (waitSessionIds.has(s.id)) return false
         return true
       })

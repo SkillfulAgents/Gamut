@@ -3,6 +3,7 @@ import * as fs from 'fs'
 import * as path from 'path'
 import * as os from 'os'
 import Database from 'better-sqlite3'
+import { eq } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/better-sqlite3'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
 import * as schema from '../db/schema'
@@ -312,8 +313,8 @@ describe('scheduled-task-service', () => {
         scheduleType: 'at',
         scheduleExpression: 'at now + 3 hours',
         prompt: 'Resume later',
-        resumeSessionId: 'existing-session',
       })
+      await testDb.update(schema.scheduledTasks).set({ resumeSessionId: 'existing-session' }).where(eq(schema.scheduledTasks.id, wakeId))
       const cronId = await createScheduledTask({
         agentSlug: 'agent-a',
         scheduleType: 'cron',

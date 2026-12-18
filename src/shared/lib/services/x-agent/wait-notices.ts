@@ -17,7 +17,6 @@ import { captureException } from '@shared/lib/error-reporting'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { WAKE_RETRY_WINDOW_MS } from '@shared/lib/scheduler/agent-cron-schema'
 import { withClaim } from '@shared/lib/scheduler/wake-delivery'
-import { getPendingWakeForSession } from '@shared/lib/services/scheduled-task-service'
 import {
   judgeCallee,
   ofKind,
@@ -238,11 +237,11 @@ async function calleeLook(on: SessionRef, attach: boolean): Promise<CalleeLook |
     }
     return 'attached'
   }
-  const [live, wake, held] = await Promise.all([
+  const [live, held] = await Promise.all([
     actor.sessions.live(on.sessionId),
-    getPendingWakeForSession(on.agentSlug, on.sessionId),
     sessionWaits.heldBy(waiterOf(on)),
   ])
+  const wake = ofKind(held, 'wake')[0]
   const ownWaits = ofKind(held, 'agent-session')
   // A request a Stop closed waits on nobody: its notice is the agent's.
   const personRequests = ofKind(held, 'user-request').filter((request) => request.notice?.outcome !== 'closed')
@@ -251,7 +250,7 @@ async function calleeLook(on: SessionRef, attach: boolean): Promise<CalleeLook |
     asks: live.isActive && live.isAwaitingInput ? openAsks(live, on.sessionId) : [],
     lastActivityAt: session.lastActivityAt.getTime(),
     waits: [
-      ...(wake ? [{ cause: 'wake' as const, openedAt: wake.createdAt.getTime(), resumesAt: wake.nextExecutionAt.getTime() }] : []),
+      ...(wake ? [{ cause: 'wake' as const, openedAt: wake.createdAt.getTime(), resumesAt: wake.wakeAt }] : []),
       ...ownWaits.map((own) => ({ cause: 'wait' as const, openedAt: own.createdAt.getTime() })),
       ...personRequests.map((request) => ({ cause: 'person' as const, openedAt: request.createdAt.getTime() })),
     ],

@@ -63,14 +63,7 @@ vi.mock('@shared/lib/agent-actor/live/live-sessions', async () => ({
   }),
 }))
 
-const mockListSessionIdsWithPendingWakes = vi.fn((_slug: string) =>
-  Promise.resolve(new Set<string>())
-)
-
-vi.mock('@shared/lib/services/scheduled-task-service', () => ({
-  listSessionIdsWithPendingWakes: (slug: string) =>
-    mockListSessionIdsWithPendingWakes(slug),
-}))
+import { sessionWaits } from '@shared/lib/session-waits'
 
 // Import after mocks are set up
 import { sessionAutoDeleteMonitor } from './session-auto-delete-monitor'
@@ -283,11 +276,10 @@ describe('SessionAutoDeleteMonitor', () => {
     mockReadAgentPreferences.mockResolvedValue({})
     mockListSessions.mockResolvedValue([oldSleeping, oldNormal])
     mockReadSessionMetadata.mockResolvedValue({})
-    mockListSessionIdsWithPendingWakes.mockResolvedValue(new Set(['sleeping']))
+    await sessionWaits.open({ waiter: { type: 'session', agentSlug: 'test-agent', sessionId: 'sleeping' }, on: { kind: 'wake' }, wakeAt: now + 60_000, scheduleExpression: 'in 1 minute', note: 'check' })
 
     await startAndTrigger()
 
-    expect(mockListSessionIdsWithPendingWakes).toHaveBeenCalledWith('test-agent')
     expect(mockDeleteSessionsBatch).toHaveBeenCalledWith(expect.objectContaining({ slug: 'test-agent' }), ['normal'])
   })
 

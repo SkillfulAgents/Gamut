@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { Hono } from 'hono'
+import { sessionWaits } from '@shared/lib/session-waits'
 import { perTestDatabase } from '@shared/lib/db/testing/per-test-database'
 
 const database = perTestDatabase()
@@ -21,20 +22,26 @@ const mockUpdateTaskRuntimeOptions = vi.fn()
 const mockPauseScheduledTask = vi.fn()
 const mockResumeScheduledTask = vi.fn()
 
-vi.mock('@shared/lib/services/scheduled-task-service', () => ({
-  getScheduledTask: (...args: unknown[]) => mockGetScheduledTask(...args),
-  cancelScheduledTask: (...args: unknown[]) => mockCancelScheduledTask(...args),
-  resetScheduledTask: (...args: unknown[]) => mockResetScheduledTask(...args),
-  updateTaskTimezone: (...args: unknown[]) => mockUpdateTaskTimezone(...args),
-  markTaskExecuted: (...args: unknown[]) => mockMarkTaskExecuted(...args),
-  recordManualExecution: (...args: unknown[]) => mockRecordManualExecution(...args),
-  updateScheduleExpression: (...args: unknown[]) => mockUpdateScheduleExpression(...args),
-  updateTaskPrompt: (...args: unknown[]) => mockUpdateTaskPrompt(...args),
-  updateTaskName: (...args: unknown[]) => mockUpdateTaskName(...args),
-  updateTaskRuntimeOptions: (...args: unknown[]) => mockUpdateTaskRuntimeOptions(...args),
-  pauseScheduledTask: (...args: unknown[]) => mockPauseScheduledTask(...args),
-  resumeScheduledTask: (...args: unknown[]) => mockResumeScheduledTask(...args),
-}))
+vi.mock('@shared/lib/services/x-agent/wait-notices', () => ({ lookAtCallee: vi.fn() }))
+vi.mock('@shared/lib/services/scheduled-task-service', async (original) => {
+  const service = await original<typeof import('@shared/lib/services/scheduled-task-service')>()
+  return {
+    closeWake: service.closeWake,
+    getTaskOrWake: async (id: string) => (await service.getTaskOrWake(id)) ?? mockGetScheduledTask(id),
+    getScheduledTask: (...args: unknown[]) => mockGetScheduledTask(...args),
+    cancelScheduledTask: (...args: unknown[]) => mockCancelScheduledTask(...args),
+    resetScheduledTask: (...args: unknown[]) => mockResetScheduledTask(...args),
+    updateTaskTimezone: (...args: unknown[]) => mockUpdateTaskTimezone(...args),
+    markTaskExecuted: (...args: unknown[]) => mockMarkTaskExecuted(...args),
+    recordManualExecution: (...args: unknown[]) => mockRecordManualExecution(...args),
+    updateScheduleExpression: (...args: unknown[]) => mockUpdateScheduleExpression(...args),
+    updateTaskPrompt: (...args: unknown[]) => mockUpdateTaskPrompt(...args),
+    updateTaskName: (...args: unknown[]) => mockUpdateTaskName(...args),
+    updateTaskRuntimeOptions: (...args: unknown[]) => mockUpdateTaskRuntimeOptions(...args),
+    pauseScheduledTask: (...args: unknown[]) => mockPauseScheduledTask(...args),
+    resumeScheduledTask: (...args: unknown[]) => mockResumeScheduledTask(...args),
+  }
+})
 
 const mockGetSessionsByScheduledTask = vi.fn()
 const mockRegisterSession = vi.fn(async (..._args: unknown[]) => {})
@@ -339,32 +346,24 @@ describe('scheduled-tasks route', () => {
     expect(mockRecordManualExecution).not.toHaveBeenCalled()
   })
 
-  describe('session wakes (resume tasks)', () => {
-    function createWakeTask(overrides: Record<string, unknown> = {}) {
-      return createTask({
-        scheduleType: 'at',
-        scheduleExpression: 'at tomorrow 9am',
-        isRecurring: false,
-        name: null,
-        prompt: 'Check whether Dana replied',
-        resumeSessionId: 'sleeping-session-1',
-        createdBySessionId: 'sleeping-session-1',
-        nextExecutionAt: new Date('2027-01-01T09:00:00.000Z'),
-        createdAt: new Date('2026-12-30T09:00:00.000Z'),
-        timezone: null,
-        ...overrides,
+  describe('session wakes', () => {
+    function openWake() {
+      return sessionWaits.open({
+        waiter: { type: 'session', agentSlug: 'agent-one', sessionId: 'sleeping-session-1' },
+        on: { kind: 'wake' }, scheduleExpression: 'at tomorrow 9am',
+        wakeAt: Date.parse('2027-01-01T09:00:00.000Z'), note: 'Check whether Dana replied',
       })
     }
 
     it('run-now resumes the target session instead of creating a new one', async () => {
-      task = createWakeTask()
+      const { id } = await openWake()
       const mockSendMessage = vi.fn(async (_sessionId: string, _content: string, _uuid?: string, _options?: unknown) => ({}))
       mockEnsureRunning.mockResolvedValue({
         createSession: mockCreateSession,
         sendMessage: mockSendMessage,
       })
 
-      const res = await app.request('http://localhost/api/scheduled-tasks/task-1/run-now', {
+      const res = await app.request(`http://localhost/api/scheduled-tasks/${id}/run-now`, {
         method: 'POST',
       })
 
@@ -387,27 +386,39 @@ describe('scheduled-tasks route', () => {
         expect.objectContaining({ slug: 'agent-one' }),
         'sleeping-session-1',
         expect.objectContaining({
-          lastWake: expect.objectContaining({ taskId: 'task-1' }),
+          lastWake: expect.objectContaining({ taskId: id }),
         })
       )
-      expect(mockMarkTaskExecuted).toHaveBeenCalledWith('task-1', 'sleeping-session-1')
+      expect(body.task).toBeNull()
+      expect(await sessionWaits.get(id, 'wake')).toBeNull()
       expect(mockPublishGlobal).toHaveBeenCalledWith(
         expect.objectContaining({ type: 'session_updated', sessionId: 'sleeping-session-1' })
       )
     })
 
     it('cancelling a wake broadcasts session_updated so badges clear', async () => {
-      task = createWakeTask()
-      mockCancelScheduledTask.mockResolvedValue(true)
+      const { id } = await openWake()
 
-      const res = await app.request('http://localhost/api/scheduled-tasks/task-1', {
+      const res = await app.request(`http://localhost/api/scheduled-tasks/${id}`, {
         method: 'DELETE',
       })
 
       expect(res.status).toBe(204)
+      expect(await sessionWaits.get(id, 'wake')).toBeNull()
+      expect(mockLogAuditEvent).toHaveBeenCalledWith(expect.objectContaining({ objectId: id, action: 'deleted' }))
       expect(mockPublishGlobal).toHaveBeenCalledWith(
         expect.objectContaining({ type: 'session_updated', sessionId: 'sleeping-session-1' })
       )
+    })
+
+    it('a wake that ends between lookup and cancel answers not found and logs no deletion', async () => {
+      const { id } = await openWake()
+      vi.spyOn(sessionWaits, 'close').mockResolvedValueOnce(false)
+
+      const res = await app.request(`http://localhost/api/scheduled-tasks/${id}`, { method: 'DELETE' })
+
+      expect(res.status).toBe(404)
+      expect(mockLogAuditEvent).not.toHaveBeenCalled()
     })
 
     it('cancelling a regular task does not broadcast session_updated', async () => {
