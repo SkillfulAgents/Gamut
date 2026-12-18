@@ -148,6 +148,31 @@ export const userVoiceSettingsWriteSchema = z.object({
 })
 export type UserVoiceSettingsWrite = NonNullable<z.infer<typeof userVoiceSettingsWriteSchema>['voice']>
 
+/**
+ * Whether `timezone` is a zone name this runtime can tell the time in. `Intl`
+ * throws a RangeError for a name it does not know. It also accepts a bare
+ * offset such as "+01:00", which is not a name: a container reads an offset in
+ * `TZ` as an unknown zone and falls back to UTC.
+ */
+function isTimezoneNameTheRuntimeAccepts(timezone: string): boolean {
+  if (timezone.startsWith('+') || timezone.startsWith('-')) return false
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: timezone })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * What a browser reports to `POST /api/user-settings/browser-timezone`: the
+ * zone it runs in. It becomes an agent container's `TZ`, so it has to be one
+ * this runtime knows.
+ */
+export const browserTimezoneReportSchema = z.object({
+  timezone: z.string().min(1).refine(isTimezoneNameTheRuntimeAccepts, 'Unknown time zone'),
+})
+
 export const userSettingsSchema = z.object({
   theme: z.enum(['system', 'light', 'dark']).default('system'),
   avatarAddonsEnabled: z.boolean().default(true),
@@ -418,6 +443,14 @@ function mergeSettings(current: UserSettingsData, partial: UserSettingsWrite, vo
 const MAX_UPDATE_ATTEMPTS = 5
 
 /**
+ * A write to the stored document: the fields to merge in, or a function of the
+ * document as it is read that returns them, or null to leave it as it is. The
+ * function may run more than once, on each attempt's read, so it decides from
+ * the same document its write is checked against.
+ */
+type UserSettingsChange = UserSettingsWrite | ((current: UserSettingsData) => UserSettingsWrite | null)
+
+/**
  * Update user settings with a partial update: merge into the stored document,
  * validate, and write it back. One writer per user at a time in this process;
  * the compare-and-swap in {@link compareAndSetUserSettings} covers writers in
@@ -431,6 +464,36 @@ export function updateUserSettings(
 }
 
 /**
+ * Save the zone a person's browser runs in, unless they have chosen one, and
+ * answer their settings as they are afterwards.
+ *
+ * Nothing records whether a zone was chosen, and nothing needs to. A first
+ * read saves this server's own zone ({@link getDefaultUserSettings}), so a
+ * stored zone that is absent or equal to the server's is one nobody picked,
+ * and one that differs can only have come from the person (Settings) or from
+ * an earlier call here. On Cloud the server runs in UTC, so this replaces the
+ * UTC every person started with, once: the zone saved then differs from the
+ * server's and is kept from there on, also when a second browser reports
+ * another. On Desktop the server is the person's computer, the two zones are
+ * the same, and this changes nothing.
+ *
+ * The decision is made on the document the write is checked against, so it
+ * cannot overwrite a zone the person picks at the same moment.
+ */
+export function applyBrowserTimezoneWhenNotChosen(
+  userId: string,
+  browserTimezone: string
+): Promise<UserSettingsData> {
+  return serializeByKey(`user-settings:${userId}`, () =>
+    compareAndSetUserSettings(userId, (current) => {
+      const hasChosenTimezone = !!current.timezone && current.timezone !== detectSystemTimezone()
+      if (hasChosenTimezone || current.timezone === browserTimezone) return null
+      return { timezone: browserTimezone }
+    })
+  )
+}
+
+/**
  * The read and the write are separate statements, so a second writer could
  * read the same document and overwrite the first writer's merge. The write
  * therefore replaces the document only if it is still the one that was read
@@ -439,9 +502,10 @@ export function updateUserSettings(
  */
 async function compareAndSetUserSettings(
   userId: string,
-  partial: UserSettingsWrite
+  change: UserSettingsChange
 ): Promise<UserSettingsData> {
-  const voice = partial.voice?.ttsVoice !== undefined ? (await getSettings()).voice : undefined
+  const voice =
+    typeof change !== 'function' && change.voice?.ttsVoice !== undefined ? (await getSettings()).voice : undefined
   for (let attempt = 0; attempt < MAX_UPDATE_ATTEMPTS; attempt++) {
     const row = await db
       .select({ settings: userSettings.settings })
@@ -449,6 +513,8 @@ async function compareAndSetUserSettings(
       .where(eq(userSettings.userId, userId))
       .get()
     const current = (row && parseStoredSettings(row.settings)) ?? (await initialUserSettings(userId))
+    const partial = typeof change === 'function' ? change(current) : change
+    if (partial === null) return current
     const validated = mergeSettings(current, partial, voice)
     const json = JSON.stringify(validated)
     const now = new Date()

@@ -15,6 +15,7 @@ import { PackageImportHandler } from '@renderer/components/package-import-handle
 import { HistoryNavigationHandler } from '@renderer/components/history-navigation-handler'
 import { PresenceHeartbeat } from '@renderer/hooks/use-presence'
 import { PresenceDetailsProvider } from '@renderer/hooks/use-presence-details'
+import { BrowserTimezoneReporter } from '@renderer/hooks/use-report-browser-timezone'
 import { GlobalNotificationHandler } from '@renderer/components/notifications/global-notification-handler'
 import { AgentStatusPush } from '@renderer/components/notifications/agent-status-push'
 import { SignupHandoffConsumer } from '@renderer/components/signup-handoff-consumer'
@@ -191,6 +192,8 @@ function RootLayoutContent() {
               {/* Tells the server where in the app this tab is (docs/presence.md). */}
               <PresenceHeartbeat />
               <AgentStatusPush />
+              {/* Gives a person who has not chosen a time zone this browser's, in place of the server's. */}
+              <BrowserTimezoneReporter />
               <ContainerSetupHandler />
               <WindowControls />
               <UpdateToastNotifier />
