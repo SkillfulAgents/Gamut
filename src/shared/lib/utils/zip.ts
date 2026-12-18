@@ -77,10 +77,10 @@ export interface RangedBytes {
 /**
  * A read this small or smaller is a header read, and fetches at least this
  * much. yauzl reads a ZIP's headers a few dozen bytes at a time; one fetch this
- * size also serves the headers after it and the data of a small entry, so a ZIP
- * of many files costs few range reads.
+ * size also serves the headers and entries after it, so a ZIP of many files
+ * costs few range reads (a Worker may make at most 10,000 subrequests per request).
  */
-const HEADER_READ_AHEAD = 64 * 1024
+const HEADER_READ_AHEAD = 1024 * 1024
 
 /** yauzl's reader over `RangedBytes`. It keeps only the bytes of its last header read. */
 class RangedBytesReader extends yauzl.RandomAccessReader {
@@ -92,9 +92,19 @@ class RangedBytesReader extends yauzl.RandomAccessReader {
 
   override _readStreamForRange(start: number, end: number): Readable {
     if (end - start > HEADER_READ_AHEAD && !this.held(start, end)) {
-      return Readable.fromWeb(this.source.readRange(start, end) as NodeReadableStream)
+      return Readable.fromWeb(this.readWithin(start, end) as NodeReadableStream)
     }
     return Readable.from(this.readHeader(start, end), { objectMode: false })
+  }
+
+  /**
+   * Bytes `start` to `end`, cut at the source's end. A damaged ZIP makes yauzl
+   * ask past it; yauzl then fails on the bytes it is short of, where a range the
+   * source refuses would throw outside any handler and end the process.
+   */
+  private readWithin(start: number, end: number): ReadableStream<Uint8Array> {
+    const to = Math.min(end, this.source.size)
+    return this.source.readRange(Math.min(start, to), to)
   }
 
   private held(start: number, end: number): Buffer | null {
@@ -109,8 +119,7 @@ class RangedBytesReader extends yauzl.RandomAccessReader {
       yield held
       return
     }
-    const windowEnd = Math.min(this.source.size, start + HEADER_READ_AHEAD)
-    const bytes = Buffer.from(await new Response(this.source.readRange(start, windowEnd)).arrayBuffer())
+    const bytes = Buffer.from(await new Response(this.readWithin(start, start + HEADER_READ_AHEAD)).arrayBuffer())
     this.window = { start, bytes }
     yield bytes.subarray(0, end - start)
   }

@@ -1,4 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
+import { randomBytes } from 'crypto'
 import * as fs from 'fs'
 import * as path from 'path'
 import * as os from 'os'
@@ -7,6 +8,7 @@ import yazl from 'yazl'
 import {
   openZipFromBuffer,
   openZipFromFile,
+  openZipSource,
   createZipBuffer,
   writeZipFile,
   detectZipPrefix,
@@ -112,6 +114,52 @@ describe('openZipFromBuffer — errors', () => {
 
   it('rejects with empty buffer', async () => {
     await expect(openZipFromBuffer(Buffer.alloc(0))).rejects.toThrow()
+  })
+})
+
+// ============================================================================
+// openZipSource over byte ranges
+// ============================================================================
+
+describe('openZipSource over byte ranges', () => {
+  /** `zip` read by range, refusing a range past its end as an upload does, and the ranges asked for. */
+  function ranged(zip: Buffer) {
+    const reads: [number, number][] = []
+    const source = {
+      size: zip.length,
+      readRange(start: number, end: number): ReadableStream<Uint8Array> {
+        if (start < 0 || start > end || end > zip.length) throw new RangeError(`Bytes ${start} to ${end} are not within ${zip.length}`)
+        reads.push([start, end])
+        return new Blob([new Uint8Array(zip.subarray(start, end))]).stream() as ReadableStream<Uint8Array>
+      },
+    }
+    return { source, reads }
+  }
+
+  it('reads every entry of a ZIP of many 65 KiB files in a few range reads', async () => {
+    const files: Record<string, Buffer> = {}
+    for (let i = 0; i < 40; i++) files[`photos/photo-${i}.jpg`] = randomBytes(65 * 1024)
+    const { source, reads } = ranged(await createZipBuffer(files))
+
+    const reader = await openZipSource(source)
+    try {
+      for (const [name, bytes] of Object.entries(files)) {
+        expect((await reader.readEntry(name)).equals(bytes)).toBe(true)
+      }
+    } finally {
+      reader.close()
+    }
+    expect(reads.length).toBeLessThanOrEqual(8)
+  })
+
+  it('rejects a central directory record that claims more bytes than the ZIP has', async () => {
+    const zip = await createZipBuffer({ 'notes.txt': 'Call the three leads on Monday.' })
+    const record = zip.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]))
+    // The record's extra field and comment lengths, at their largest.
+    zip.writeUInt16LE(0xffff, record + 30)
+    zip.writeUInt16LE(0xffff, record + 32)
+
+    await expect(openZipSource(ranged(zip).source)).rejects.toThrow('not enough bytes')
   })
 })
 
