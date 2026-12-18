@@ -48,9 +48,27 @@ function getMouseNavigationCommand(event: MouseEvent): HistoryNavigationCommand 
 }
 
 /**
+ * How long after the app has counted a press a second report of that same
+ * press can still arrive. The reports are milliseconds apart; this only has to
+ * be shorter than the gap between two deliberate presses.
+ */
+const SAME_PRESS_WINDOW_MS = 500
+
+/**
  * App-local browser-style history shortcuts for Electron. Mounted at the root
  * so it survives the shell/settings route switch and drives TanStack history
  * rather than Electron's document navigation stack.
+ *
+ * One press of a mouse Back or Forward button is reported up to three ways,
+ * and must move exactly one step (SUP-2118: it used to move three):
+ * - the page's `mousedown`, `mouseup` and `auxclick`, on every platform. The
+ *   press is counted here, on release, as a browser does;
+ * - Chromium's own history step on release, cancelled only by `preventDefault`
+ *   on `mouseup`;
+ * - on Windows and Linux, the window's app command, forwarded by main. It can
+ *   land before, between or after the mouse events, so it is dropped when it
+ *   belongs to a press the mouse events count. It still acts alone for a
+ *   keyboard's Browser Back and Forward keys, which send no mouse event.
  */
 export function HistoryNavigationHandler() {
   const { back, forward } = useHistoryNavigation()
@@ -63,6 +81,28 @@ export function HistoryNavigationHandler() {
       else forward()
     }
 
+    // A mouse press and its app command pair up one to one, so each side
+    // remembers a count the other has not yet matched and clears it when it is.
+    const neverCounted = (): Record<HistoryNavigationCommand, number> => ({
+      back: Number.NEGATIVE_INFINITY,
+      forward: Number.NEGATIVE_INFINITY,
+    })
+    const mousePressCountedAt = neverCounted()
+    const appCommandCountedAt = neverCounted()
+    const takeRecentCount = (
+      countedAt: Record<HistoryNavigationCommand, number>,
+      command: HistoryNavigationCommand
+    ) => {
+      const isRecent = performance.now() - countedAt[command] < SAME_PRESS_WINDOW_MS
+      countedAt[command] = Number.NEGATIVE_INFINITY
+      return isRecent
+    }
+
+    // The mouse button that is down now, and whether its app command got in
+    // first and already counted the press.
+    let heldMouseCommand: HistoryNavigationCommand | null = null
+    let heldPressAlreadyCounted = false
+
     const handleKeyDown = (event: KeyboardEvent) => {
       const command = getKeyboardNavigationCommand(event)
       if (!command) return
@@ -70,24 +110,55 @@ export function HistoryNavigationHandler() {
       dispatch(command)
     }
 
-    const handleMouseNavigation = (event: MouseEvent) => {
+    const handleMouseDown = (event: MouseEvent) => {
       const command = getMouseNavigationCommand(event)
       if (!command) return
       event.preventDefault()
+      heldMouseCommand = command
+      heldPressAlreadyCounted = takeRecentCount(appCommandCountedAt, command)
+    }
+
+    const handleMouseUp = (event: MouseEvent) => {
+      const command = getMouseNavigationCommand(event)
+      if (!command) return
+      // Without this Chromium takes a history step of its own.
+      event.preventDefault()
+      const alreadyCounted = heldMouseCommand === command && heldPressAlreadyCounted
+      heldMouseCommand = null
+      heldPressAlreadyCounted = false
+      if (alreadyCounted) return
+      mousePressCountedAt[command] = performance.now()
       dispatch(command)
     }
 
-    const unsubscribeNativeCommand = window.electronAPI?.onHistoryNavigationCommand?.(dispatch)
+    const handleNativeCommand = (command: HistoryNavigationCommand) => {
+      // The held press is counted on its release; a press just released was.
+      if (heldMouseCommand === command) return
+      if (takeRecentCount(mousePressCountedAt, command)) return
+      appCommandCountedAt[command] = performance.now()
+      dispatch(command)
+    }
+
+    // A release that happens in another window never reaches this one. Forget
+    // the press, or it would swallow app commands until the next mouse press.
+    const handleWindowBlur = () => {
+      heldMouseCommand = null
+      heldPressAlreadyCounted = false
+    }
+
+    const unsubscribeNativeCommand = window.electronAPI?.onHistoryNavigationCommand?.(handleNativeCommand)
 
     window.addEventListener('keydown', handleKeyDown)
-    window.addEventListener('mousedown', handleMouseNavigation, true)
-    window.addEventListener('auxclick', handleMouseNavigation, true)
+    window.addEventListener('mousedown', handleMouseDown, true)
+    window.addEventListener('mouseup', handleMouseUp, true)
+    window.addEventListener('blur', handleWindowBlur)
 
     return () => {
       unsubscribeNativeCommand?.()
       window.removeEventListener('keydown', handleKeyDown)
-      window.removeEventListener('mousedown', handleMouseNavigation, true)
-      window.removeEventListener('auxclick', handleMouseNavigation, true)
+      window.removeEventListener('mousedown', handleMouseDown, true)
+      window.removeEventListener('mouseup', handleMouseUp, true)
+      window.removeEventListener('blur', handleWindowBlur)
     }
   }, [back, forward])
 
