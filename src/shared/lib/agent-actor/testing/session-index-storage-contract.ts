@@ -241,6 +241,10 @@ export function describeSessionIndexStorageContract(
         expect(byId(await storage.findByMeta('thread.parentSessionId', 'parent')).map((entry) => entry.sessionId))
           .toEqual(['thread-1', 'thread-2'])
         expect(await storage.findByMeta('thread.parentSessionId', 'thread-1')).toEqual([])
+
+        // Whether the agent has joined a thread is kept with it.
+        await storage.update('thread-1', (current) => ({ thread: { ...current!.meta!.thread!, agentJoined: true } }))
+        expect((await storage.get('thread-1'))?.meta?.thread).toEqual({ parentSessionId: 'parent', anchorMessageUuid: 'm1', agentJoined: true })
       })
     })
 

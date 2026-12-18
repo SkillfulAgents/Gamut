@@ -133,6 +133,31 @@ describe('a thread on a message of a session', () => {
     expect(ids(await actor.messages.page(parent.id, { limit: 20 }))).toEqual([parent.question, parent.answer, parent.later, parent.laterAnswer])
   })
 
+  it('says the agent has joined once a reply was sent for it, and not for replies among people', async () => {
+    const parent = await parentSession()
+    const thread = await createSessionThread(actor, parent.id, parent.answer)
+    if ('error' in thread) throw new Error(thread.error)
+    const heard: SessionEvent[] = []
+    actor.state.sessions.listen(parent.id, (event) => heard.push(event))
+    const joined = async () => {
+      const [listed] = await listSessionThreads(actor, parent.id, 'alice') as { agentJoined: boolean }[]
+      return [listed.agentJoined, (await actor.sessions.metadata(thread.id))?.thread?.agentJoined ?? false]
+    }
+    const context = { sender: { type: 'human' as const } }
+    expect(await joined()).toEqual([false, false])
+
+    // A reply among people joins the transcript, starts no turn, and leaves the agent out.
+    await actor.messages.deliver({ sessionId: thread.id, content: 'Does Tuesday work for everyone?', uuid: randomUUID(), options: { shouldQuery: false }, context })
+    expect(await joined()).toEqual([false, false])
+    expect(heard).toEqual([])
+
+    // The first reply for the agent joins it: the list and the thread's own session both say so.
+    await actor.messages.deliver({ sessionId: thread.id, content: '@Scout why Friday?', uuid: randomUUID(), context })
+    await backgroundSettled()
+    expect(await joined()).toEqual([true, true])
+    expect(heard).toContainEqual({ type: 'threads_updated' })
+  })
+
   it('on a user message, copies through the answer it got', async () => {
     const parent = await parentSession()
 

@@ -1,73 +1,52 @@
 // @vitest-environment jsdom
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+// The Threads tab's frame: its header, the list of threads, and which thread it hands to the conversation.
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ComponentProps, ReactNode } from 'react'
+import type { ComponentProps } from 'react'
 import type { ApiMessage } from '@shared/lib/types/api'
-import type { MessageInput } from '@renderer/components/messages/message-input'
-import type { MessageList } from '@renderer/components/messages/message-list'
 import type { SessionThread } from '@renderer/hooks/session-threads-schema'
+import type { ThreadConversation } from './thread-conversation'
 import { ThreadPanel, type ThreadTarget } from './thread-panel'
 
 const mocks = vi.hoisted(() => ({
   threads: undefined as SessionThread[] | undefined,
+  threadsError: false,
   refetchThreads: vi.fn(),
   canUseAgent: true,
   navigate: vi.fn(),
-  markNotificationsRead: vi.fn(async () => {}),
-  setMarkedUnread: vi.fn(async () => ({})),
   rename: vi.fn(),
   parentMessages: [] as ApiMessage[],
-  composer: undefined as ComponentProps<typeof MessageInput> | undefined,
-  list: undefined as ComponentProps<typeof MessageList> | undefined,
+  session: undefined as { model?: string } | undefined,
+  conversation: undefined as ComponentProps<typeof ThreadConversation> | undefined,
+  closeTab: vi.fn(),
 }))
 
 vi.mock('@tanstack/react-router', () => ({ useNavigate: () => mocks.navigate }))
 vi.mock('@renderer/hooks/use-session-threads', () => ({
-  useSessionThreads: () => ({ data: mocks.threads, isError: false, refetch: mocks.refetchThreads }),
+  useSessionThreads: () => ({ data: mocks.threads, isError: mocks.threadsError, refetch: mocks.refetchThreads }),
 }))
 vi.mock('@renderer/hooks/use-sessions', () => ({
-  useSession: () => ({ data: undefined }),
-  useSetSessionMarkedUnread: () => ({ mutateAsync: mocks.setMarkedUnread }),
+  useSession: (id: string | null) => ({ data: id ? mocks.session : undefined }),
   useUpdateSessionName: () => ({ mutate: mocks.rename }),
 }))
-vi.mock('@renderer/hooks/use-notifications', () => ({
-  useMarkSessionNotificationsRead: () => ({ mutateAsync: mocks.markNotificationsRead }),
+vi.mock('@renderer/hooks/use-settings', () => ({
+  useModelSettings: () => ({ data: { llmProviderStatus: [{ catalog: [{ id: 'claude-opus-4-8', label: 'Opus 4.8', family: 'opus', isLatest: true }] }] } }),
 }))
 vi.mock('@renderer/hooks/use-messages', () => ({ useMessages: () => ({ data: mocks.parentMessages }) }))
-vi.mock('@renderer/context/user-context', () => ({
-  useUser: () => ({ user: null, isAuthMode: false, canUseAgent: () => mocks.canUseAgent }),
+vi.mock('@renderer/context/user-context', () => ({ useUser: () => ({ canUseAgent: () => mocks.canUseAgent }) }))
+vi.mock('@renderer/context/session-tray-context', () => ({
+  useSessionTray: () => ({ snapshot: () => ({ tabs: [{ kind: 'utility', id: 'threads', key: 'threads-tab' }] }), close: mocks.closeTab }),
 }))
-vi.mock('@shared/lib/tools/requests/use-pending-requests', () => ({ usePendingRequests: () => ({ items: [], count: 0 }) }))
-vi.mock('@renderer/context/session-background-tasks-context', () => ({
-  SessionBackgroundTasksProvider: ({ children }: { children: ReactNode }) => children,
-}))
-vi.mock('@renderer/components/provider-error/provider-error-placement', () => ({
-  ProviderErrorPlacement: ({ children }: { children: (slot: { displaced: boolean }) => ReactNode }) => children({ displaced: false }),
-}))
-vi.mock('@renderer/components/messages/agent-activity-indicator', () => ({ AgentActivityIndicator: () => null }))
-vi.mock('@renderer/components/messages/ghost-message-item', () => ({
-  GhostMessageItem: ({ text }: { text: string }) => <div data-testid="message-user">{text}</div>,
-}))
-// The real list and composer are the main chat's and are tested there. These stand in to show what the panel hands them.
-vi.mock('@renderer/components/messages/message-list', () => ({
-  MessageList: (props: ComponentProps<typeof MessageList>) => {
-    mocks.list = props
-    return (
-      <div data-testid="message-list" data-session={props.sessionId}>
-        {props.pendingUserMessages?.map((pending) => <div key={pending.localId} data-testid="message-user">{pending.text}</div>)}
-      </div>
-    )
-  },
-}))
-vi.mock('@renderer/components/messages/message-input', () => ({
-  MessageInput: (props: ComponentProps<typeof MessageInput>) => {
-    mocks.composer = props
-    return <textarea data-testid="message-input" data-session={props.sessionId ?? ''} />
+// The conversation is tested on its own. This stands in to show what the panel hands it.
+vi.mock('./thread-conversation', () => ({
+  ThreadConversation: (props: ComponentProps<typeof ThreadConversation>) => {
+    mocks.conversation = props
+    return <div data-testid="thread-conversation" data-thread={props.threadId ?? ''} />
   },
 }))
 
-const anchor: ApiMessage = { id: 'anchor-1', type: 'assistant', content: { text: '## Summary\n\nThe **invoice** was sent.' }, toolCalls: [], createdAt: new Date() }
+const anchor: ApiMessage = { id: 'anchor-1', type: 'assistant', content: { text: 'The invoice was sent.' }, toolCalls: [], createdAt: new Date() }
 const thread = (overrides: Partial<SessionThread> = {}): SessionThread => ({
   id: 'child-1', anchorMessageUuid: 'anchor-1', name: 'About the invoice', createdAt: '2026-12-17T10:00:00.000Z',
   lastActivityAt: '2026-12-17T10:05:00.000Z', isActive: false, isAwaitingInput: false, hasUnread: false, ...overrides,
@@ -79,15 +58,19 @@ function renderPanel(target: ThreadTarget | null) {
   const view = render(panel(target))
   return { openDetail, show: (next: ThreadTarget | null) => view.rerender(panel(next)) }
 }
+const button = (name: string) => screen.getByRole('button', { name })
+/** The header's New thread: a thread can itself be titled "New thread", so it is found by what it says it does. */
+const newThread = () => screen.queryByTitle('Start another thread from the original message')
 
 describe('ThreadPanel', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     mocks.threads = undefined
+    mocks.threadsError = false
     mocks.canUseAgent = true
     mocks.parentMessages = []
-    mocks.composer = undefined
-    mocks.list = undefined
+    mocks.session = undefined
+    mocks.conversation = undefined
   })
 
   describe('the list', () => {
@@ -98,141 +81,144 @@ describe('ThreadPanel', () => {
         thread(),
       ]
       const { openDetail } = renderPanel(null)
+      expect(screen.getByRole('heading')).toHaveTextContent('Threads')
       const rows = screen.getAllByTestId('thread-row')
       expect(rows.map((row) => row.textContent)).toEqual([
-        expect.stringMatching(/^New threadWorking… · /),
-        expect.stringMatching(/^Needs youInput needed · /),
+        expect.stringMatching(/^New threadWorking… · Unread/),
+        expect.stringMatching(/^Needs youNeeds input/),
         expect.stringMatching(/^About the invoice/),
       ])
-      expect(within(rows[0]).getByTestId('thread-unread')).toBeInTheDocument()
-      expect(within(rows[2]).queryByTestId('thread-unread')).toBeNull()
+      // Every thread, so there is nowhere to go back to and no message to start another on.
+      expect(screen.queryByRole('button', { name: 'Back to threads' })).toBeNull()
+      expect(newThread()).toBeNull()
       await userEvent.click(rows[2])
       expect(openDetail).toHaveBeenCalledWith({ view: 'thread', threadId: 'child-1' })
     })
 
-    it('narrows to one message\'s threads, with the way back to all of them', async () => {
+    it('narrows to one message\'s threads, with the way back to all of them and a new thread on that message', async () => {
       mocks.threads = [thread(), thread({ id: 'child-2', anchorMessageUuid: 'anchor-2', name: 'Elsewhere' })]
+      mocks.parentMessages = [anchor]
       const { openDetail } = renderPanel({ view: 'list', anchorMessageUuid: 'anchor-1' })
       expect(screen.getAllByTestId('thread-row')).toHaveLength(1)
       expect(screen.getByTestId('thread-row')).toHaveTextContent('About the invoice')
-      await userEvent.click(screen.getByRole('button', { name: 'All threads' }))
+      await userEvent.click(button('Back to threads'))
       expect(openDetail).toHaveBeenCalledWith(null)
+      await userEvent.click(newThread()!)
+      expect(openDetail).toHaveBeenLastCalledWith({ view: 'new', key: expect.any(String), anchor })
     })
 
-    it('says so when there are none', () => {
+    it('says how to start one when there are none, and offers a retry when they did not load', async () => {
       mocks.threads = []
-      renderPanel(null)
-      expect(screen.getByTestId('thread-panel')).toHaveTextContent('No threads yet')
+      const { show } = renderPanel(null)
+      expect(screen.getByTestId('thread-panel')).toHaveTextContent('Hover over a message and choose Reply.')
+      mocks.threads = undefined
+      mocks.threadsError = true
+      show(null)
+      expect(screen.getByRole('alert')).toHaveTextContent('Could not load threads.')
+      await userEvent.click(button('Retry'))
+      expect(mocks.refetchThreads).toHaveBeenCalled()
     })
   })
 
   describe('a new thread', () => {
     const target: ThreadTarget = { view: 'new', key: 'draft-1', anchor }
 
-    it('hands the composer the message to start the thread on, with no session yet', () => {
+    it('hands the conversation the message to start on, with no session yet', () => {
       renderPanel(target)
-      expect(mocks.composer).toMatchObject({ sessionId: null, agentSlug: 'agent-1', thread: { parentSessionId: 'parent-1', anchorMessageUuid: 'anchor-1' } })
-      expect(screen.queryByTestId('message-list')).toBeNull()
-      expect(screen.getByTestId('thread-source')).toHaveTextContent('Summary The invoice was sent.')
+      expect(screen.getByRole('heading')).toHaveTextContent('New thread')
+      expect(mocks.conversation).toMatchObject({ agentSlug: 'agent-1', parentSessionId: 'parent-1', threadId: null, anchorMessageUuid: 'anchor-1', anchor, canReply: true })
+      // Nothing to rename, and a second empty thread on the same message is not offered from an empty one.
+      expect(screen.queryByRole('button', { name: 'Rename thread' })).toBeNull()
+      expect(newThread()).toBeNull()
     })
 
-    it('shows the first message at once, then becomes the thread without losing it or the composer', async () => {
+    it('becomes the thread its first reply creates without remounting the conversation', () => {
+      mocks.threads = []
       const { openDetail, show } = renderPanel(target)
-      const composer = screen.getByTestId('message-input')
-
-      // Sent: nothing has been created, and the message is on screen.
-      act(() => mocks.composer!.onMessageSent!('First reply', 'local-1', false))
-      expect(screen.getByTestId('pending-user-message')).toHaveTextContent('First reply')
-      expect(screen.queryByTestId('message-list')).toBeNull()
-
-      // Created and sent: the tab's target takes the child id under the same key.
-      act(() => {
-        mocks.composer!.onSessionCreated!('child-1', 'First reply', 'uuid-1')
-        mocks.composer!.onMessageUuidAssigned!('local-1', 'uuid-1', false)
-      })
+      const conversation = screen.getByTestId('thread-conversation')
+      mocks.conversation!.onThreadCreated('child-1')
       expect(openDetail).toHaveBeenCalledWith({ ...target, threadId: 'child-1' })
+
+      mocks.threads = [thread()]
       show({ ...target, threadId: 'child-1' })
-
-      expect(screen.getByTestId('message-list')).toHaveAttribute('data-session', 'child-1')
-      expect(mocks.list!.pendingUserMessages).toEqual([expect.objectContaining({ localId: 'local-1', uuid: 'uuid-1', text: 'First reply', queued: false })])
-      expect(screen.getByTestId('message-user')).toHaveTextContent('First reply')
-      // The same composer element, now on the child: not remounted, so its focus and draft survive.
-      expect(screen.getByTestId('message-input')).toBe(composer)
-      expect(composer).toHaveAttribute('data-session', 'child-1')
-
-      // The transcript shows the message: the pending copy goes.
-      act(() => mocks.list!.onPendingMessageAppeared!('local-1'))
-      expect(mocks.list!.pendingUserMessages).toEqual([])
-    })
-
-    it('drops the pending copy of a send that failed', () => {
-      renderPanel(target)
-      act(() => mocks.composer!.onMessageSent!('Too early', 'local-1', false))
-      act(() => mocks.composer!.onMessageFailed!('local-1'))
-      expect(screen.queryByTestId('pending-user-message')).toBeNull()
+      // The same element: its reply box, pending replies and focus survive.
+      expect(screen.getByTestId('thread-conversation')).toBe(conversation)
+      expect(conversation).toHaveAttribute('data-thread', 'child-1')
+      expect(screen.getByRole('heading')).toHaveTextContent('About the invoice')
     })
 
     it('starts over for another new thread on the same message', () => {
       const { show } = renderPanel(target)
-      act(() => mocks.composer!.onMessageSent!('First reply', 'local-1', false))
+      const conversation = screen.getByTestId('thread-conversation')
       show({ view: 'new', key: 'draft-2', anchor })
-      expect(screen.queryByTestId('pending-user-message')).toBeNull()
+      expect(screen.getByTestId('thread-conversation')).not.toBe(conversation)
     })
   })
 
   describe('an existing thread', () => {
     const target: ThreadTarget = { view: 'thread', threadId: 'child-1' }
 
-    it('is the child session in the main chat\'s list and composer', () => {
-      mocks.threads = [thread()]
+    it('hands the conversation the child session and the message it is on, with whether the agent has joined', () => {
+      mocks.threads = [thread({ agentJoined: true })]
       mocks.parentMessages = [anchor]
       renderPanel(target)
       expect(screen.getByRole('heading')).toHaveTextContent('About the invoice')
-      expect(mocks.list).toMatchObject({ sessionId: 'child-1', agentSlug: 'agent-1', readOnly: false })
-      expect(mocks.composer).toMatchObject({ sessionId: 'child-1', agentSlug: 'agent-1' })
-      expect(screen.getByTestId('thread-source')).toHaveTextContent('Summary The invoice was sent.')
+      expect(mocks.conversation).toMatchObject({ threadId: 'child-1', anchorMessageUuid: 'anchor-1', anchor, thread: { agentJoined: true } })
     })
 
-    it('jumps to the message it is on in the main chat', async () => {
+    it('goes back to all threads, or to its message\'s threads when there are several', async () => {
       mocks.threads = [thread()]
-      renderPanel(target)
-      await userEvent.click(screen.getByTestId('thread-source'))
+      const { openDetail, show } = renderPanel(target)
+      await userEvent.click(button('Back to threads'))
+      expect(openDetail).toHaveBeenLastCalledWith(null)
+
+      mocks.threads = [thread(), thread({ id: 'child-2' })]
+      show(target)
+      await userEvent.click(button('Back to threads'))
+      expect(openDetail).toHaveBeenLastCalledWith({ view: 'list', anchorMessageUuid: 'anchor-1' })
+    })
+
+    it('shows the original message in the main chat, starts another thread on it, and closes the tab', async () => {
+      mocks.threads = [thread()]
+      mocks.parentMessages = [anchor]
+      const { openDetail } = renderPanel(target)
+      await userEvent.click(button('Show original message'))
       const { search } = mocks.navigate.mock.calls[0][0] as { search: (prev: Record<string, unknown>) => Record<string, unknown> }
       expect(search({ other: 1 })).toEqual({ other: 1, message: 'anchor-1' })
+
+      await userEvent.click(newThread()!)
+      expect(openDetail).toHaveBeenCalledWith({ view: 'new', key: expect.any(String), anchor })
+      await userEvent.click(button('Close thread panel'))
+      expect(mocks.closeTab).toHaveBeenCalledWith('threads-tab')
     })
 
-    it('marks an unread thread read once it is open, then reads the list again', async () => {
-      mocks.threads = [thread({ hasUnread: true })]
+    it('says which model the thread runs on', async () => {
+      mocks.threads = [thread()]
+      mocks.session = { model: 'claude-opus-4-8' }
       renderPanel(target)
-      await waitFor(() => expect(mocks.refetchThreads).toHaveBeenCalled())
-      expect(mocks.markNotificationsRead).toHaveBeenCalledWith('child-1')
-      expect(mocks.setMarkedUnread).toHaveBeenCalledWith({ sessionId: 'child-1', agentSlug: 'agent-1', markedUnread: false })
+      await userEvent.hover(button('Thread model'))
+      expect((await screen.findAllByText('Opus 4.8')).length).toBeGreaterThan(0)
     })
 
-    it('leaves a read thread alone', () => {
+    it('renames through the session rename, and reads the list again', async () => {
       mocks.threads = [thread()]
       renderPanel(target)
-      expect(mocks.markNotificationsRead).not.toHaveBeenCalled()
-      expect(mocks.setMarkedUnread).not.toHaveBeenCalled()
-    })
-
-    it('renames through the session rename', async () => {
-      mocks.threads = [thread()]
-      renderPanel(target)
-      await userEvent.click(screen.getByRole('button', { name: 'Rename thread' }))
-      const field = screen.getByRole('textbox', { name: 'Thread name' })
+      await userEvent.click(button('Rename thread'))
+      const field = screen.getByRole('textbox', { name: 'Thread title' })
       await userEvent.clear(field)
       await userEvent.type(field, 'Invoice follow-up{Enter}')
       expect(mocks.rename).toHaveBeenCalledWith({ sessionId: 'child-1', agentSlug: 'agent-1', name: 'Invoice follow-up' }, expect.anything())
+      expect(within(screen.getByTestId('thread-panel')).queryByRole('textbox', { name: 'Thread title' })).toBeNull()
     })
 
-    it('is read-only for a viewer: no composer, no rename', () => {
+    it('is read-only for a viewer: no rename, no new thread', () => {
       mocks.canUseAgent = false
       mocks.threads = [thread()]
+      mocks.parentMessages = [anchor]
       renderPanel(target)
-      expect(mocks.list).toMatchObject({ sessionId: 'child-1', readOnly: true })
-      expect(screen.queryByTestId('message-input')).toBeNull()
+      expect(mocks.conversation).toMatchObject({ threadId: 'child-1', canReply: false })
       expect(screen.queryByRole('button', { name: 'Rename thread' })).toBeNull()
+      expect(newThread()).toBeNull()
     })
   })
 })

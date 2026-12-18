@@ -1,0 +1,377 @@
+import { memo, useEffect, useMemo, useState } from 'react'
+import { getUserImage } from '@shared/lib/user-profile-schema'
+import { parseSenderPrefix } from '@shared/lib/utils/sender-prefix'
+import { parseUserMessageParts } from '@shared/lib/utils/user-message-parts'
+import type { Mention } from '@shared/lib/utils/mentions'
+import type { ApiMessage, ApiMessageOrBoundary } from '@shared/lib/types/api'
+import { PendingRequestStack } from '@shared/lib/tools/requests/pending-request-stack'
+import { renderPendingRequest } from '@shared/lib/tools/requests/pending-request-renderer'
+import { PendingRequestErrorBoundary } from '@shared/lib/tools/requests/pending-request-error-boundary'
+import { usePendingRequests } from '@shared/lib/tools/requests/use-pending-requests'
+import { Button } from '@renderer/components/ui/button'
+import { AgentActivityIndicator } from '@renderer/components/messages/agent-activity-indicator'
+import { draftFromAgentText } from '@renderer/components/messages/composer-chips'
+import { MessageErrorBoundary } from '@renderer/components/messages/message-error-boundary'
+import { NotifyOnlyHint } from '@renderer/components/messages/notify-only-hint'
+import { StopSessionDialog } from '@renderer/components/messages/stop-session-dialog'
+import { ToolCallItem } from '@renderer/components/messages/tool-call-item'
+import { TypingAnnouncement, TypingBubble } from '@renderer/components/messages/typing-bubble'
+import { classifyUserMessage } from '@renderer/components/messages/user-message-kinds'
+import { useStickToBottom } from '@renderer/components/messages/use-stick-to-bottom'
+import { ProviderErrorPlacement } from '@renderer/components/provider-error/provider-error-placement'
+import { appendToSessionDraft, useDraftsStore } from '@renderer/context/drafts-context'
+import { SessionBackgroundTasksProvider } from '@renderer/context/session-background-tasks-context'
+import { WithoutSessionTray } from '@renderer/context/session-tray-context'
+import { useUser } from '@renderer/context/user-context'
+import { useAgent } from '@renderer/hooks/use-agents'
+import { consumeDiscardedCommand, removePeerUserMessage, useMessageStream, type PeerUserMessage } from '@renderer/hooks/use-message-stream'
+import { useInterruptSession, useMessages } from '@renderer/hooks/use-messages'
+import { useMarkSessionNotificationsRead } from '@renderer/hooks/use-notifications'
+import { useSetSessionMarkedUnread } from '@renderer/hooks/use-sessions'
+import type { SessionThread } from '@renderer/hooks/session-threads-schema'
+import { labelBackgroundTasks } from '@renderer/lib/background-task-label'
+import { ThreadComposer, type SentThreadReply } from './thread-composer'
+import { ThreadEntry, type ThreadPerson } from './thread-entry'
+
+/** Someone whose account is gone: their messages stay. */
+const FORMER_MEMBER: ThreadPerson = { id: 'unknown', name: 'Former member' }
+
+/** A reply this window sent, shown until the transcript holds it. */
+interface PendingReply extends SentThreadReply {
+  uuid?: string
+  /** It joined a running turn: the runtime gives it an id of its own. */
+  queued?: boolean
+}
+
+/**
+ * A row the list draws: an answer, or something a person wrote. Not a turn the
+ * system sent in the person's name, and not a marker the runtime left in the
+ * transcript (a stop, a boundary), which the main chat draws as chips of its own.
+ */
+function isThreadRow(row: ApiMessageOrBoundary): row is ApiMessage {
+  if (row.type === 'assistant') return true
+  if (row.type !== 'user') return false
+  const kind = classifyUserMessage(row)
+  return !kind.hidden && (!kind.Render || (kind.chrome ?? 'bubble') === 'bubble')
+}
+
+/**
+ * Whether the transcript holds a reply. By the id the server gave it, or the
+ * turn the runtime merged it into. A reply that joined a running turn gets
+ * another id from the runtime, and one still on its way has none yet: those
+ * are known by their text, among rows no older than the send.
+ */
+function isInTranscript(rows: readonly ApiMessage[], sent: { uuid?: string; text: string; sentAt: number; queued?: boolean }): boolean {
+  const { uuid } = sent
+  if (uuid && rows.some((row) => row.id === uuid || row.mergedSendUuids?.includes(uuid))) return true
+  if (uuid && !sent.queued) return false
+  const text = sent.text.trim()
+  return rows.some((row) =>
+    row.type === 'user' &&
+    new Date(row.createdAt).getTime() >= sent.sentAt - 5000 &&
+    parseSenderPrefix(row.content.text.trim()).cleanText.trim() === text)
+}
+
+/** Another member's reply as the stream announced it, in the terms a sent reply is looked up by. */
+const asSent = (peer: PeerUserMessage) => ({ uuid: peer.uuid, text: peer.content, sentAt: peer.receivedAt, queued: peer.queued })
+
+/** The stream keeps an answer's text until the next answer starts: true once the last answer in the transcript is that text. */
+function isStreamedTextInTranscript(rows: readonly ApiMessage[], streamed: string): boolean {
+  const saved = rows.findLast((row) => row.type === 'assistant')?.content.text.trim()
+  // Either may be the shorter: the stream can lag the saved row or run ahead of it.
+  return !!saved && (saved.startsWith(streamed) || streamed.startsWith(saved))
+}
+
+interface PersonReplyProps {
+  /** The transcript row's id, or what stands for it until there is one. */
+  id: string
+  /** As sent: the reply with the blocks the composer and the server add around it. */
+  text: string
+  createdAt: Date | string
+  sender: ThreadPerson | undefined
+  /** Who wrote it when nothing says. */
+  unattributed: ThreadPerson
+  /** The agent's own name where a reply addressed it, drawn as the chip it was written with. */
+  agentMention: readonly Mention[]
+  agentSlug: string
+}
+
+/** A person's reply. Memoized: the list re-renders with every streamed token of an answer. */
+const PersonReply = memo(function PersonReply({ id, text, createdAt, sender, unattributed, agentMention, agentSlug }: PersonReplyProps) {
+  const parts = useMemo(() => parseUserMessageParts(text), [text])
+  const mentions = useMemo(() => [...parts.mentions, ...agentMention], [parts, agentMention])
+  return (
+    <div data-message-id={id}>
+      <ThreadEntry
+        person={sender ?? (parts.sender ? { id: parts.sender, name: parts.sender } : unattributed)}
+        createdAt={createdAt}
+        text={parts.text}
+        files={parts.attachedFiles}
+        mentions={mentions}
+        agentSlug={agentSlug}
+        testId="thread-reply"
+      />
+      {parts.silent && <NotifyOnlyHint sent className="mb-2 ml-[54px]" />}
+    </div>
+  )
+})
+
+interface ThreadConversationProps {
+  agentSlug: string
+  parentSessionId: string
+  /** The child session. Null until the first reply creates it. */
+  threadId: string | null
+  /** Its row in the session's thread list, once that has loaded. */
+  thread: SessionThread | undefined
+  anchorMessageUuid: string | undefined
+  /** The message the thread is on, when the parent's loaded messages hold it. */
+  anchor: ApiMessage | undefined
+  canReply: boolean
+  onThreadCreated: (threadId: string) => void
+  onRead: () => void
+}
+
+/**
+ * One thread: the message it is on, what was said under it, and the reply box
+ * after the last reply. The data is the child session's own (its transcript,
+ * its stream, its requests); the drawing is the thread's, with people and the
+ * agent in one left-aligned list.
+ */
+export function ThreadConversation({
+  agentSlug, parentSessionId, threadId, thread, anchorMessageUuid, anchor, canReply, onThreadCreated, onRead,
+}: ThreadConversationProps) {
+  const { user, isAuthMode } = useUser()
+  const { data: agent } = useAgent(agentSlug)
+  const agentName = agent?.name
+  const agentPerson = useMemo<ThreadPerson>(() => ({ id: agentSlug, name: agentName || 'Agent' }), [agentSlug, agentName])
+  const me = useMemo<ThreadPerson>(
+    () => (user ? { id: user.id, name: user.name, email: user.email, image: getUserImage(user), avatarColor: user.avatarColor } : { id: 'local', name: 'You' }),
+    [user],
+  )
+  // Without accounts every message is the one person's; with them, an unattributed one is from someone who left.
+  const unattributed = isAuthMode ? FORMER_MEMBER : me
+  const agentMention = useMemo<Mention[]>(() => (agentName ? [{ kind: 'agent', slug: agentSlug, name: agentName }] : []), [agentSlug, agentName])
+
+  const transcript = useMessages(threadId, agentSlug)
+  const rows = useMemo(() => (transcript.data ?? []).filter(isThreadRow), [transcript.data])
+  const session = { sessionId: threadId, agentSlug }
+  const { streamingMessage, isActive, isWaitingBackground, backgroundTasks, typingUsers, peerUserMessages, discardedCommandUuids } = useMessageStream(
+    threadId, agentSlug, ['streamingMessage', 'isActive', 'isWaitingBackground', 'backgroundTasks', 'typingUsers', 'peerUserMessages', 'discardedCommandUuids'],
+  )
+  const { items: requests } = usePendingRequests(session)
+
+  const [pending, setPending] = useState<PendingReply[]>([])
+  // Another member's reply, from the stream, until the transcript holds it. This window's own echo is its pending entry.
+  const isOwnEcho = (peer: PeerUserMessage) => !!peer.sender && peer.sender.id === user?.id
+  const peers = peerUserMessages.filter((peer) => !isOwnEcho(peer))
+  useEffect(() => {
+    setPending((current) => {
+      const kept = current.filter((reply) => !isInTranscript(rows, reply))
+      return kept.length === current.length ? current : kept
+    })
+    if (!threadId) return
+    for (const peer of peerUserMessages) {
+      if (isOwnEcho(peer) || isInTranscript(rows, asSent(peer))) removePeerUserMessage(threadId, peer.uuid)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `isOwnEcho` reads only the user id
+  }, [rows, peerUserMessages, threadId, user?.id])
+
+  // A reply that joined a running turn and was dropped with it (a Stop) will never reach the
+  // transcript: the runtime names it, and its text goes back to the reply box, as in the main chat.
+  const drafts = useDraftsStore()
+  useEffect(() => {
+    const dropped = pending.filter((reply) => reply.uuid && discardedCommandUuids.includes(reply.uuid))
+    if (!threadId || dropped.length === 0) return
+    appendToSessionDraft(drafts, threadId, dropped.map((reply) => draftFromAgentText(reply.text.trim(), (slug) => slug)).join('\n\n'), { prepend: true })
+    setPending((current) => current.filter((reply) => !dropped.includes(reply)))
+    for (const reply of dropped) consumeDiscardedCommand(threadId, reply.uuid!)
+  }, [discardedCommandUuids, pending, threadId, drafts])
+
+  const follow = useStickToBottom({ readingRowSelector: '[data-message-id]' })
+  const { engageFollow } = follow
+  useEffect(() => { engageFollow('instant') }, [engageFollow])
+
+  // Open in a visible drawer is read, as a session open on the page is.
+  const { mutateAsync: markNotificationsRead } = useMarkSessionNotificationsRead()
+  const { mutateAsync: setMarkedUnread } = useSetSessionMarkedUnread()
+  const hasUnread = thread?.hasUnread ?? false
+  useEffect(() => {
+    if (!threadId || !hasUnread) return
+    const markRead = () => {
+      if (document.visibilityState !== 'visible') return
+      void Promise.allSettled([
+        markNotificationsRead(threadId),
+        setMarkedUnread({ sessionId: threadId, agentSlug, markedUnread: false }),
+      ]).then(onRead)
+    }
+    markRead()
+    document.addEventListener('visibilitychange', markRead)
+    return () => document.removeEventListener('visibilitychange', markRead)
+  }, [threadId, hasUnread]) // eslint-disable-line react-hooks/exhaustive-deps -- once per unread thread, as SessionView does per session
+
+  // Stop ends the answer. Background tasks are the person's call: with any open, ask whether they go too.
+  const interrupt = useInterruptSession()
+  const [stopDialogOpen, setStopDialogOpen] = useState(false)
+  const stopDialogTasks = useMemo(() => (stopDialogOpen ? labelBackgroundTasks(backgroundTasks, transcript.data) : []), [stopDialogOpen, backgroundTasks, transcript.data])
+  useEffect(() => { if (backgroundTasks.length === 0) setStopDialogOpen(false) }, [backgroundTasks.length])
+  const stop = (scope: 'turn' | 'all') => {
+    setStopDialogOpen(false)
+    if (threadId && !interrupt.isPending) interrupt.mutate({ sessionId: threadId, agentSlug, scope })
+  }
+
+  const anchorParts = useMemo(() => (anchor?.type === 'user' ? parseUserMessageParts(anchor.content.text) : null), [anchor])
+  const streamed = streamingMessage?.trim()
+  const shownPending = pending.filter((reply) => !isInTranscript(rows, reply))
+  const shownPeers = peers.filter((peer) => !isInTranscript(rows, asSent(peer)))
+  const replyCount = rows.filter((row) => row.type === 'user' || row.content.text.trim()).length + shownPending.length + shownPeers.length
+  const typists = typingUsers.filter((typist) => typist.id !== user?.id)
+
+  const personReply = (id: string, text: string, createdAt: Date | string, sender: ThreadPerson | undefined) => (
+    <PersonReply key={id} id={id} text={text} createdAt={createdAt} sender={sender} unattributed={unattributed} agentMention={agentMention} agentSlug={agentSlug} />
+  )
+
+  return (
+    // A keyboard-scrollable region, like the main message list.
+    /* eslint-disable jsx-a11y/no-noninteractive-tabindex, jsx-a11y/no-noninteractive-element-interactions */
+    <div
+      ref={follow.scrollRef}
+      data-testid="thread-replies"
+      data-thread-session={threadId ?? undefined}
+      className="min-h-0 flex-1 overflow-y-auto pt-2"
+      style={{ overflowAnchor: 'none' }}
+      onScroll={follow.handleScroll}
+      onWheel={follow.handleWheelGesture}
+      onTouchStart={follow.handleTouchStart}
+      onTouchMove={follow.handleTouchMove}
+      onTouchEnd={follow.handleTouchEnd}
+      onTouchCancel={follow.handleTouchEnd}
+      onPointerDown={follow.handlePointerDown}
+      onKeyDown={follow.handleScrollKey}
+      role="region"
+      aria-label="Thread replies"
+      tabIndex={0}
+    >
+      <div ref={follow.contentRef}>
+        {anchor && (
+          <ThreadEntry
+            agent={anchor.type === 'assistant'}
+            person={anchor.type === 'assistant'
+              ? agentPerson
+              : anchor.sender ?? (anchorParts?.sender ? { id: anchorParts.sender, name: anchorParts.sender } : unattributed)}
+            createdAt={anchor.createdAt}
+            text={anchorParts?.text ?? anchor.content.text}
+            files={anchorParts?.attachedFiles}
+            mentions={anchorParts?.mentions}
+            agentSlug={agentSlug}
+            testId="thread-parent"
+          />
+        )}
+        {replyCount > 0 && (
+          <div className="mx-4 my-2 flex items-center gap-2 text-xs text-muted-foreground">
+            {/* Of what is loaded: the count is not kept anywhere, so earlier pages are left out of it. */}
+            {!transcript.hasOlder && <>{replyCount} {replyCount === 1 ? 'reply' : 'replies'}</>}
+            <span className="h-px flex-1 bg-border" />
+          </div>
+        )}
+        {threadId && !transcript.data && !transcript.isError && shownPending.length === 0 && <p role="status" className="p-4">Loading replies…</p>}
+        {transcript.isError && (
+          <Button type="button" variant="ghost" onClick={() => void transcript.refetch()}>Retry loading replies</Button>
+        )}
+        {transcript.hasOlder && (
+          <button type="button" disabled={transcript.isFetchingOlder} className="px-4 py-1 text-xs text-primary" onClick={() => { follow.releaseFollow(); void transcript.fetchOlder() }}>
+            Load earlier replies
+          </button>
+        )}
+        {/* The thread's own drawer state is not offered from inside its parent's drawer. */}
+        <WithoutSessionTray>
+          <SessionBackgroundTasksProvider sessionId={threadId} agentSlug={agentSlug}>
+            {rows.map((row) => row.type === 'user'
+              ? personReply(row.id, row.content.text, row.createdAt, row.sender ?? (row.agentSender && { id: row.agentSender.slug, name: row.agentSender.name }))
+              : (
+                <div key={row.id} data-message-id={row.id}>
+                  {row.content.text && (
+                    <ThreadEntry agent person={agentPerson} createdAt={row.createdAt} text={row.content.text} agentSlug={agentSlug} testId="thread-agent-reply" />
+                  )}
+                  {row.toolCalls.map((tool) => (
+                    <div key={tool.id} className="pl-14 pr-4">
+                      <MessageErrorBoundary kind="tool call" raw={tool} itemId={tool.id}>
+                        <ToolCallItem sessionId={threadId ?? undefined} agentSlug={agentSlug} toolCall={tool} messageCreatedAt={row.createdAt} isSessionActive={isActive} />
+                      </MessageErrorBoundary>
+                    </div>
+                  ))}
+                </div>
+              ))}
+            {shownPeers.map((peer) => personReply(peer.uuid, peer.content, new Date(peer.receivedAt).toISOString(), peer.sender && { ...peer.sender, name: peer.sender.name ?? peer.sender.email ?? FORMER_MEMBER.name }))}
+            {shownPending.map((reply) => personReply(reply.localId, reply.text, new Date(reply.sentAt).toISOString(), me))}
+            {streamed && !isStreamedTextInTranscript(rows, streamed) && (
+              <ThreadEntry agent person={agentPerson} createdAt={new Date()} text={streamed} agentSlug={agentSlug} testId="thread-streaming" />
+            )}
+            {threadId && <AgentActivityIndicator sessionId={threadId} agentSlug={agentSlug} detached />}
+            {threadId && requests.length > 0 && (
+              <div className="px-4 pb-4" data-testid="pending-request-slot">
+                <PendingRequestStack>
+                  {requests.map((request) => (
+                    <PendingRequestErrorBoundary key={request.key} sessionId={threadId} agentSlug={agentSlug} onDismiss={request.onComplete} itemId={request.key} kind={request.kind}>
+                      {renderPendingRequest(request, { sessionId: threadId, agentSlug, readOnly: !canReply })}
+                    </PendingRequestErrorBoundary>
+                  ))}
+                </PendingRequestStack>
+              </div>
+            )}
+            {canReply && (isActive || (isWaitingBackground && backgroundTasks.length > 0)) && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="ml-3"
+                type="button"
+                data-testid="stop-button"
+                disabled={interrupt.isPending}
+                onClick={() => (backgroundTasks.length > 0 ? setStopDialogOpen(true) : stop('turn'))}
+              >
+                Stop {agentPerson.name}
+              </Button>
+            )}
+            <StopSessionDialog
+              open={stopDialogOpen}
+              onOpenChange={setStopDialogOpen}
+              tasks={stopDialogTasks}
+              // Waiting on background work means the answer already ended: only the tasks are left to stop.
+              turnInProgress={!isWaitingBackground}
+              onStopTurn={() => stop('turn')}
+              onStopAll={() => stop('all')}
+            />
+          </SessionBackgroundTasksProvider>
+        </WithoutSessionTray>
+        <div className="px-4">
+          <TypingBubble typingUsers={typists} />
+          <TypingAnnouncement typingUsers={typists} />
+        </div>
+        {/* The reply box follows the last reply, as in Slack, and scrolls with the thread rather than pinning to the drawer's foot. */}
+        {canReply && anchorMessageUuid && (
+          <ProviderErrorPlacement placement="composer" sessionId={threadId} agentSlug={agentSlug}>
+            <ThreadComposer
+              // The suggestion needs the agent's name: once it has loaded the composer starts over, from the same draft.
+              key={agentName ? 'named' : 'unnamed'}
+              agentSlug={agentSlug}
+              agentName={agentName}
+              parentSessionId={parentSessionId}
+              anchorMessageUuid={anchorMessageUuid}
+              threadId={threadId}
+              suggestAgent={!threadId && anchor?.type === 'assistant'}
+              agentJoined={!!thread?.agentJoined}
+              autoFocus
+              onSent={(reply) => {
+                setPending((current) => [...current, reply])
+                engageFollow('instant')
+              }}
+              onDelivered={(localId, delivered) => setPending((current) => current.map((reply) => (reply.localId === localId ? { ...reply, ...delivered } : reply)))}
+              onFailed={(localId) => setPending((current) => current.filter((reply) => reply.localId !== localId))}
+              onThreadCreated={onThreadCreated}
+            />
+          </ProviderErrorPlacement>
+        )}
+      </div>
+    </div>
+    /* eslint-enable jsx-a11y/no-noninteractive-tabindex, jsx-a11y/no-noninteractive-element-interactions */
+  )
+}

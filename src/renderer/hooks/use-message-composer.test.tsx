@@ -746,6 +746,24 @@ describe('useMessageComposer', () => {
 
   })
 
+  it('rewrites only what goes out: the chips are checked and sent as rewritten, and a failed send restores the draft as written', async () => {
+    const opts = defaultOptions()
+    opts.onSubmit.mockRejectedValueOnce(new Error('offline'))
+    const own = formatChipMarker({ kind: 'agent', referent: 'test-agent', label: 'Scout' })
+    const toOutgoingText = (content: string) => content.replace(own, '@Scout')
+    const { result } = renderHook(() => useMessageComposer({ ...opts, toOutgoingText }), { wrapper: createWrapper() })
+
+    act(() => result.current.setMessage(`${own} what would it cost?`))
+    await act(async () => {
+      await result.current.handleSubmit({ preventDefault: vi.fn() } as any)
+    })
+
+    expect(mockCheckBeforeSend).toHaveBeenCalledWith('@Scout what would it cost?', expect.anything())
+    // No mentions block: to the agent its own name tags no one. The caller still gets the draft as written.
+    expect(opts.onSubmit).toHaveBeenCalledWith('@Scout what would it cost?', { silent: false, text: `${own} what would it cost?` })
+    expect(result.current.message).toBe(`${own} what would it cost?`)
+  })
+
   it('preserves message when onSubmit fails', async () => {
     const opts = defaultOptions()
     opts.onSubmit.mockRejectedValue(new Error('Session creation failed'))

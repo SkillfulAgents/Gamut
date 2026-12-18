@@ -37,11 +37,11 @@ describe('ThreadMessageActions', () => {
     mockThreads = threadsWith([])
     render(<ThreadMessageActions message={message} />)
     expect(screen.queryByTestId('thread-summary')).toBeNull()
-    await userEvent.click(screen.getByTestId('reply-in-thread'))
+    await userEvent.click(screen.getByRole('button', { name: 'Reply' }))
     expect(mockThreads.startThread).toHaveBeenCalledWith(message)
   })
 
-  it('opens a message\'s only thread directly, with no unread dot when it is read', async () => {
+  it('opens a message\'s only thread directly, with no unread mark when it is read', async () => {
     mockThreads = threadsWith([thread('child-1')])
     render(<ThreadMessageActions message={message} />)
     expect(screen.getByTestId('thread-summary')).toHaveTextContent('1 thread')
@@ -50,11 +50,10 @@ describe('ThreadMessageActions', () => {
     expect(mockThreads.openThread).toHaveBeenCalledWith('child-1')
   })
 
-  it('counts several threads, dots the badge when any is unread, and opens the list on that message', async () => {
+  it('counts several threads, says when any is unread, and opens the list on that message', async () => {
     mockThreads = threadsWith([thread('child-1'), thread('child-2', true)])
     render(<ThreadMessageActions message={message} />)
-    expect(screen.getByTestId('thread-summary')).toHaveTextContent('2 threads')
-    expect(screen.getByTestId('thread-unread')).toBeInTheDocument()
+    expect(screen.getByTestId('thread-summary')).toHaveTextContent('2 threads· unread')
     await userEvent.click(screen.getByTestId('thread-summary'))
     expect(mockThreads.openThreadList).toHaveBeenCalledWith('anchor-1')
     expect(mockThreads.openThread).not.toHaveBeenCalled()

@@ -6,7 +6,7 @@ import type { ApiMessage } from '@shared/lib/types/api'
 import type { SessionThread } from '@renderer/hooks/session-threads-schema'
 import { SessionTray } from '@renderer/components/tray/session-tray'
 import { SessionTrayProvider, useRequiredTray } from './session-tray-context'
-import { ThreadProvider, WithoutThreads, useThreads } from './thread-context'
+import { ThreadProvider, useThreads } from './thread-context'
 
 const mocks = vi.hoisted(() => ({
   threads: [] as SessionThread[] | undefined,
@@ -84,16 +84,8 @@ describe('ThreadProvider', () => {
     expect(search(mocks.search)).toEqual({ thread: undefined, message: 'kept' })
   })
 
-  it('has no threads before the session exists, in a thread\'s own drawer, or without a drawer', () => {
+  it('has no threads before the session exists, or without a drawer', () => {
     expect(renderThreads(null).threads.current).toBeNull()
-    const inDrawer = renderHook(() => useThreads(), {
-      wrapper: ({ children }: { children: ReactNode }) => (
-        <SessionTrayProvider agentSlug="agent-1" sessionId="parent-1">
-          <ThreadProvider agentSlug="agent-1" sessionId="parent-1" canReply><WithoutThreads>{children}</WithoutThreads></ThreadProvider>
-        </SessionTrayProvider>
-      ),
-    })
-    expect(inDrawer.result.current).toBeNull()
     // No tray above it: its children render as they are.
     const { container } = render(<ThreadProvider agentSlug="agent-1" sessionId="parent-1" canReply><p>chat</p></ThreadProvider>)
     expect(container).toHaveTextContent('chat')

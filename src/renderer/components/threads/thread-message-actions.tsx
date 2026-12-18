@@ -1,6 +1,7 @@
-import { MessageCircle } from 'lucide-react'
+import { ChevronRight, MessageCircle } from 'lucide-react'
 import { cn } from '@shared/lib/utils/cn'
 import type { ApiMessage } from '@shared/lib/types/api'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { useThreads } from '@renderer/context/thread-context'
 import { MessagesCircleIcon } from './messages-circle-icon'
 
@@ -23,7 +24,10 @@ export function ThreadMessageActions({ message }: { message: ApiMessage }) {
     <div
       className={cn(
         'flex h-6 items-center gap-1 text-xs',
-        count > 0 ? '-mt-1' : ['absolute top-full touch:static touch:-mt-1', message.type === 'user' ? 'right-0' : 'left-0'],
+        // Tucked under the text: an answer's column ends lower than its last line, a person's bubble does not.
+        count > 0
+          ? (message.type === 'user' ? '-mt-1' : '-mt-4')
+          : ['absolute top-full touch:static', message.type === 'user' ? 'right-0 mt-1 touch:-mt-1' : 'left-0 -mt-2 touch:-mt-4'],
       )}
     >
       {count > 0 && (
@@ -35,25 +39,30 @@ export function ThreadMessageActions({ message }: { message: ApiMessage }) {
         >
           <MessagesCircleIcon className="size-3.5 shrink-0" aria-hidden />
           <span className="truncate">{count} {count === 1 ? 'thread' : 'threads'}</span>
-          {onMessage.some((thread) => thread.hasUnread) && (
-            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-blue-500" role="img" aria-label="Unread" data-testid="thread-unread" />
-          )}
+          {onMessage.some((thread) => thread.hasUnread) && <span data-testid="thread-unread">· unread</span>}
+          <ChevronRight className="size-3 shrink-0" aria-hidden />
         </button>
       )}
       {threads.canReply && (
-        <button
-          type="button"
-          data-testid="reply-in-thread"
-          aria-label="Reply in thread"
-          title="Reply in thread"
-          className={cn(
-            'flex size-6 items-center justify-center rounded-md text-muted-foreground transition-opacity hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
-            'opacity-0 focus-visible:opacity-100 group-hover/message:opacity-100 group-focus-within/message:opacity-100 touch:opacity-100',
-          )}
-          onClick={() => threads.startThread(message)}
-        >
-          <MessageCircle className="size-3.5" aria-hidden />
-        </button>
+        <TooltipProvider delayDuration={50}>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                data-testid="reply-in-thread"
+                aria-label="Reply"
+                className={cn(
+                  'flex size-6 items-center justify-center rounded-md text-muted-foreground transition-opacity hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+                  'opacity-0 focus-visible:opacity-100 group-hover/message:opacity-100 group-focus-within/message:opacity-100 touch:opacity-100',
+                )}
+                onClick={() => threads.startThread(message)}
+              >
+                <MessageCircle className="size-3.5" aria-hidden />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">Reply</TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
       )}
     </div>
   )

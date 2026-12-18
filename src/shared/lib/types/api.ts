@@ -177,6 +177,8 @@ export interface ApiSessionThread {
   lastActivityAt: Date
   isActive: boolean
   isAwaitingInput: boolean
+  /** The agent has been asked something in the thread, so a plain reply now reaches it (`SessionThread.agentJoined`). */
+  agentJoined: boolean
   /** The viewer has an unread notification in the thread, or marked it unread. */
   hasUnread: boolean
 }

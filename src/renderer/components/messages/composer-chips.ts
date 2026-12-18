@@ -28,6 +28,8 @@ export interface ChipAgent {
 
 /** What the composer knows about its agent, for kinds whose referent can go away. */
 export interface ChipContext {
+  /** The draft is a thread reply: `@` offers the thread's own agent and the people already on it. */
+  thread?: boolean
   /** The agent the draft is for. */
   agentSlug?: string
   /** Env vars of the agent's saved secrets; undefined until they load. */

@@ -7,6 +7,7 @@
  * transcript as it streams, and stops reading at the boundary.
  */
 import { z } from 'zod'
+import { stripMarkdownPreview } from '@shared/lib/markdown-preview'
 import type { JsonlMessageEntry, JsonlSystemEntry } from '@shared/lib/types/agent'
 import { SYNTHETIC_MODEL } from '@shared/lib/utils/synthetic-message'
 import { userRequestText } from '@shared/lib/utils/user-request-text'
@@ -35,8 +36,9 @@ function rowText(row: JsonlMessageEntry): string {
   return content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('')
 }
 
+/** One plain line: the name is shown as a title, which draws no markdown. */
 function shortened(text: string): string {
-  const line = text.replace(/\s+/g, ' ').trim()
+  const line = stripMarkdownPreview(text)
   return line.length <= ANCHOR_TEXT_MAX ? line : `${line.slice(0, ANCHOR_TEXT_MAX - 1).trimEnd()}…`
 }
 

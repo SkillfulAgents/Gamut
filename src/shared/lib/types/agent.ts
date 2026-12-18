@@ -170,6 +170,12 @@ export interface SessionThread {
   parentSessionId: string
   /** The id the parent's message list shows the message under. */
   anchorMessageUuid: string
+  /**
+   * The agent has been asked something in this thread. Until then a reply
+   * reaches it only when it addresses the agent; from then on a plain reply
+   * does. Set by the first message accepted for a turn, and never unset.
+   */
+  agentJoined?: boolean
 }
 
 /**

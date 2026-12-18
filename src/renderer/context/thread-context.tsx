@@ -21,13 +21,8 @@ export interface ThreadContextValue {
 
 const ThreadContext = createContext<ThreadContextValue | null>(null)
 
-/** Null outside a session's own chat: in the thread drawer, a read-only mirror, an embedded transcript. */
+/** Null outside a session's own chat: a read-only mirror, an embedded transcript. */
 export function useThreads() { return useContext(ThreadContext) }
-
-/** A thread's own messages take no threads: a thread of a thread is not offered. */
-export function WithoutThreads({ children }: { children: ReactNode }) {
-  return <ThreadContext.Provider value={null}>{children}</ThreadContext.Provider>
-}
 
 interface ThreadProviderProps {
   agentSlug: string

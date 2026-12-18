@@ -11,6 +11,8 @@ export const sessionThreadSchema = z.object({
   lastActivityAt: z.string(),
   isActive: z.boolean(),
   isAwaitingInput: z.boolean(),
+  /** The agent has been asked something in the thread: a plain reply now reaches it. */
+  agentJoined: z.boolean().optional(),
   hasUnread: z.boolean(),
 })
 export type SessionThread = z.infer<typeof sessionThreadSchema>

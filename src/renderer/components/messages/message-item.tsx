@@ -114,7 +114,7 @@ export const MarkdownBlock = memo(function MarkdownBlock({ text, embeddedImageAl
 })
 
 /** Bubble text body: the default Markdown surface for every message kind. */
-const PROSE_CLASS = cn(
+export const PROSE_CLASS = cn(
   'prose prose-sm max-w-none min-w-0 break-words font-normal dark:prose-invert',
   'prose-strong:font-medium'
 )
@@ -165,7 +165,7 @@ export function hasWorkflowCall(message: ApiMessage): boolean {
  * The shared minute clock re-renders just this label, so it stays current
  * while the message itself is memoized.
  */
-function SentAgo({ date }: { date: Date | string }) {
+export function SentAgo({ date }: { date: Date | string }) {
   useMinuteClock()
   const sentAt = new Date(date)
   const label = formatCompactDistance(sentAt)

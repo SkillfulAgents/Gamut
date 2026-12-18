@@ -2427,6 +2427,8 @@ export async function getSessionsByWebhookTrigger(
 /** A thread as its parent lists it: the session, and the message it is about. */
 export interface ThreadSessionInfo extends SessionInfo {
   anchorMessageUuid: string
+  /** See `SessionThread.agentJoined`. */
+  agentJoined: boolean
 }
 
 /**
@@ -2442,7 +2444,7 @@ export async function listThreadSessions(
   for (const entry of await store.index.entriesByMeta('thread.parentSessionId', parentSessionId)) {
     const session = sessionOfEntry(store.slug, entry, now)
     if (session && session !== 'orphaned' && entry.meta?.thread) {
-      threads.push({ ...session, anchorMessageUuid: entry.meta.thread.anchorMessageUuid })
+      threads.push({ ...session, anchorMessageUuid: entry.meta.thread.anchorMessageUuid, agentJoined: !!entry.meta.thread.agentJoined })
     }
   }
   return threads

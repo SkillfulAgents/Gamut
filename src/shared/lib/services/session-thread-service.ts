@@ -99,6 +99,10 @@ export async function createSessionThread(
     return { status: 409, error: 'Restart the agent to enable threads' }
   }
 
+  // Until someone asks the agent something here, the thread goes by the
+  // message it is about. The first request then names it, as a new session's
+  // first message names the session.
+  await actor.sessions.deferNaming(id)
   await actor.messages.broadcastEvent(parentSessionId, { type: 'threads_updated' })
   return { id, anchorMessageUuid, name }
 }
@@ -131,6 +135,7 @@ export async function listSessionThreads(
     lastActivityAt: thread.lastActivityAt,
     isActive: active.has(thread.id),
     isAwaitingInput: awaiting.has(thread.id),
+    agentJoined: thread.agentJoined,
     hasUnread: unreadIds.has(thread.id) || markedUnreadIds.has(thread.id),
   }))
 }

@@ -24,10 +24,6 @@ vi.mock('@renderer/hooks/use-sessions', () => ({
   useSessions: () => ({ data: mockSessions }),
   useSession: () => ({ data: mockSession }),
 }))
-const mockCreateThread = { mutateAsync: vi.fn(), isPending: false }
-vi.mock('@renderer/hooks/use-session-threads', () => ({
-  useCreateThread: () => mockCreateThread,
-}))
 vi.mock('@renderer/hooks/use-rename-untitled-agent', () => ({
   useRenameUntitledAgent: () => ({ mutate: mockRenameUntitled }),
 }))
@@ -2025,104 +2021,6 @@ describe('MessageInput', () => {
 
       await waitFor(() => expect(mockSendMessage.mutateAsync).toHaveBeenCalled())
       expect(mockSendMessage.mutateAsync.mock.calls[0][0]).not.toHaveProperty('shouldQuery')
-    })
-  })
-
-  describe("a thread's first message", () => {
-    const thread = { parentSessionId: 'parent-1', anchorMessageUuid: 'anchor-1' }
-    const created = { id: 'child-1', anchorMessageUuid: 'anchor-1', name: null }
-    beforeEach(() => {
-      mockCreateThread.mutateAsync.mockReset().mockResolvedValue(created)
-    })
-
-    it('shows the message and empties the composer before the thread is created', async () => {
-      let finishCreate!: (thread: typeof created) => void
-      mockCreateThread.mutateAsync.mockReturnValueOnce(new Promise((resolve) => { finishCreate = resolve }))
-      const onMessageSent = vi.fn()
-      const onSessionCreated = vi.fn()
-      renderWithProviders(<MessageInput sessionId={null} agentSlug="agent-1" thread={thread} onMessageSent={onMessageSent} onSessionCreated={onSessionCreated} />)
-      await userEvent.type(screen.getByTestId('message-input'), 'First reply{Enter}')
-
-      await waitFor(() => expect(mockCreateThread.mutateAsync).toHaveBeenCalled())
-      // The create request is still open: the pending copy is out and the composer is empty already.
-      expect(onMessageSent).toHaveBeenCalledWith('First reply', expect.any(String), false)
-      expect(onMessageSent.mock.invocationCallOrder[0]).toBeLessThan(mockCreateThread.mutateAsync.mock.invocationCallOrder[0])
-      expect(screen.getByTestId('message-input')).toHaveTextContent('')
-      expect(mockSendMessage.mutateAsync).not.toHaveBeenCalled()
-      expect(onSessionCreated).not.toHaveBeenCalled()
-
-      await act(async () => finishCreate(created))
-      await waitFor(() => expect(onSessionCreated).toHaveBeenCalled())
-    })
-
-    it('creates the thread, sends to it as to any session, then hands over the child id', async () => {
-      const onMessageSent = vi.fn()
-      const onMessageUuidAssigned = vi.fn()
-      const onSessionCreated = vi.fn()
-      renderWithProviders(
-        <MessageInput sessionId={null} agentSlug="agent-1" thread={thread} onMessageSent={onMessageSent} onMessageUuidAssigned={onMessageUuidAssigned} onSessionCreated={onSessionCreated} />
-      )
-      await userEvent.type(screen.getByTestId('message-input'), 'First reply{Enter}')
-
-      await waitFor(() => expect(onSessionCreated).toHaveBeenCalledWith('child-1', 'First reply', 'server-uuid-1'))
-      expect(mockCreateThread.mutateAsync).toHaveBeenCalledWith({ agentSlug: 'agent-1', ...thread })
-      expect(mockSendMessage.mutateAsync).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'child-1', agentSlug: 'agent-1', content: 'First reply' }))
-      expect(mockSendMessage.mutateAsync.mock.calls[0][0]).not.toHaveProperty('shouldQuery')
-      expect(mockCreateThread.mutateAsync.mock.invocationCallOrder[0]).toBeLessThan(mockSendMessage.mutateAsync.mock.invocationCallOrder[0])
-      expect(onMessageUuidAssigned).toHaveBeenCalledWith(onMessageSent.mock.calls[0][1], 'server-uuid-1', false)
-      // A thread is never a session of its own.
-      expect(mockCreateSession.mutateAsync).not.toHaveBeenCalled()
-    })
-
-    it('opens on a teammate without running the agent, as in the main chat', async () => {
-      function DraftSeeder() {
-        const [, setDraft] = useDraftText('session:thread:parent-1:anchor-1')
-        useEffect(() => { setDraft('[[user:mike-id|Mike%20Smith]] look at this') }, [setDraft])
-        return null
-      }
-      renderWithProviders(<><DraftSeeder /><MessageInput sessionId={null} agentSlug="agent-1" thread={thread} onSessionCreated={vi.fn()} /></>)
-      await waitFor(() => expect(screen.getByTestId('user-mention')).toBeInTheDocument())
-      await userEvent.click(screen.getByTestId('send-button'))
-
-      await waitFor(() => expect(mockSendMessage.mutateAsync).toHaveBeenCalled())
-      expect(mockSendMessage.mutateAsync.mock.calls[0][0]).toMatchObject({ sessionId: 'child-1', shouldQuery: false })
-    })
-
-    it('gives the text back and drops the pending copy when the thread is refused', async () => {
-      mockCreateThread.mutateAsync.mockRejectedValueOnce(new Error('Wait for the answer to finish before replying to it'))
-      const onMessageSent = vi.fn()
-      const onMessageFailed = vi.fn()
-      const onSessionCreated = vi.fn()
-      renderWithProviders(
-        <MessageInput sessionId={null} agentSlug="agent-1" thread={thread} onMessageSent={onMessageSent} onMessageFailed={onMessageFailed} onSessionCreated={onSessionCreated} />
-      )
-      await userEvent.type(screen.getByTestId('message-input'), 'Too early{Enter}')
-
-      await waitFor(() => expect(onMessageFailed).toHaveBeenCalledWith(onMessageSent.mock.calls[0][1]))
-      await waitFor(() => expect(screen.getByTestId('message-input')).toHaveTextContent('Too early'))
-      expect(mockSendMessage.mutateAsync).not.toHaveBeenCalled()
-      expect(onSessionCreated).not.toHaveBeenCalled()
-    })
-
-    it('sends a retry to the thread it already created', async () => {
-      mockSendMessage.mutateAsync.mockRejectedValueOnce(new Error('Failed to send message'))
-      const onSessionCreated = vi.fn()
-      renderWithProviders(<MessageInput sessionId={null} agentSlug="agent-1" thread={thread} onSessionCreated={onSessionCreated} />)
-      const input = screen.getByTestId('message-input')
-      await userEvent.type(input, 'First reply{Enter}')
-      await waitFor(() => expect(input).toHaveTextContent('First reply'))
-      await userEvent.type(input, '{Enter}')
-
-      await waitFor(() => expect(onSessionCreated).toHaveBeenCalledWith('child-1', 'First reply', 'server-uuid-1'))
-      expect(mockCreateThread.mutateAsync).toHaveBeenCalledTimes(1)
-    })
-
-    it('keeps its draft apart from the new-session composer', async () => {
-      const { rerender } = renderWithProviders(<MessageInput sessionId={null} agentSlug="agent-1" thread={thread} onSessionCreated={vi.fn()} />)
-      await userEvent.type(screen.getByTestId('message-input'), 'Thread draft')
-      rerender(<></>)
-      rerender(<MessageInput sessionId={null} agentSlug="agent-1" onSessionCreated={vi.fn()} />)
-      expect(screen.getByTestId('message-input')).toHaveTextContent('')
     })
   })
 })

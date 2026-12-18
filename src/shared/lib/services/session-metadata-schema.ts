@@ -60,6 +60,7 @@ export const slashCommandListSchema = z.array(slashCommandInfoSchema)
 export const sessionThreadSchema = z.object({
   parentSessionId: z.string().min(1),
   anchorMessageUuid: z.string().min(1),
+  agentJoined: z.boolean().optional(),
 })
 
 export const sessionMetadataSchema = z

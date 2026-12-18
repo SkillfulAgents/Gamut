@@ -51,6 +51,7 @@ function stubAgent() {
       threads: vi.fn(async (_parentSessionId: string) => agent.threads),
       fork: vi.fn(async (_sessionId: string, bounded: { targetId: string }): Promise<{ id: string } | null> => ({ id: bounded.targetId })),
       register: vi.fn(async (_id: string, _name: string, _metadata: Partial<SessionMetadata>) => {}),
+      deferNaming: vi.fn(async (_id: string) => {}),
       delete: vi.fn(async (_id: string) => true),
       deleteLive: vi.fn(async (_id: string) => true),
     },
@@ -156,6 +157,8 @@ describe('POST /api/agents/:id/sessions/:sessionId/threads', () => {
       thread: { parentSessionId: PARENT, anchorMessageUuid: ANCHOR },
       model: 'claude-sonnet-5', effort: 'high', llmProviderId: 'conn-1',
     })
+    // The first request to the agent names the thread, as a new session's first message does.
+    expect(agent.sessions.deferNaming).toHaveBeenCalledWith(body.id)
     expect(agent.messages.broadcastEvent).toHaveBeenCalledWith(PARENT, { type: 'threads_updated' })
     // Registered before its transcript exists, so no listing ever shows the copy as an ordinary session;
     // and the parent's viewers are told only once the thread is whole.

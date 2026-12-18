@@ -173,6 +173,11 @@ describe('findThreadForkBoundary', () => {
     expect(await findThreadForkBoundary([user(1, 'Hello')], id(1), idle)).toEqual({ kind: 'not-ready' })
   })
 
+  it('names the thread in plain text, without the answer\'s markdown', async () => {
+    const rows = [user(1, 'Suggest a name'), assistant(2, 'msg_a', 'end_turn', { text: '## Name\n\n**Project Clearview**: easier to `see` and answer.' })]
+    expect(await findThreadForkBoundary(rows, id(2), idle)).toMatchObject({ anchorText: 'Name Project Clearview: easier to see and answer.' })
+  })
+
   it('shortens a long anchor message for the thread name', async () => {
     const long = `${'word '.repeat(40)}end`
     const result = await findThreadForkBoundary([user(1, `  ${long}\n\nmore`), assistant(2, 'msg_a', 'end_turn', { text: 'ok' })], id(1), idle)
