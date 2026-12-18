@@ -94,9 +94,9 @@ describe('requestCardFromRegistry', () => {
     // through processSSEEvent's else-if chain and chat users waited on a card
     // that was never coming. Every kind must either render or be one of the
     // documented quiet cases.
-    const quiet = new Set(['proxy_review', 'x_agent_review', 'account_reauth_required', 'mcp_reauth_required'])
+    const quiet = new Set(['file', 'proxy_review', 'x_agent_review', 'account_reauth_required', 'mcp_reauth_required'])
     for (const kind of USER_INPUT_REQUEST_KINDS) {
-      const card = requestCardFromRegistry(request(kind, {}, { sessionId: quiet.has(kind) ? null : 'session-1' }))
+      const card = requestCardFromRegistry(request(kind, {}, { sessionId: quiet.has(kind) && kind !== 'file' ? null : 'session-1' }))
       if (quiet.has(kind)) {
         expect(card, kind).toBeNull()
       } else {

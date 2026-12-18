@@ -35,7 +35,7 @@ const KIND_TO_CARD_TYPE: Record<UserInputRequestKind, UserRequestEvent['type'] |
   question: 'question_request',
   secret: 'secret_request',
   connected_account: 'connected_account_request',
-  file: 'file_request',
+  file: null,
   remote_mcp: 'remote_mcp_request',
   browser_input: 'browser_input_request',
   login: 'login_request',

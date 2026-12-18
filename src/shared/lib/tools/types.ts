@@ -86,13 +86,6 @@ export type UserRequestEvent =
       agentSlug?: string
     }
   | {
-      type: 'file_request'
-      toolUseId: string
-      description: string
-      fileTypes?: string
-      agentSlug?: string
-    }
-  | {
       type: 'file_delivery'
       toolUseId: string
       filePath: string

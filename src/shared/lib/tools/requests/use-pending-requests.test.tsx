@@ -479,7 +479,7 @@ describe('usePendingRequests', () => {
     ])
   })
 
-  it('derives file pending request from message history when active', () => {
+  it('only recovers a file card from history when the host holds the request open', () => {
     mockStreamState.isActive = true
     mockMessagesData.data = [
       createAssistantMessage({
@@ -495,8 +495,11 @@ describe('usePendingRequests', () => {
       }),
     ]
 
-    const { result } = renderHook(() => usePendingRequests(defaultArgs))
+    const { result, rerender } = renderHook(() => usePendingRequests(defaultArgs))
+    expect(ofKind(result.current.items, 'file')).toEqual([])
 
+    mockUnified.data = [unified('file', 'tc-file', { recovered: true })]
+    rerender()
     const matches = ofKind(result.current.items, 'file')
     expect(matches).toHaveLength(1)
     expect(matches[0].description).toBe('Upload config')
