@@ -14,6 +14,9 @@
   "compatibility_date": "2026-07-01",
   // A Durable Object stays alive while it waits on RPC, its container or waitUntil work (default from 2026-10-01).
   "compatibility_flags": ["nodejs_compat", "durable_object_io_tasks_prevent_eviction"],
+  // An agent's start or exit runs its pending workspace jobs and pack reads in one request, 2 to 3 R2
+  // calls per file: the default 10,000 calls per request is reached at a few thousand changed files.
+  "limits": { "subrequests": 1000000 },
   "minify": true,
   // What Workers lacks, and code a Worker never runs, bundled in place of the module (build/shims/):
   // every byte of the script is loaded when an isolate starts, used or not.
