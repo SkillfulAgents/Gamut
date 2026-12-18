@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { ArrowUp, Loader2 } from 'lucide-react'
 import { cn } from '@shared/lib/utils/cn'
 import { Button } from '@renderer/components/ui/button'
@@ -6,12 +6,12 @@ import { AttachmentPicker } from '@renderer/components/ui/attachment-picker'
 import { MountChoiceDialog } from '@renderer/components/ui/mount-choice-dialog'
 import { UploadError } from '@renderer/components/ui/upload-error'
 import { ChatComposerBox } from '@renderer/components/messages/chat-composer-box'
-import { chipsIn, registeredChip, silentOpener, type ChipContext } from '@renderer/components/messages/composer-chips'
+import { chipsIn, draftFromAgentText, registeredChip, silentOpener, type ChipContext } from '@renderer/components/messages/composer-chips'
 import { agentForSlug } from '@renderer/components/messages/mention-chip'
 import { NotifyOnlyHint } from '@renderer/components/messages/notify-only-hint'
 import { useAnalyticsTracking } from '@renderer/context/analytics-context'
 import { useIsOnline } from '@renderer/context/connectivity-context'
-import { sessionDraftKey, useDraftsStore } from '@renderer/context/drafts-context'
+import { appendToSessionDraft, sessionDraftKey, useDraftsStore } from '@renderer/context/drafts-context'
 import { useUser } from '@renderer/context/user-context'
 import { useMessageComposer } from '@renderer/hooks/use-message-composer'
 import { useSendMessage, useUploadFile, useUploadFolder } from '@renderer/hooks/use-messages'
@@ -44,7 +44,6 @@ interface ThreadComposerProps {
   suggestAgent: boolean
   /** The agent has been asked something in this thread, so a plain reply reaches it. */
   agentJoined: boolean
-  autoFocus?: boolean
   onSent: (reply: SentThreadReply) => void
   /** The server took it: `uuid` is the transcript row it becomes, `queued` whether it joined a running turn. */
   onDelivered: (localId: string, delivered: { uuid: string; queued: boolean }) => void
@@ -73,7 +72,7 @@ function isThreadAgent(chip: Chip | null, agentSlug: string, agents: ChipContext
  * so the agent reads it with its next turn.
  */
 export function ThreadComposer({
-  agentSlug, agentName, parentSessionId, anchorMessageUuid, threadId, suggestAgent, agentJoined, autoFocus,
+  agentSlug, agentName, parentSessionId, anchorMessageUuid, threadId, suggestAgent, agentJoined,
   onSent, onDelivered, onFailed, onThreadCreated,
 }: ThreadComposerProps) {
   const { isAuthMode } = useUser()
@@ -83,7 +82,8 @@ export function ThreadComposer({
   const { track } = useAnalyticsTracking()
   const drafts = useDraftsStore()
   // A new thread's draft is kept by the message it is on, so closing the drawer and choosing Reply again restores it.
-  const draftKey = sessionDraftKey(threadId ?? `thread:${parentSessionId}:${anchorMessageUuid}`)
+  const newThreadDraftId = `thread:${parentSessionId}:${anchorMessageUuid}`
+  const draftKey = sessionDraftKey(threadId ?? newThreadDraftId)
 
   const sendMessage = useSendMessage()
   const createThread = useCreateThread()
@@ -95,8 +95,14 @@ export function ThreadComposer({
   // The agent takes plain replies: the thread list says so, or this window asked it in before the list caught up.
   const agentTakesReplies = useRef(agentJoined)
   if (agentJoined) agentTakesReplies.current = true
-  // Replies leave one at a time, in the order written. The reply box never waits for them.
+  // Replies leave one at a time, in the order written. The reply box never waits for them,
+  // and they go on leaving after the drawer has moved on from this thread.
   const outbox = useRef<Promise<void>>(Promise.resolve())
+  const onShow = useRef(true)
+  useEffect(() => {
+    onShow.current = true
+    return () => { onShow.current = false }
+  }, [])
   const send = (localId: string, content: string, toAgent: 'asked' | 'unless-opted-out' | 'never') => {
     outbox.current = outbox.current.then(async () => {
       // Decided as it leaves: the reply before it may have been the one that asked the agent in.
@@ -114,8 +120,10 @@ export function ThreadComposer({
           notify_only: !askedAgent,
         })
       } catch {
-        // The mutation's own error toast says why, in the server's words.
-        onFailed(localId)
+        // The mutation's own error toast says why, in the server's words. With no entry
+        // left to offer it again, the reply goes back to the thread's draft.
+        if (onShow.current) onFailed(localId)
+        else appendToSessionDraft(drafts, sendsTo.current ?? newThreadDraftId, draftFromAgentText(content.trim(), (slug) => slug), { prepend: true })
       }
     })
   }
@@ -203,7 +211,7 @@ export function ThreadComposer({
           placeholder="Reply…"
           chipContext={chipContext}
           rows={2}
-          autoFocus={autoFocus}
+          autoFocus
           enterKeyHint="send"
           dataTestId="thread-reply-input"
           // Tighter than the session composer: it sits in a narrow drawer.

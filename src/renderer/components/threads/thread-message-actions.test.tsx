@@ -12,7 +12,7 @@ vi.mock('@renderer/context/thread-context', () => ({ useThreads: () => mockThrea
 
 const message: ApiMessage = { id: 'anchor-1', type: 'assistant', content: { text: 'The invoice was sent.' }, toolCalls: [], createdAt: new Date() }
 const thread = (id: string, hasUnread = false): SessionThread => ({
-  id, anchorMessageUuid: 'anchor-1', name: null, createdAt: '2026-12-17T10:00:00.000Z', lastActivityAt: '2026-12-17T10:05:00.000Z',
+  id, anchorMessageUuid: 'anchor-1', name: 'About the invoice', lastActivityAt: '2026-12-17T10:05:00.000Z',
   isActive: false, isAwaitingInput: false, hasUnread,
 })
 function threadsWith(onMessage: SessionThread[], canReply = true): ThreadContextValue {

@@ -92,7 +92,7 @@ describe('findThreadForkBoundary', () => {
       expect(read).toBe(4)
     })
 
-    it('is not blocked by a tool call an earlier, killed turn left open', async () => {
+    it('is not held back by an earlier turn that was cut off in the middle of a tool call', async () => {
       const rows = [
         user(1, 'Start'),
         // Killed mid-tool: tool-1 never gets a result.

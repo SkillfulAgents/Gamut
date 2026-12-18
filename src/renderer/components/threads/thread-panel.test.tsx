@@ -50,7 +50,7 @@ vi.mock('./thread-conversation', () => ({
 
 const anchor: ApiMessage = { id: 'anchor-1', type: 'assistant', content: { text: 'The invoice was sent.' }, toolCalls: [], createdAt: new Date() }
 const thread = (overrides: Partial<SessionThread> = {}): SessionThread => ({
-  id: 'child-1', anchorMessageUuid: 'anchor-1', name: 'About the invoice', createdAt: '2026-12-17T10:00:00.000Z',
+  id: 'child-1', anchorMessageUuid: 'anchor-1', name: 'About the invoice',
   lastActivityAt: '2026-12-17T10:05:00.000Z', isActive: false, isAwaitingInput: false, hasUnread: false, ...overrides,
 })
 
@@ -81,7 +81,7 @@ describe('ThreadPanel', () => {
   describe('the list', () => {
     it('names each thread, in the order the server gives, with what is happening in it', async () => {
       mocks.threads = [
-        thread({ id: 'child-2', name: '', isActive: true, hasUnread: true }),
+        thread({ id: 'child-2', name: 'Which carrier?', isActive: true, hasUnread: true }),
         thread({ id: 'child-3', name: 'Needs you', isAwaitingInput: true, isActive: true }),
         thread(),
       ]
@@ -89,7 +89,7 @@ describe('ThreadPanel', () => {
       expect(screen.getByRole('heading')).toHaveTextContent('Threads')
       const rows = screen.getAllByTestId('thread-row')
       expect(rows.map((row) => row.textContent)).toEqual([
-        expect.stringMatching(/^New threadWorking… · Unread/),
+        expect.stringMatching(/^Which carrier\?Working… · Unread/),
         expect.stringMatching(/^Needs youNeeds input/),
         expect.stringMatching(/^About the invoice/),
       ])

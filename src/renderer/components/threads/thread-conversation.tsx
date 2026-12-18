@@ -243,7 +243,7 @@ export function ThreadConversation({
 
   const anchorParts = useMemo(() => (anchor?.type === 'user' ? parseUserMessageParts(anchor.content.text) : null), [anchor])
   const streamed = streamingMessage?.trim()
-  const replyCount = rows.filter((row) => row.type === 'user' || row.content.text.trim()).length + shownPending.length + shownPeers.length
+  const replyCount = rows.filter((row) => row.type === 'user' || row.content.text.trim()).length + shownPending.filter((reply) => !reply.failed).length + shownPeers.length
   const typists = typingUsers.filter((typist) => typist.id !== user?.id)
 
   const personReply = (id: string, text: string, createdAt: Date | string, sender: ThreadPerson | undefined) => (
@@ -391,7 +391,6 @@ export function ThreadConversation({
               threadId={threadId}
               suggestAgent={!threadId && anchor?.type === 'assistant'}
               agentJoined={!!thread?.agentJoined}
-              autoFocus
               onSent={(reply) => {
                 setPending((current) => [...current, { ...reply, after: lastRowId }])
                 engageFollow('instant')

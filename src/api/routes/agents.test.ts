@@ -726,6 +726,7 @@ vi.mock('@shared/lib/services/session-unread-service', () => ({
   getSessionIdsMarkedUnread: vi.fn(() => Promise.resolve(new Set())),
   getSessionIdsMarkedUnreadByAgents: vi.fn(() => Promise.resolve(new Map())),
   deleteSessionUnreadMarks: vi.fn(() => Promise.resolve(0)),
+  markThreadUnreadForOthers: vi.fn(() => Promise.resolve(true)),
 }))
 
 vi.mock('@shared/lib/services/todo-service', () => ({
@@ -1012,7 +1013,7 @@ function unreadPreviews(sessionsByAgent: Map<string, Set<string>>): Map<string, 
     [...sessionIds].map((sessionId) => ({ id: `notification-${sessionId}`, sessionId, type: 'session_complete' as const, text: '' })),
   ]))
 }
-import { markSessionUnread, clearSessionUnread, getSessionIdsMarkedUnread, getSessionIdsMarkedUnreadByAgents, deleteSessionUnreadMarks } from '@shared/lib/services/session-unread-service'
+import { markSessionUnread, clearSessionUnread, getSessionIdsMarkedUnread, getSessionIdsMarkedUnreadByAgents, deleteSessionUnreadMarks, markThreadUnreadForOthers } from '@shared/lib/services/session-unread-service'
 import { unlinkTodosFromSessions } from '@shared/lib/services/todo-service'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { userInputRequestManager } from '@shared/lib/agent-actor/testing/routers/request-manager'
@@ -7954,6 +7955,24 @@ describe('user message SSE broadcast — POST /:id/sessions/:sessionId/messages'
     const res = await postJson(app, URL, { content: 'note', shouldQuery: false })
     expect(res.status).toBe(201)
     expect(mockSendMessage).toHaveBeenCalledWith('sess-1', '\\[Test User]: note', (await res.json()).uuid, { shouldQuery: false, preserveRuntime: true, messageContext: fromApp })
+  })
+
+  it('a reply written for people only in a thread marks it unread for the others, and tells the parent\'s thread list', async () => {
+    mockIsAuthMode.mockReturnValue(true)
+    vi.mocked(countMembersWithMinRole).mockResolvedValue(2)
+    const thread = { parentSessionId: 'parent-1', anchorMessageUuid: 'anchor-1' }
+    vi.mocked(getSessionMetadata).mockResolvedValue({ thread })
+
+    expect((await postJson(app, URL, { content: 'see you there', shouldQuery: false })).status).toBe(201)
+    expect(markThreadUnreadForOthers).toHaveBeenCalledExactlyOnceWith('test-agent', 'sess-1', thread, 'test-user-id')
+    expect(mockLiveSessions.emit).toHaveBeenCalledWith('test-agent', 'parent-1', { type: 'threads_updated' })
+
+    // A reply for the agent raises the agent's own notification when it answers, and a session that is no thread has no one to tell.
+    vi.mocked(markThreadUnreadForOthers).mockClear()
+    await postJson(app, URL, { content: 'and you, agent?' })
+    vi.mocked(getSessionMetadata).mockResolvedValue({})
+    await postJson(app, URL, { content: 'a note', shouldQuery: false })
+    expect(markThreadUnreadForOthers).not.toHaveBeenCalled()
   })
 
   it('does not broadcast user_message in non-auth mode', async () => {

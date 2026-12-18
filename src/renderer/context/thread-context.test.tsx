@@ -19,7 +19,7 @@ vi.mock('@renderer/hooks/use-session-threads', () => ({ useSessionThreads: () =>
 vi.mock('@renderer/components/tray/tray-residents', () => ({ trayResidents: [] }))
 
 const thread = (id: string, anchorMessageUuid: string): SessionThread => ({
-  id, anchorMessageUuid, name: null, createdAt: '2026-12-17T10:00:00.000Z', lastActivityAt: '2026-12-17T10:05:00.000Z',
+  id, anchorMessageUuid, name: 'Send the invoice', lastActivityAt: '2026-12-17T10:05:00.000Z',
   isActive: false, isAwaitingInput: false, hasUnread: false,
 })
 const message: ApiMessage = { id: 'anchor-1', type: 'user', content: { text: 'Send the invoice' }, toolCalls: [], createdAt: new Date() }

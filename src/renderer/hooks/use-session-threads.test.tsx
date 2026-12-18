@@ -29,7 +29,7 @@ class MockEventSource {
 
 const thread = {
   id: 'child-1', anchorMessageUuid: 'anchor-1', name: 'About the invoice',
-  createdAt: '2026-12-17T10:00:00.000Z', lastActivityAt: '2026-12-17T10:05:00.000Z',
+  lastActivityAt: '2026-12-17T10:05:00.000Z',
   isActive: false, isAwaitingInput: false, hasUnread: true,
 }
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -94,10 +94,10 @@ describe('useSessionThreads', () => {
 
 describe('useCreateThread', () => {
   it('creates the thread on the anchor message', async () => {
-    fetchMock.mockImplementation(async () => json({ id: 'child-1', anchorMessageUuid: 'anchor-1', name: null }, 201))
+    fetchMock.mockImplementation(async () => json({ id: 'child-1', anchorMessageUuid: 'anchor-1', name: 'The invoice was sent.' }, 201))
     const { result } = renderHook(() => useCreateThread(), { wrapper: wrapperFor(new QueryClient()) })
     await expect(result.current.mutateAsync({ agentSlug: 'agent-1', parentSessionId: 'parent-1', anchorMessageUuid: 'anchor-1' }))
-      .resolves.toEqual({ id: 'child-1', anchorMessageUuid: 'anchor-1', name: null })
+      .resolves.toEqual({ id: 'child-1', anchorMessageUuid: 'anchor-1', name: 'The invoice was sent.' })
     const [url, init] = fetchMock.mock.calls[0]
     expect(url).toBe('/api/agents/agent-1/sessions/parent-1/threads')
     expect(init).toMatchObject({ method: 'POST', body: JSON.stringify({ anchorMessageUuid: 'anchor-1' }) })

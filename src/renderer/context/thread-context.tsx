@@ -13,8 +13,8 @@ export interface ThreadContextValue {
   /** False for a viewer: threads open read-only and none can be started. */
   canReply: boolean
   openThread: (threadId: string) => void
-  /** Every thread, or those on one message. */
-  openThreadList: (anchorMessageUuid?: string) => void
+  /** The threads on one message. */
+  openThreadList: (anchorMessageUuid: string) => void
   /** A thread on this message that its first reply creates. */
   startThread: (message: ApiMessage) => void
 }
@@ -64,7 +64,7 @@ function SessionThreads({ agentSlug, sessionId, canReply, tray, children }: Thre
       // No Reply until the list has answered: a server that predates threads has none to start.
       canReply: canReply && threads !== undefined,
       openThread: (threadId) => tray.openUtility('threads', { view: 'thread', threadId }),
-      openThreadList: (anchorMessageUuid) => tray.openUtility('threads', anchorMessageUuid ? { view: 'list', anchorMessageUuid } : null),
+      openThreadList: (anchorMessageUuid) => tray.openUtility('threads', { view: 'list', anchorMessageUuid }),
       // The key is the new thread's identity in the drawer until it has an id, and after: the composer that created it stays mounted.
       startThread: (message) => tray.openUtility('threads', { view: 'new', key: crypto.randomUUID(), anchor: message }),
     }

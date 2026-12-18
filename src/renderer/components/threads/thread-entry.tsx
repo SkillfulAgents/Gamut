@@ -65,7 +65,7 @@ export const ThreadEntry = memo(function ThreadEntry({ agent, person, createdAt,
           </div>
         )}
         {fileChips.length > 0 && (
-          <div className="mt-1.5 flex flex-wrap gap-2" data-testid="thread-files">
+          <div className="mt-1.5 flex flex-wrap gap-2">
             {/* Keyed by position too: the same file can be attached twice. */}
             {fileChips.map((path, index) => (
               <SentAttachmentChip key={`${path}#${index}`} filePath={path} agentSlug={agentSlug} />
@@ -78,7 +78,6 @@ export const ThreadEntry = memo(function ThreadEntry({ agent, person, createdAt,
               images={images.map((path, index) => ({ key: `${path}#${index}`, filePath: path }))}
               agentSlug={agentSlug}
               align="start"
-              data-testid="thread-images"
             />
           </div>
         )}

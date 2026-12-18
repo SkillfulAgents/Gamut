@@ -61,7 +61,7 @@ const maya = '[[user:maya-id|Maya]]'
 const scout = '[[agent:agent-1|Scout]]'
 
 const thread = (overrides: Partial<SessionThread> = {}): SessionThread => ({
-  id: 'child-1', anchorMessageUuid: 'anchor-1', name: 'Pilot', createdAt: at.toISOString(), lastActivityAt: at.toISOString(),
+  id: 'child-1', anchorMessageUuid: 'anchor-1', name: 'Pilot', lastActivityAt: at.toISOString(),
   isActive: false, isAwaitingInput: false, hasUnread: false, ...overrides,
 })
 
@@ -347,7 +347,7 @@ describe('ThreadConversation', () => {
     })
 
     it('keeps a reply that did not go in the list, to send again or delete, and a retry does not create a second thread', async () => {
-      mocks.send.mockRejectedValueOnce(new Error('Wait for the agent to finish its answer'))
+      mocks.send.mockRejectedValueOnce(new Error('A thread cannot start on an answer the agent has not finished'))
       show()
       await userEvent.type(input(), 'what would it cost?{Enter}')
 
@@ -373,6 +373,22 @@ describe('ThreadConversation', () => {
       await userEvent.click(within(await screen.findByTestId('thread-reply-failed')).getByRole('button', { name: 'Delete' }))
       expect(screen.queryByTestId('thread-reply')).toBeNull()
       expect(mocks.send).toHaveBeenCalledOnce()
+    })
+
+    it('puts a reply back in the reply box when it fails after the drawer has moved on from the thread', async () => {
+      let fail!: (error: Error) => void
+      mocks.send.mockReturnValueOnce(new Promise((_resolve, reject) => { fail = reject }))
+      const view = show({ threadId: 'child-1' })
+      await userEvent.type(input(), 'what would it cost?{Enter}')
+      await waitFor(() => expect(mocks.send).toHaveBeenCalledOnce())
+
+      // Back to the list: no entry is left to offer the reply again.
+      view.rerender(<></>)
+      await act(async () => fail(new Error('offline')))
+
+      view.rerender(conversation({ threadId: 'child-1' }))
+      expect(input()).toHaveTextContent('what would it cost?')
+      expect(screen.queryByTestId('thread-reply')).toBeNull()
     })
   })
 

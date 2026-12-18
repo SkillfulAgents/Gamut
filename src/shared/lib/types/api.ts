@@ -173,7 +173,6 @@ export interface ApiSessionThread {
   /** The parent's message the thread is about, by the id the message list shows it under. */
   anchorMessageUuid: string
   name: string
-  createdAt: Date
   lastActivityAt: Date
   isActive: boolean
   isAwaitingInput: boolean

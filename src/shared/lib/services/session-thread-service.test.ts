@@ -32,7 +32,9 @@ import type { SessionEvent } from '@shared/lib/agent-actor/live/session-channel'
 import { createRecordingHostPort } from '@shared/lib/agent-actor/testing/recording-host-port'
 import { MockContainerClient } from '@shared/lib/container/mock-container-client'
 import { createNotification } from './notification-service'
+import { messageAuthor, user } from '@shared/lib/db/schema'
 import { createSessionThread, listSessionThreads } from './session-thread-service'
+import { markThreadUnreadForOthers } from './session-unread-service'
 
 const AGENT = 'agent-a'
 let dataDir: string
@@ -169,6 +171,27 @@ describe('a thread on a message of a session', () => {
     expect(heard).toContainEqual({ type: 'threads_updated' })
   })
 
+  it('is marked unread, by a reply written for people only, for everyone else in it: who wrote in it and who wrote its message', async () => {
+    const parent = await parentSession()
+    const thread = await createSessionThread(actor, parent.id, parent.question)
+    if ('error' in thread) throw new Error(thread.error)
+    await database.db.insert(user).values(['alice', 'bob', 'carol', 'dave'].map((id) => ({ id, name: id, email: `${id}@example.test` })))
+    await database.db.insert(messageAuthor).values([
+      // Carol asked the question the thread is on; Alice and Bob have replied in it; Dave only wrote elsewhere in the session.
+      { id: parent.question, sessionId: parent.id, agentSlug: AGENT, userId: 'carol' },
+      { id: parent.later, sessionId: parent.id, agentSlug: AGENT, userId: 'dave' },
+      { id: randomUUID(), sessionId: thread.id, agentSlug: AGENT, userId: 'alice' },
+      { id: randomUUID(), sessionId: thread.id, agentSlug: AGENT, userId: 'bob' },
+      { id: randomUUID(), sessionId: thread.id, agentSlug: AGENT, userId: 'alice' },
+    ])
+    const unreadFor = async (viewer: string) => (await listSessionThreads(actor, parent.id, viewer) as { hasUnread: boolean }[])[0].hasUnread
+
+    expect(await markThreadUnreadForOthers(AGENT, thread.id, { parentSessionId: parent.id, anchorMessageUuid: parent.question }, 'alice')).toBe(true)
+    expect(await Promise.all(['alice', 'bob', 'carol', 'dave'].map(unreadFor))).toEqual([false, true, true, false])
+    // Already marked: nothing to tell the list again.
+    expect(await markThreadUnreadForOthers(AGENT, thread.id, { parentSessionId: parent.id, anchorMessageUuid: parent.question }, 'alice')).toBe(false)
+  })
+
   it('on a user message, copies through the answer it got', async () => {
     const parent = await parentSession()
 
@@ -198,9 +221,9 @@ describe('a thread on a message of a session', () => {
     const copy = (await fs.promises.readFile(path.join(dataDir, 'agents', AGENT, 'workspace', '.claude', 'projects', '-workspace', `${thread.id}.jsonl`), 'utf8'))
       .trim().split('\n').map((line) => JSON.parse(line) as { forkedFrom?: { messageUuid: string } })
     expect(copy.slice(0, -1).map((line) => line.forkedFrom?.messageUuid)).toEqual([parent.question, parent.answer, parent.later, parent.laterAnswer, prompt])
-    // The copy ends with a request and no sign that it is being worked on: without the note,
+    // The copy ends with a request and no sign of whose it is: without the note,
     // the first reply here would make the thread's agent carry it out a second time.
-    const note = '[SYSTEM] This is a side thread about the request above. The main session is already carrying that request out. Answer what is asked here about it; do not carry the request out again.'
+    const note = `[SYSTEM] This is a side thread about the request above. That request is the main session's, which may still be working on it: do not carry it out here. Answer what is asked in this thread.`
     expect(copy.at(-1)).toMatchObject({ type: 'user', message: { role: 'user', content: note } })
     // Written for the transcript only: it asks the agent for no turn, and joins it to nothing.
     expect(delivered).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessionId: thread.id, content: note, options: { shouldQuery: false } }))

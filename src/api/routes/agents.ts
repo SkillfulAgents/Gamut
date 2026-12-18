@@ -272,7 +272,7 @@ import { invokedSessionResult, INVOKE_AGENT_TOOL, type InvokedSession } from '@s
 import { recheckWaiter } from '@shared/lib/services/x-agent/wait-notices'
 import { sessionWaits, type SessionWait } from '@shared/lib/session-waits'
 import { notificationManager } from '@shared/lib/notifications/notification-manager'
-import { markSessionUnread, clearSessionUnread, getSessionIdsMarkedUnread, getSessionIdsMarkedUnreadByAgents } from '@shared/lib/services/session-unread-service'
+import { markSessionUnread, clearSessionUnread, getSessionIdsMarkedUnread, getSessionIdsMarkedUnreadByAgents, markThreadUnreadForOthers } from '@shared/lib/services/session-unread-service'
 import { deleteSessionAndRecords } from '@shared/lib/services/session-deletion'
 import { annotateMessageAuthors } from '@shared/lib/services/message-author-annotation-service'
 import { isHiddenAutomatedSession, isHiddenFromSessionLists } from '@shared/lib/services/session-visibility'
@@ -2998,6 +2998,14 @@ agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
     if (mentions.teammates.length > 0) {
       const sessionName = (await actor.sessions.metadata(sessionId))?.name
       await notifySessionMentions(c, mentions, { agentSlug, agentName: agent.name, sessionId, sessionName, messageUuid })
+    }
+    // People talking in a thread start no turn and raise no notification: the
+    // thread is marked unread for the others in it, and its parent's list reads again.
+    if (wroteAt && delivery.status === 'sent' && shouldQuery === false) {
+      const thread = (await actor.sessions.metadata(sessionId))?.thread
+      if (thread && await markThreadUnreadForOthers(agentSlug, sessionId, thread, getCurrentUserId(c))) {
+        await actor.messages.broadcastEvent(thread.parentSessionId, { type: 'threads_updated' })
+      }
     }
     return c.json({ success: true, uuid: messageUuid, queued, credentialSource: credentialSource(delivery.provider) }, 201)
   } catch (error) {

@@ -1,6 +1,6 @@
 import { cn } from '@shared/lib/utils/cn'
 import { useCallback, useRef, useMemo, memo, type ReactNode } from 'react'
-import { AtSign, Link2 } from 'lucide-react'
+import { Link2 } from 'lucide-react'
 import { resolveProviderError } from '@renderer/components/provider-error/provider-error-registry'
 import { ProviderErrorCard } from '@renderer/components/ui/provider-error-card'
 import { ToolCallItem } from './tool-call-item'
@@ -13,6 +13,7 @@ import { parseTaskNotifications } from '@shared/lib/utils/task-notifications'
 import { MessageContextMenu } from './message-context-menu'
 import { ThreadMessageActions } from '@renderer/components/threads/thread-message-actions'
 import { MessageErrorBoundary } from './message-error-boundary'
+import { NotifyOnlyHint } from './notify-only-hint'
 import { parseUserMessageParts } from '@shared/lib/utils/user-message-parts'
 import { classifyUserMessage } from './user-message-kinds'
 import { SentAttachmentChip } from './sent-attachment-chip'
@@ -544,14 +545,11 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
             the tooltip, as under the composer). Under the bubble's edge, outside
             the group so the avatar stays level with the bubble's bottom. */}
         {silentMention && (
-          <span
-            className="flex items-center gap-1 text-2xs text-muted-foreground"
+          <NotifyOnlyHint
+            sent
+            notifies={userParts!.mentions.flatMap((mention) => mention.kind === 'user' ? [mention.name] : []).join(', ')}
             style={avatarSender ? { marginRight: SENDER_AVATAR_SIZE + SENDER_AVATAR_GAP } : undefined}
-            data-testid="mention-notified"
-          >
-            <AtSign className="h-2.5 w-2.5 shrink-0 text-violet-500" aria-hidden />
-            <span title={`Only notifies ${userParts!.mentions.flatMap((mention) => mention.kind === 'user' ? [mention.name] : []).join(', ')}`}>Message ignored by agent</span>
-          </span>
+          />
         )}
 
         {/* What a dashboard comment told the agent beside the comment, folded */}

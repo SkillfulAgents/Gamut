@@ -104,9 +104,9 @@ describe('GET /api/agents/:id/sessions/:sessionId/threads', () => {
     expect(agent.sessions.threads).toHaveBeenCalledWith(PARENT)
     expect(await response.json()).toEqual({
       threads: [
-        { id: 'new', anchorMessageUuid: 'anchor-new', name: 'About new', createdAt: '2026-01-01T00:00:00.000Z', lastActivityAt: '2026-01-05T00:00:00.000Z', isActive: true, isAwaitingInput: false, hasUnread: false },
-        { id: 'mid', anchorMessageUuid: 'anchor-mid', name: 'About mid', createdAt: '2026-01-01T00:00:00.000Z', lastActivityAt: '2026-01-03T00:00:00.000Z', isActive: false, isAwaitingInput: true, hasUnread: false },
-        { id: 'old', anchorMessageUuid: 'anchor-old', name: 'About old', createdAt: '2026-01-01T00:00:00.000Z', lastActivityAt: '2026-01-02T00:00:00.000Z', isActive: false, isAwaitingInput: false, hasUnread: false },
+        { id: 'new', anchorMessageUuid: 'anchor-new', name: 'About new', lastActivityAt: '2026-01-05T00:00:00.000Z', isActive: true, isAwaitingInput: false, hasUnread: false },
+        { id: 'mid', anchorMessageUuid: 'anchor-mid', name: 'About mid', lastActivityAt: '2026-01-03T00:00:00.000Z', isActive: false, isAwaitingInput: true, hasUnread: false },
+        { id: 'old', anchorMessageUuid: 'anchor-old', name: 'About old', lastActivityAt: '2026-01-02T00:00:00.000Z', isActive: false, isAwaitingInput: false, hasUnread: false },
       ],
     })
   })

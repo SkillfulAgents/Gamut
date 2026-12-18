@@ -139,33 +139,6 @@ describe('a thread of a session', () => {
     expect(ids(await actor.messages.page(PLAIN_FORK, { limit: 20 }))).toEqual(['copy-question', 'copy-answer', 'own-question', 'own-answer'])
   })
 
-  it('finds where a thread on a message would end its copy', async () => {
-    const actor = new LocalAgentActor('agent', deps())
-    await seed(actor)
-
-    expect(await actor.messages.threadForkBoundary(PARENT, QUESTION)).toEqual({ kind: 'found', upToMessageId: ANSWER, anchorText: 'What is the plan?', endsAtUnansweredRequest: false })
-    expect(await actor.messages.threadForkBoundary(PARENT, 'not-a-message')).toEqual({ kind: 'anchor-missing' })
-
-    // A second prompt and the answer being written to it: a thread on the prompt
-    // ends with it, and there is none on the answer until its turn ends.
-    const prompt = '6b1c7384-92a0-4b12-a324-d5e6f708192a'
-    const running = '5a0b6273-819f-4a01-9213-c4d5e6f70819'
-    fs.appendFileSync(transcriptFile(PARENT), [
-      question(prompt, PARENT, 'Check the file'),
-      { ...answer(running, PARENT, 'Looking.'), message: { role: 'assistant', id: 'msg-running', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'tool-1', name: 'Read', input: {} }] } },
-    ].map((row) => JSON.stringify(row) + '\n').join(''))
-    expect(await actor.messages.threadForkBoundary(PARENT, prompt)).toEqual({ kind: 'found', upToMessageId: prompt, anchorText: 'Check the file', endsAtUnansweredRequest: true })
-    expect(await actor.messages.threadForkBoundary(PARENT, running)).toEqual({ kind: 'not-ready' })
-  })
-
-  it('forks through one message', async () => {
-    const actor = new LocalAgentActor('agent', deps())
-    await seed(actor)
-
-    expect(await actor.sessions.fork(PARENT, ANSWER)).toEqual({ id: 'named-by-container' })
-    expect(client.forkSession).toHaveBeenCalledWith(PARENT, ANSWER)
-  })
-
   it('tells its parent\'s viewers when it is renamed, deleted, or starts or ends a turn, and tells them nothing of its content', async () => {
     const actor = new LocalAgentActor('agent', deps())
     await seed(actor)

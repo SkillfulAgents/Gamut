@@ -8,7 +8,7 @@ import { createdThreadSchema, sessionThreadListSchema, type CreatedThread, type 
  * Keyed by the parent session alone, as its stream is: a session id belongs to
  * one agent, and the stream's `threads_updated` invalidation knows no slug form.
  */
-export const sessionThreadsKey = (parentSessionId: string | null) => ['session-threads', parentSessionId]
+const sessionThreadsKey = (parentSessionId: string | null) => ['session-threads', parentSessionId]
 
 /** The threads of a session, newest activity first. Refetched when the parent's stream says `threads_updated`. */
 export function useSessionThreads(agentSlug: string, parentSessionId: string | null) {

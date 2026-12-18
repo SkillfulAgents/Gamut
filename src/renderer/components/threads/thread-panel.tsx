@@ -1,11 +1,11 @@
 import { useState, type ReactNode } from 'react'
 import { useNavigate } from '@tanstack/react-router'
-import { ArrowLeft, ArrowUpRight, Info, MessageCirclePlus, Pencil, X } from 'lucide-react'
+import { ArrowLeft, ArrowUpRight, ChevronRight, Info, MessageCirclePlus, Pencil, X } from 'lucide-react'
 import type { ApiMessage } from '@shared/lib/types/api'
 import { Button } from '@renderer/components/ui/button'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { findCatalogModel } from '@renderer/components/messages/composer-options'
-import { ConversationRow } from '@renderer/components/tray/conversation-row'
+import { formatCompactDistance } from '@renderer/components/connections/utils'
 import type { TrayPanelProps } from '@renderer/components/tray/tray-resident'
 import { useSessionTray } from '@renderer/context/session-tray-context'
 import { useUser } from '@renderer/context/user-context'
@@ -191,7 +191,7 @@ function ThreadList({ threads, isError, onRetry, onOpen }: {
   // Keeps "5m ago" current while the list is open.
   useMinuteClock()
   return (
-    <div className="min-h-0 overflow-y-auto p-3" data-testid="thread-list">
+    <div className="min-h-0 overflow-y-auto p-3">
       {isError && !threads && (
         <p role="alert">
           Could not load threads. <Button type="button" variant="link" size="sm" onClick={onRetry}>Retry</Button>
@@ -199,16 +199,26 @@ function ThreadList({ threads, isError, onRetry, onOpen }: {
       )}
       {!isError && !threads && <p role="status">Loading…</p>}
       {threads?.length === 0 && <p className="p-4 text-center text-muted-foreground">Hover over a message and choose Reply.</p>}
-      {threads?.map((thread) => (
-        <ConversationRow
-          key={thread.id}
-          title={thread.name || UNTITLED_THREAD}
-          context={[thread.isAwaitingInput ? 'Needs input' : thread.isActive ? 'Working…' : '', thread.hasUnread ? 'Unread' : ''].filter(Boolean).join(' · ')}
-          lastActivityAt={new Date(thread.lastActivityAt)}
-          testId="thread-row"
-          onOpen={() => onOpen(thread.id)}
-        />
-      ))}
+      {threads?.map((thread) => {
+        // What is happening in it, quieter than the title.
+        const state = [thread.isAwaitingInput ? 'Needs input' : thread.isActive ? 'Working…' : '', thread.hasUnread ? 'Unread' : ''].filter(Boolean).join(' · ')
+        return (
+          <button
+            key={thread.id}
+            type="button"
+            onClick={() => onOpen(thread.id)}
+            className="group/row w-full rounded-lg border border-border/60 px-3 py-2.5 text-left transition-colors hover:bg-muted/60 focus-visible:bg-muted/60 focus-visible:outline-none"
+            data-testid="thread-row"
+          >
+            <span className="flex items-center gap-2">
+              <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{thread.name}</span>
+              <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover/row:opacity-100" aria-hidden />
+            </span>
+            {state && <span className="mt-0.5 block truncate text-xs text-muted-foreground/80">{state}</span>}
+            <span className="mt-2 block text-xs text-muted-foreground">{formatCompactDistance(new Date(thread.lastActivityAt))}</span>
+          </button>
+        )
+      })}
     </div>
   )
 }

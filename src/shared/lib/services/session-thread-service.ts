@@ -21,7 +21,7 @@ import { runtimeChoices } from './session-fork-service'
 import { getSessionIdsMarkedUnread } from './session-unread-service'
 
 /** Why a thread request was refused, as the route answers it. */
-export interface ThreadRefusal {
+interface ThreadRefusal {
   status: 404 | 409
   error: string
 }
@@ -30,10 +30,11 @@ const PARENT_NOT_FOUND: ThreadRefusal = { status: 404, error: 'Session not found
 
 /**
  * Written into a thread whose copy ends at a request the agent has not
- * answered. Nothing in such a copy says the main session is on it, so at the
- * first reply the thread's agent would carry the request out a second time.
+ * answered. Nothing in such a copy says the request is the main session's, so
+ * at the first reply the thread's agent would carry it out a second time.
+ * True whether the main session is still on the request, was stopped or failed.
  */
-const UNANSWERED_REQUEST_NOTE = `${SYSTEM_MESSAGE_PREFIX}This is a side thread about the request above. The main session is already carrying that request out. Answer what is asked here about it; do not carry the request out again.`
+const UNANSWERED_REQUEST_NOTE = `${SYSTEM_MESSAGE_PREFIX}This is a side thread about the request above. That request is the main session's, which may still be working on it: do not carry it out here. Answer what is asked in this thread.`
 
 /** The parent's metadata, or undefined when the id is not a session a thread can hang from. */
 async function threadParentMetadata(actor: AgentOperations, sessionId: string): Promise<SessionMetadata | null | undefined> {
@@ -60,7 +61,7 @@ export async function createSessionThread(
   const boundary = await actor.messages.threadForkBoundary(parentSessionId, anchorMessageUuid)
   if (boundary.kind === 'anchor-missing') return { status: 404, error: 'Message not found' }
   if (boundary.kind === 'not-ready') {
-    return { status: 409, error: 'Wait for the agent to finish its answer before starting a thread here' }
+    return { status: 409, error: 'A thread cannot start on an answer the agent has not finished' }
   }
   // Only now: a request that is refused above does not wake the agent.
   await actor.container.start()
@@ -139,7 +140,6 @@ export async function listSessionThreads(
     id: thread.id,
     anchorMessageUuid: thread.anchorMessageUuid,
     name: thread.name,
-    createdAt: thread.createdAt,
     lastActivityAt: thread.lastActivityAt,
     isActive: active.has(thread.id),
     isAwaitingInput: awaiting.has(thread.id),

@@ -1260,11 +1260,5 @@ describe('MessageItem', () => {
       render(<MessageItem message={createAssistantMessage()} sessionId="s-1" agentSlug="agent-1" isSessionActive />)
       expect(screen.getByTestId('reply-in-thread')).toBeInTheDocument()
     })
-
-    it('offers none outside a session\'s own chat', () => {
-      mockThreads = null
-      render(<MessageItem message={createAssistantMessage()} sessionId="s-1" agentSlug="agent-1" />)
-      expect(screen.queryByTestId('reply-in-thread')).toBeNull()
-    })
   })
 })

@@ -1,13 +1,12 @@
 import { z } from 'zod'
 
 /** One thread of a session: a hidden child session attached to one of its messages. */
-export const sessionThreadSchema = z.object({
+const sessionThreadSchema = z.object({
   /** The child session's id. Every session route works on it. */
   id: z.string().min(1),
   anchorMessageUuid: z.string().min(1),
-  /** Empty until the first message names the child. */
-  name: z.string().nullish(),
-  createdAt: z.string(),
+  /** The message it is about, until the first request to the agent names it. */
+  name: z.string(),
   lastActivityAt: z.string(),
   isActive: z.boolean(),
   isAwaitingInput: z.boolean(),
