@@ -33,7 +33,8 @@ export type ForkedSession = SessionInfo & {
   speed?: SessionMetadata['speed']
 }
 
-function runtimeChoices(metadata: SessionMetadata | null | undefined): Pick<
+/** The model, effort, speed and connection a copy of the session starts with: its source's. */
+export function runtimeChoices(metadata: SessionMetadata | null | undefined): Pick<
   SessionMetadata,
   'model' | 'llmProviderId' | 'effort' | 'speed'
 > {

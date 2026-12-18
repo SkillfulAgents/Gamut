@@ -45,7 +45,7 @@ export interface SessionIndexEntry {
 export const REMOVE_SESSION = Symbol('remove-session')
 
 /** The metadata fields a session can be looked up by. */
-export type SessionLookupField = 'scheduledTaskId' | 'webhookTriggerId'
+export type SessionLookupField = 'scheduledTaskId' | 'webhookTriggerId' | 'thread.parentSessionId'
 
 /**
  * Where an agent's index entries are stored. Every operation is on one

@@ -565,6 +565,7 @@ vi.mock('@shared/lib/services/session-service', async (importOriginal) => {
   removeToolCall: vi.fn(),
   getSessionSummary: vi.fn().mockResolvedValue({ sessionIds: [], sessionCount: 0, lastActivityAt: null, metadata: {} }),
   readSessionMetadata: vi.fn(() => Promise.resolve({})),
+  listThreadSessions: vi.fn(() => Promise.resolve([])),
   }
 })
 
@@ -5610,6 +5611,11 @@ describe('message author attribution — GET /:id/sessions/:sessionId/messages',
     app = createApp()
     vi.mocked(getSessionMessagesWithCompact).mockResolvedValue([])
     vi.mocked(sessionExists).mockResolvedValue(true)
+    // A messages read asks more than once (is it a thread, whose error copy), so tests set it to stay.
+    vi.mocked(getSessionMetadata).mockResolvedValue(null)
+  })
+  afterEach(() => {
+    vi.mocked(getSessionMetadata).mockReset()
   })
 
   it('returns 404 when the session transcript is missing', async () => {
@@ -5675,7 +5681,7 @@ describe('message author attribution — GET /:id/sessions/:sessionId/messages',
     try {
       mockIsAuthMode.mockReturnValue(false)
       if (path.startsWith('/subagent')) vi.mocked(readJsonl).mockResolvedValueOnce([])
-      vi.mocked(getSessionMetadata).mockResolvedValueOnce({ llmProviderId: 'subscription-account', model: 'retired-model' } as never)
+      vi.mocked(getSessionMetadata).mockResolvedValue({ llmProviderId: 'subscription-account', model: 'retired-model' } as never)
       const messages = [{ id: 'error-1', type: 'assistant', content: { text }, apiError, toolCalls: [], createdAt: new Date() }]
       mockTransformMessages.mockReturnValue(messages)
       vi.mocked(getSessionMessagesPage).mockResolvedValue({ messages, nextCursor: null } as never)
@@ -5701,7 +5707,7 @@ describe('message author attribution — GET /:id/sessions/:sessionId/messages',
     } as never)
     try {
       mockIsAuthMode.mockReturnValue(false)
-      vi.mocked(getSessionMetadata).mockResolvedValueOnce({ errorProviders: { 'error-1': 'claude-subscription' } } as never)
+      vi.mocked(getSessionMetadata).mockResolvedValue({ errorProviders: { 'error-1': 'claude-subscription' } } as never)
       mockTransformMessages.mockReturnValue([
         { id: 'error-1', type: 'assistant', content: { text: 'Invalid credential' }, apiError: 'authentication_failed', toolCalls: [] },
         { id: 'error-2', type: 'assistant', content: { text: 'Invalid credential' }, apiError: 'authentication_failed', toolCalls: [] },
@@ -5728,7 +5734,7 @@ describe('message author attribution — GET /:id/sessions/:sessionId/messages',
     try {
       mockIsAuthMode.mockReturnValue(false)
       const readsFor = async (count: number) => {
-        vi.mocked(getSessionMetadata).mockResolvedValueOnce({} as never)
+        vi.mocked(getSessionMetadata).mockResolvedValue({} as never)
         mockTransformMessages.mockReturnValue(Array.from({ length: count }, (_, i) => (
           { id: `error-${i}`, type: 'assistant', content: { text: 'Insufficient credits' }, apiError: 'billing_error', toolCalls: [] }
         )))
@@ -5757,7 +5763,7 @@ describe('message author attribution — GET /:id/sessions/:sessionId/messages',
     mockRuntimeSettings.mockReturnValue({ ...settings, llmLegacyProviderId: 'legacy-anthropic' } as never)
     try {
       mockIsAuthMode.mockReturnValue(false)
-      vi.mocked(getSessionMetadata).mockResolvedValueOnce({ llmProviderId } as never)
+      vi.mocked(getSessionMetadata).mockResolvedValue({ llmProviderId } as never)
       mockTransformMessages.mockReturnValue([
         { id: 'error-1', type: 'assistant', content: { text: 'Invalid credential' }, apiError: 'authentication_failed', toolCalls: [] },
       ])
@@ -12131,6 +12137,18 @@ describe('session existence guards read metadata, not the transcript', () => {
     expect(getSession).not.toHaveBeenCalled()
   })
 
+  it('says a thread is one: the session and the message it is about', async () => {
+    const thread = { parentSessionId: 'parent-1', anchorMessageUuid: 'message-1' }
+    sessionWith({ thread })
+
+    const res = await getReq(app, '/api/agents/test-agent/sessions/sess-1')
+
+    expect(res.status).toBe(200)
+    expect(await res.json()).toMatchObject({ id: 'sess-1', thread })
+    // From the session's own index entry: the parent is not read.
+    expect(getSessionMetadata).not.toHaveBeenCalled()
+  })
+
   it('reads one index entry for a session that is not a fork, and none of the agent\'s other sessions', async () => {
     sessionWith({ name: 'Renamed', model: 'claude-sonnet-5' })
 
@@ -12140,6 +12158,7 @@ describe('session existence guards read metadata, not the transcript', () => {
     const body = await res.json()
     expect(body).toMatchObject({ id: 'sess-1', name: 'Renamed', model: 'claude-sonnet-5' })
     expect(body).not.toHaveProperty('forkedFromSessionName')
+    expect(body).not.toHaveProperty('thread')
     expect(getSessionWithMetadata).toHaveBeenCalledTimes(1)
     expect(getSessionMetadata).not.toHaveBeenCalled()
     expect(readSessionMetadata).not.toHaveBeenCalled()

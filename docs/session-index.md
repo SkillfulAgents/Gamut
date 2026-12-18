@@ -60,6 +60,16 @@ A send is recorded provisionally before the container confirms it (`recordProvis
 
 A session is registered (an entry with metadata, no transcript) a moment before its first turn writes the transcript, and is listed from the registration meanwhile. One that is still alone after `NEW_SESSION_GRACE_MS` (an hour) is taken for deleted: it is left out of listings and removed in the background, after a stat confirms there is no transcript.
 
+## Threads
+
+A thread is a side conversation about one message of a session. It is nothing but a session of its own: a child whose metadata carries `thread: { parentSessionId, anchorMessageUuid }`. No table and no other file stores thread state. Replying to a thread, reading it, streaming it, renaming it and deleting it are the ordinary session routes on the child's id. Only two routes are its own, `GET` and `POST /api/agents/:id/sessions/:sessionId/threads` (`services/session-thread-service.ts`), to list a session's threads and to open one.
+
+- **How one is made.** The child is a fork of the parent that ends at the last row of the turn holding the message (`services/thread-fork-boundary.ts` has the rule), so the agent's last context in the thread is the message it is about. The container writes the fork under an id the host chose (`POST /sessions/:id/fork-through`), and the host registers that id with `thread` before any listing can show it. An agent image from before that route is answered with 409, never with a full fork.
+- **How it is hidden.** `listSessions`, `listSessionsByIds` and the session summary never hold a thread, whatever their options, so the sidebar, search, another agent, the MCP server and auto-delete do not come across one. Signals raised on the agent for its sessions (the unread dot, the notification preview) ask `isHiddenFromSessionLists()`. A thread is still interactive: `isHiddenAutomatedSession()` is false for it, so it notifies and keeps its stream like any chat. The only listing that holds threads is `sessions.threads(parentId)`, an index lookup on `thread.parentSessionId`.
+- **What its reads show.** The fork copied the parent's rows into the child's transcript, each stamped `forkedFrom`. The page and delta readers leave those out for a thread and end paging at the first of them, without walking the copied history. An ordinary forked session ("Fork session") is unchanged and shows what it copied.
+- **What the parent hears.** The parent's stream carries `{ type: 'threads_updated' }` when a thread is opened, renamed, deleted, or ends a turn. It carries nothing of the thread's content.
+- **How it goes.** Deleting a session deletes its threads first, through `deleteSessionAndRecords()` like any session. Auto-delete never picks a thread on its own: it goes with its session, and a session with a thread still in use stays.
+
 ## `session-metadata.json` today
 
 The file is the index's portable form (`services/session-metadata-file.ts`). Its only runtime reader is the local actor, which takes in one it finds in the workspace before it first uses the index (`beforeFirstUse`, once per workspace).

@@ -43,6 +43,24 @@ describe('MockContainerClient.forkSession', () => {
     await expect(client.getSession(fork!.id)).resolves.not.toBeNull()
   })
 
+  it('copies through the named message only, into the id the caller chose', async () => {
+    const client = new MockContainerClient({ agentId: 'agent-a' })
+    vi.useFakeTimers({ toFake: ['setTimeout'] })
+    const src = await client.createSession({ initialMessage: 'hi' })
+    client.writeJsonlEntry(src.id, { type: 'user', uuid: 'u1', parentUuid: null, message: { role: 'user', content: 'hi' }, timestamp: '2026-01-01T00:00:00.000Z' })
+    client.writeJsonlEntry(src.id, { type: 'assistant', uuid: 'a1', parentUuid: 'u1', message: { role: 'assistant', content: [{ type: 'text', text: 'hello' }] }, timestamp: '2026-01-01T00:00:01.000Z' })
+    client.writeJsonlEntry(src.id, { type: 'user', uuid: 'u2', parentUuid: 'a1', message: { role: 'user', content: 'later' }, timestamp: '2026-01-01T00:00:02.000Z' })
+
+    const fork = await client.forkSession(src.id, { targetId: 'child-1', upToMessageId: 'a1' })
+    expect(fork).toEqual({ id: 'child-1' })
+
+    const lines = (await fs.promises.readFile(getSessionJsonlPath('agent-a', 'child-1'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l))
+    expect(lines.map((line) => line.forkedFrom.messageUuid)).toEqual(['u1', 'a1'])
+    // The mock records how an assistant message stopped, as the CLI does.
+    expect(lines[1].message.stop_reason).toBe('end_turn')
+    await expect(client.forkSession(src.id, { targetId: 'child-2', upToMessageId: 'gone' })).rejects.toThrow('no longer available')
+  })
+
   it('throws ContainerNotFoundError for an unknown source', async () => {
     const client = new MockContainerClient({ agentId: 'agent-a' })
     await expect(client.forkSession('nope')).rejects.toBeInstanceOf(ContainerNotFoundError)

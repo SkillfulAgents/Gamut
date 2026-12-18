@@ -9,6 +9,7 @@ import { mergeSessionContext, messageContextSchema, type SessionContext } from '
 import { globalInstructionsSchema } from './global-instructions';
 import { ClaudeCodeProcess, type InterruptScope } from './claude-code';
 import { SessionPersistence, type SessionUpdate } from './session-persistence';
+import type { BoundedFork } from './session-persistence-schema';
 import { EventEmitter } from 'events';
 import * as fs from 'fs';
 import { releaseBrowserSession } from './browser-state';
@@ -23,6 +24,7 @@ import {
 } from './warm-profile';
 import { modelContextWindowsSchema, subagentModelCatalogSchema } from './subagent-model-catalog';
 import { knownPreloadToolsets } from './preload-toolsets';
+import { writeBoundedFork } from './bounded-fork';
 import { restoreSourceTimestamps } from './fork-timestamps';
 import { writeFileAtomic } from './atomic-file';
 
@@ -978,8 +980,11 @@ export class SessionManager extends EventEmitter {
    * operation: the SDK writes `{newId}.jsonl` next to the source and we record
    * the new id so the first sendMessage resumes it through resumeSession. No
    * process is started. Returns null for an unknown source.
+   *
+   * With `bounded`, the copy ends at one assistant message and takes the id
+   * the host chose, so the host can register it before any listing sees it.
    */
-  async forkSession(sourceId: string): Promise<string | null> {
+  async forkSession(sourceId: string, bounded?: BoundedFork): Promise<string | null> {
     const source = this.persistence.getSession(sourceId);
     if (!source) return null;
 
@@ -992,14 +997,25 @@ export class SessionManager extends EventEmitter {
 
     let newId: string;
     try {
-      ({ sessionId: newId } = await sdkForkSession(source.claudeSessionId, { dir: source.workingDirectory }));
+      if (bounded) {
+        newId = bounded.targetId;
+        if (this.persistence.getSession(newId)) throw new Error('Session already exists');
+        await writeBoundedFork(
+          this.projectDir(source.workingDirectory), source.workingDirectory, source.claudeSessionId, bounded.upToMessageId, newId,
+        );
+      } else {
+        ({ sessionId: newId } = await sdkForkSession(source.claudeSessionId, { dir: source.workingDirectory }));
+      }
     } catch (error) {
       if (isSdkSessionNotFound(error)) return null;
       throw error;
     }
-    await this.restoreForkTimestamps(source.workingDirectory, source.claudeSessionId, newId).catch((error) =>
-      console.error(`forkSession: timestamp restore for ${newId} failed (non-fatal)`, error),
-    );
+    // A bounded fork is written with its source timestamps already in place.
+    if (!bounded) {
+      await this.restoreForkTimestamps(source.workingDirectory, source.claudeSessionId, newId).catch((error) =>
+        console.error(`forkSession: timestamp restore for ${newId} failed (non-fatal)`, error),
+      );
+    }
 
     const now = new Date().toISOString();
     try {

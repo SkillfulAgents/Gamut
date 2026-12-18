@@ -55,6 +55,10 @@ vi.mock('@renderer/components/ui/tooltip', () => ({
   TooltipContent: ({ children }: { children: React.ReactNode }) => <span data-testid="tooltip-content">{children}</span>,
 }))
 
+// The session's threads: none (the real default outside a session's own chat) unless a test sets them.
+let mockThreads: import('@renderer/context/thread-context').ThreadContextValue | null = null
+vi.mock('@renderer/context/thread-context', () => ({ useThreads: () => mockThreads }))
+
 const platformAuth = { connected: false as boolean }
 const BILLING_URL = 'https://platform.example.com/dashboard/organizations/org_123?tab=billing'
 
@@ -1219,6 +1223,48 @@ describe('MessageItem', () => {
       await screen.findByTestId('math-block')
       expect(screen.getAllByTestId('math-block')).toHaveLength(1)
       expect(container.querySelector('pre')).toHaveTextContent('a^2 + b^2')
+    })
+  })
+
+  describe('thread actions', () => {
+    beforeEach(() => {
+      mockThreads = { threadsByAnchor: new Map(), canReply: true, openThread: vi.fn(), openThreadList: vi.fn(), startThread: vi.fn() }
+      return () => { mockThreads = null }
+    })
+
+    it.each([
+      ['an answer', createAssistantMessage()],
+      ['a sent message', createUserMessage()],
+    ])('offers Reply under %s that is in the transcript', (_name, message) => {
+      render(<MessageItem message={message} sessionId="s-1" agentSlug="agent-1" />)
+      fireEvent.click(screen.getByTestId('reply-in-thread'))
+      expect(mockThreads!.startThread).toHaveBeenCalledWith(message)
+    })
+
+    it('offers none on a message that is not settled in the transcript, or has no text to reply to', () => {
+      const answer = createAssistantMessage()
+      const cases = [
+        // A pending copy: not in any session's transcript yet.
+        <MessageItem key="ghost" message={createUserMessage()} agentSlug="agent-1" />,
+        <MessageItem key="streaming" message={answer} sessionId="s-1" agentSlug="agent-1" isStreaming isStreamingRow />,
+        <MessageItem key="tools" message={createAssistantMessage({ content: { text: '' }, toolCalls: [createToolCall()] })} sessionId="s-1" agentSlug="agent-1" />,
+      ]
+      for (const item of cases) {
+        const { unmount } = render(item)
+        expect(screen.queryByTestId('reply-in-thread')).toBeNull()
+        unmount()
+      }
+    })
+
+    it('keeps Reply on an earlier message while the agent works on a new turn', () => {
+      render(<MessageItem message={createAssistantMessage()} sessionId="s-1" agentSlug="agent-1" isSessionActive />)
+      expect(screen.getByTestId('reply-in-thread')).toBeInTheDocument()
+    })
+
+    it('offers none outside a session\'s own chat', () => {
+      mockThreads = null
+      render(<MessageItem message={createAssistantMessage()} sessionId="s-1" agentSlug="agent-1" />)
+      expect(screen.queryByTestId('reply-in-thread')).toBeNull()
     })
   })
 })

@@ -13,7 +13,7 @@ import { CreateSessionRequest, SendMessageRequest } from './types';
 import { agentCapabilityPoliciesSchema, speedLevelSchema } from './capability-policies';
 import { messageContextSchema } from './session-context';
 import { globalInstructionsSchema } from './global-instructions';
-import { sessionWebProvidersSchema } from './session-persistence-schema';
+import { boundedForkSchema, sessionWebProvidersSchema, type BoundedFork } from './session-persistence-schema';
 import type { UUID } from 'crypto';
 import * as http from 'http';
 import { WebSocketServer, WebSocket } from 'ws';
@@ -276,11 +276,19 @@ app.post('/sessions/:id/interrupt', async (c) => {
   }
 });
 
-app.post('/sessions/:id/fork', async (c) => {
-  const sessionId = c.req.param('id');
+// A route of its own, so an image that predates it answers a plain 404 and
+// never takes a full copy in place of a bounded one.
+app.post('/sessions/:id/fork-through', async (c) => {
+  const body = boundedForkSchema.safeParse(await c.req.json().catch(() => null));
+  if (!body.success) return c.json({ error: 'Invalid fork options' }, 400);
+  return forkSessionResponse(c, c.req.param('id'), body.data);
+});
 
+app.post('/sessions/:id/fork', (c) => forkSessionResponse(c, c.req.param('id')));
+
+async function forkSessionResponse(c: Context, sessionId: string, bounded?: BoundedFork) {
   try {
-    const id = await sessionManager.forkSession(sessionId);
+    const id = await sessionManager.forkSession(sessionId, bounded);
     if (!id) {
       return c.json({ error: 'Session not found' }, 404);
     }
@@ -292,7 +300,7 @@ app.post('/sessions/:id/fork', async (c) => {
     console.error('Error forking session:', error);
     return c.json({ error: error.message || 'Failed to fork session' }, 500);
   }
-});
+}
 
 // Pre-resume a session's CLI before its next message (the host asks when a
 // person starts typing into the session), so the send skips the CLI spawn and

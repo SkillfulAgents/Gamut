@@ -28,3 +28,21 @@ export function isHiddenAutomatedSession(meta: SessionMetadata | null | undefine
 export function isAgentIntegrationSession(meta: SessionMetadata | null | undefined): boolean {
   return !!(meta?.isAgentIntegrationSession || meta?.agentIntegrationId || meta?.isChatIntegrationSession || meta?.chatIntegrationId)
 }
+
+/**
+ * A thread: a child session reached only through its parent's thread panel.
+ * It is interactive (it notifies, and keeps its stream like any chat), so it
+ * is not a hidden automation; it is only left out of what lists sessions.
+ */
+export function isThreadSession(meta: SessionMetadata | null | undefined): boolean {
+  return !!meta?.thread
+}
+
+/**
+ * True when no session list shows the session: a hidden automation, or a
+ * thread. Signals raised on the agent for its sessions (the unread dot, the
+ * notification preview) skip these too, as they point at a list row.
+ */
+export function isHiddenFromSessionLists(meta: SessionMetadata | null | undefined): boolean {
+  return isThreadSession(meta) || isHiddenAutomatedSession(meta)
+}

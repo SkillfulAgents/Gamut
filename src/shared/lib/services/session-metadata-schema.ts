@@ -57,6 +57,11 @@ const slashCommandInfoSchema = z
 
 export const slashCommandListSchema = z.array(slashCommandInfoSchema)
 
+export const sessionThreadSchema = z.object({
+  parentSessionId: z.string().min(1),
+  anchorMessageUuid: z.string().min(1),
+})
+
 export const sessionMetadataSchema = z
   .object({
     name: z.string().optional(),
@@ -120,6 +125,8 @@ export const sessionMetadataSchema = z
     // Fork lineage: the session this one was copied from. Provenance only —
     // a fork is a normal user session, never hidden as automated.
     forkedFromSessionId: z.string().optional(),
+    // A thread on one message of the parent session: hidden from session lists.
+    thread: sessionThreadSchema.optional(),
   })
   .loose()
 

@@ -9,7 +9,7 @@ import type { HealthCheckResult } from '@shared/lib/container/types'
 import type { NotMountedVolume } from '@shared/lib/types/mount'
 import type { RuntimeOptions, StoredRuntimeOptions } from '@shared/lib/container/runtime-options'
 import type { ProviderErrorPresentation } from '@shared/lib/llm-provider/error-presentation'
-import type { SessionOrigin, SessionUsage } from '@shared/lib/types/agent'
+import type { SessionOrigin, SessionThread, SessionUsage } from '@shared/lib/types/agent'
 import type { ApiAgentWidget } from '@shared/lib/widgets/widget-schema'
 import type { UnansweredReason } from '@shared/lib/tools/types'
 import type { IntegrationMessageDisplay } from '@shared/lib/agent-integrations/message-display-schema'
@@ -164,6 +164,31 @@ export interface ApiWaitedOnSession {
 }
 
 /**
+ * A thread of a session, as `GET /api/agents/:id/sessions/:sessionId/threads`
+ * lists it under `threads`, newest activity first. A thread is a session:
+ * `id` takes every ordinary session route (messages, stream, rename, delete).
+ */
+export interface ApiSessionThread {
+  id: string
+  /** The parent's message the thread is about, by the id the message list shows it under. */
+  anchorMessageUuid: string
+  name: string
+  createdAt: Date
+  lastActivityAt: Date
+  isActive: boolean
+  isAwaitingInput: boolean
+  /** The viewer has an unread notification in the thread, or marked it unread. */
+  hasUnread: boolean
+}
+
+/** What `POST /api/agents/:id/sessions/:sessionId/threads` answers with (201). */
+export interface ApiCreatedSessionThread {
+  id: string
+  anchorMessageUuid: string
+  name: string
+}
+
+/**
  * Session response from API
  */
 export interface ApiSession extends RuntimeOptions {
@@ -197,6 +222,11 @@ export interface ApiSession extends RuntimeOptions {
   // parent's metadata on the single-session GET; undefined when the parent is gone.
   forkedFromSessionId?: string
   forkedFromSessionName?: string
+  /**
+   * Present when the session is a thread: the session and the message it is
+   * about. On the single-session read only; no session list holds a thread.
+   */
+  thread?: SessionThread
   // The inherited RuntimeOptions are the last ones used on this session; they
   // seed the composer selector.
   // Present when the session has a pending scheduled wake (long sleep):

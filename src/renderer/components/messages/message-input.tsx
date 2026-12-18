@@ -14,6 +14,7 @@ import { VoiceModeButton } from '@renderer/components/ui/voice-mode-button'
 import { VoiceModeComposer } from './voice-mode-composer'
 import { AnimatedHeight } from './animated-height'
 import { useCreateSession, useSession, useSessions } from '@renderer/hooks/use-sessions'
+import { useCreateThread } from '@renderer/hooks/use-session-threads'
 import { useRenameUntitledAgent } from '@renderer/hooks/use-rename-untitled-agent'
 import { UNTITLED_AGENT_NAME } from '@renderer/lib/untitled-agent'
 import { useIsMobile } from '@renderer/hooks/use-mobile'
@@ -56,6 +57,12 @@ interface MessageInputProps {
   sessionId: string | null
   /** Hands a new session to the shell for navigation and its optimistic message. */
   onSessionCreated?: PendingMessagesContextValue['onSessionCreated']
+  /**
+   * With no session yet, the first message starts a thread on this message of
+   * the parent session instead of a session of its own. It is shown at once
+   * (`onMessageSent`), then the thread is created and the message sent to it.
+   */
+  thread?: { parentSessionId: string; anchorMessageUuid: string }
   agentSlug: string
   /** Called right before the POST so the caller can show the optimistic copy. `queued` is true when the agent is mid-turn. */
   onMessageSent?: (content: string, localId: string, queued: boolean) => void
@@ -96,11 +103,13 @@ function spaceInterruptsVoice(event: KeyboardEvent, frame: HTMLElement | null): 
   return target.closest('button, input, textarea, select, a[href], [role="button"]') === null
 }
 
-export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessageSent, onMessageUuidAssigned, onMessageFailed, initialRuntimeOptions, registerDraftHandOver, suspended = false, inputRequests, onNotifiesOnlyChange }: MessageInputProps) {
+export function MessageInput({ sessionId, agentSlug, onSessionCreated, thread, onMessageSent, onMessageUuidAssigned, onMessageFailed, initialRuntimeOptions, registerDraftHandOver, suspended = false, inputRequests, onNotifiesOnlyChange }: MessageInputProps) {
   useRenderTracker('MessageInput')
   const isMobile = useIsMobile()
   const { data: voiceAgent } = useAgent(agentSlug)
-  const { data: sessions } = useSessions(sessionId ? null : agentSlug)
+  // The thread this composer's first message creates; none once it has its session.
+  const newThread = sessionId ? undefined : thread
+  const { data: sessions } = useSessions(sessionId || newThread ? null : agentSlug)
   const createSession = useCreateSession({ agentRuntimeErrorsShownInline: true })
   const renameUntitledAgent = useRenameUntitledAgent()
   const { canUseAgent, isAuthMode } = useUser()
@@ -111,7 +120,9 @@ export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessage
   const { data: agentPrefs, isFetched: agentPrefsFetched } = useAgentPreferences(agentSlug)
   // Where what is unsent here is kept: the text, the files, the model picks.
   // A new session's own key becomes the session's once its first message creates it.
-  const draftKey = sessionId ? sessionDraftKey(sessionId) : newSessionDraftKey(agentSlug)
+  const draftKey = sessionId ? sessionDraftKey(sessionId)
+    : newThread ? sessionDraftKey(`thread:${newThread.parentSessionId}:${newThread.anchorMessageUuid}`)
+    : newSessionDraftKey(agentSlug)
   const composerOptions = useComposerOptions({
     initial: initialRuntimeOptions,
     sessionId: sessionId ?? undefined,
@@ -182,8 +193,11 @@ export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessage
     else onSessionCreated(session.id, content, session.initialMessageUuid)
     if (shouldRename) renameUntitledAgent.mutate({ slug: agentSlug, prompt: content })
   }, [onSessionCreated, voiceAgent?.name, sessions, createSession, agentSlug, composerOptions, renameUntitledAgent])
-  const isSending = sessionId ? sendMessage.isPending : createSession.isPending
-  const sendError = sessionId ? sendMessage.error : createSession.error
+  const createThread = useCreateThread()
+  // Kept for a retry: a send that failed after its thread was created must not create another.
+  const createdThreadId = useRef<string | null>(null)
+  const isSending = sessionId ? sendMessage.isPending : newThread ? createThread.isPending || sendMessage.isPending : createSession.isPending
+  const sendError = sessionId || newThread ? sendMessage.error : createSession.error
 
   const composer = useMessageComposer({
     agentSlug,
@@ -196,7 +210,7 @@ export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessage
       [uploadFolder, sessionId, agentSlug]
     ),
     onSubmit: useCallback(async (content: string, { silent }: { silent: boolean }) => {
-      if (!sessionId) return createFirstTurn(content)
+      if (!sessionId && !newThread) return createFirstTurn(content)
       // Local correlation id for the optimistic copy; the server-assigned
       // message uuid arrives with the POST response (the server always
       // generates it — a client-chosen id could forge attribution).
@@ -213,9 +227,12 @@ export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessage
       const runtimeOptions = queued || silent ? {} : composerOptions.toRuntimeOptions()
       onMessageSent?.(content, localId, queued)
       let credentialSource: string | undefined
+      let sentTo = sessionId
       try {
+        // A thread's first message: the pending copy is already showing, so the thread is created behind it.
+        sentTo ??= createdThreadId.current ??= (await createThread.mutateAsync({ agentSlug, ...newThread! })).id
         const result = await sendMessage.mutateAsync({
-          sessionId,
+          sessionId: sentTo,
           agentSlug,
           content,
           ...runtimeOptions,
@@ -230,6 +247,7 @@ export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessage
         // a peer's turn, background-task flag), and a mismatch otherwise strands
         // the ghost — a server-queued message is re-id'd by the CLI, so it never
         // matches our uuid and never materializes.
+        if (!sessionId) onSessionCreated?.(sentTo, content, result.uuid)
         onMessageUuidAssigned?.(localId, result.uuid, result.queued)
         credentialSource = result.credentialSource
       } catch (error) {
@@ -238,14 +256,14 @@ export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessage
       }
       track('message_sent', {
         origin: 'user', input_mode: inputMode,
-        session_id: sessionId, credential_source: credentialSource ?? 'unknown',
+        session_id: sentTo, credential_source: credentialSource ?? 'unknown',
         notify_only: silent,
       })
-    }, [createFirstTurn, onMessageSent, onMessageUuidAssigned, onMessageFailed, sendMessage, sessionId, agentSlug, track, composerOptions, isActive, isWaitingBackground]),
+    }, [createFirstTurn, onMessageSent, onMessageUuidAssigned, onMessageFailed, onSessionCreated, sendMessage, createThread, newThread, sessionId, agentSlug, track, composerOptions, isActive, isWaitingBackground]),
     submitDisabled: isSending || isOffline || !isRuntimeReady || isViewOnly,
-    keepMessageUntilComplete: !sessionId,
+    keepMessageUntilComplete: !sessionId && !newThread,
     draftKey,
-    silentSends: !!sessionId,
+    silentSends: !!sessionId || !!newThread,
   })
   const notifiesOnly = sessionId ? silentOpener(composer.message) : null
   const notifiesOnlyLabel = notifiesOnly?.label ?? null
@@ -716,8 +734,9 @@ export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessage
               size="compact"
               onSend={() => { if (composer.canSubmit) void composer.handleSubmit({ preventDefault() {} }) }}
             />
-            {/* Not mid-dictation: that mic and socket would stay open under voice mode's own. */}
-            <VoiceModeButton onClick={enterVoiceMode} disabled={isDisabled || composer.voiceInput.isRecording || composer.voiceInput.isConnecting} className="h-7 w-7" />
+            {/* Not mid-dictation: that mic and socket would stay open under voice mode's own.
+                Not before a thread's first message: entering creates a session of its own, not the thread. */}
+            <VoiceModeButton onClick={enterVoiceMode} disabled={isDisabled || !!newThread || composer.voiceInput.isRecording || composer.voiceInput.isConnecting} className="h-7 w-7" />
             <ComposerActionButton
               isActive={isActive}
               isWaitingBackground={isWaitingBackground}

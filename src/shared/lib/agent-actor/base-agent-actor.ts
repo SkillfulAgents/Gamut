@@ -23,6 +23,8 @@ import { background } from '@shared/lib/background'
 import { createMemoryOps } from './memory-ops'
 import { matchesTranscriptQuery } from './transcript-query'
 import { findDeliveredFile, readTranscriptView } from '@shared/lib/services/x-agent-transcript-view'
+import { findThreadForkBoundary } from '@shared/lib/services/thread-fork-boundary'
+import { isThreadSession } from '@shared/lib/services/session-visibility'
 import { createSessionDelivery, notAcceptedError, type SessionDelivery } from './delivery'
 import { MessageNotAcceptedError } from '@shared/lib/container/message-dispatch-error'
 import { createAgentState, releaseAgentState, releaseSessionState, settleStoppedSession, type AgentState, type AgentStateHooks } from './agent-state'
@@ -400,11 +402,15 @@ function createSessionOps(
       await sessionService.updateSessionName(store, sessionId, name)
       live.emit(sessionId, { type: 'session_updated' })
       host.send('global', { type: 'session_updated', sessionId, agentSlug: slug })
+      live.notifyThreadParent(sessionId)
     },
     delete: (sessionId) => live.inDeliveryTurn(sessionId, async () => {
       if (!(await release(sessionId))) throw new Error(`Container did not drop session ${sessionId}`)
+      // Read before the delete takes the entry that names the parent.
+      const thread = (await sessionService.getSessionMetadata(store, sessionId))?.thread
       const deleted = await sessionService.deleteSession(store, sessionId)
       await forget(sessionId)
+      if (thread) live.emit(thread.parentSessionId, { type: 'threads_updated' })
       return deleted
     }),
     // Activity is checked right before each release, since the ones before it wait on the container.
@@ -444,6 +450,7 @@ function createSessionOps(
     byWebhookTrigger: (triggerId) => sessionService.getSessionsByWebhookTrigger(store, triggerId),
     forScheduledExecution: (taskId, executionAt) =>
       sessionService.getSessionForScheduledExecution(store, taskId, executionAt),
+    threads: (parentSessionId) => sessionService.listThreadSessions(store, parentSessionId),
     recordActivity: async (...args) => recordSessionActivity(store, ...args),
     recordRuntime: async (sessionId, runtime) => live.recordRuntime(sessionId, runtime),
 
@@ -460,7 +467,7 @@ function createSessionOps(
         throw error instanceof MessageNotAcceptedError ? notAcceptedError(error) : error
       }),
     start: (request) => delivery.start(request),
-    fork: async (sessionId) => (await client()).forkSession(sessionId),
+    fork: async (sessionId, bounded) => (await client()).forkSession(sessionId, bounded),
     deleteLive: async (sessionId) => (await client()).deleteSession(sessionId),
     warm: async (sessionId) => (await client()).warmSession(sessionId),
 
@@ -506,6 +513,9 @@ function createMessageOps(
 ): MessageOps {
   const client = async () => state.runtime().getClient()
   const live = state.sessions
+  // A thread's reads leave out what its fork copied from the parent; its index entry says it is one.
+  const threadReads = async (sessionId: string) =>
+    isThreadSession(await sessionService.getSessionMetadata(store, sessionId)) ? { thread: true } : {}
   return {
     deliver: (request) => delivery.deliver(request),
     // A message held while the session recovers never reached the container.
@@ -523,14 +533,18 @@ function createMessageOps(
       readTranscriptView(sessionService.streamSessionMessagesWithCompact(store, sessionId), opts),
     findDeliveredFile: (sessionId, deliveryId) =>
       findDeliveredFile(sessionService.streamSessionMessagesWithCompact(store, sessionId), deliveryId),
+    threadForkBoundary: (sessionId, anchorMessageUuid) =>
+      findThreadForkBoundary(sessionService.streamSessionMessagesWithCompact(store, sessionId), anchorMessageUuid, {
+        sessionIsRunning: live.isActive(sessionId),
+      }),
     page: async (sessionId, { subagent, ...opts }) =>
       subagent
         ? sessionService.getTranscriptMessagesPage(store, await transcripts.subagentTranscriptFile(store, sessionId, subagent), opts)
-        : sessionService.getSessionMessagesPage(store, sessionId, opts),
+        : sessionService.getSessionMessagesPage(store, sessionId, { ...opts, ...(await threadReads(sessionId)) }),
     delta: async (sessionId, { subagent, ...opts }) =>
       subagent
         ? sessionService.getTranscriptMessagesDelta(store, await transcripts.subagentTranscriptFile(store, sessionId, subagent), opts)
-        : sessionService.getSessionMessagesDelta(store, sessionId, opts),
+        : sessionService.getSessionMessagesDelta(store, sessionId, { ...opts, ...(await threadReads(sessionId)) }),
     findLastEntry: (sessionId, query, options) =>
       sessionService.findLastSessionEntry(store, sessionId, matchesTranscriptQuery(query), options),
     remove: (sessionId, messageUuid) => sessionService.removeMessage(store, sessionId, messageUuid),

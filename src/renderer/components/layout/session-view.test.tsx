@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   commentsEnabled: [] as Array<boolean | undefined>,
   search: {} as Record<string, unknown>,
   chatColumnProps: undefined as undefined | { messageTarget?: { id: string; onSettled: (outcome: string) => void } },
+  threadProps: [] as Array<{ agentSlug: string; sessionId: string | null; canReply: boolean }>,
 }))
 
 vi.mock('@tanstack/react-router', () => ({
@@ -70,6 +71,12 @@ vi.mock('./session-chat-column', () => ({
 vi.mock('@renderer/context/file-preview-context', () => ({
   FilePreviewProvider: ({ children, commentsEnabled }: { children: ReactNode; commentsEnabled?: boolean }) => {
     mocks.commentsEnabled.push(commentsEnabled)
+    return children
+  },
+}))
+vi.mock('@renderer/context/thread-context', () => ({
+  ThreadProvider: ({ children, ...props }: { children: ReactNode; agentSlug: string; sessionId: string | null; canReply: boolean }) => {
+    mocks.threadProps.push(props)
     return children
   },
 }))
@@ -187,5 +194,25 @@ describe('SessionView mention landing', () => {
     mocks.search = {}
     render(<SessionView agentSlug="target-agent" sessionId="x-session" />)
     expect(mocks.chatColumnProps?.messageTarget).toBeUndefined()
+  })
+})
+
+describe('SessionView threads', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.session = {}
+    mocks.canUseAgent = true
+    mocks.threadProps = []
+  })
+
+  it('offers the session\'s threads around its chat, with replies for whoever can use the agent', () => {
+    render(<SessionView agentSlug="target-agent" sessionId="s1" />)
+    expect(mocks.threadProps.at(-1)).toEqual({ agentSlug: 'target-agent', sessionId: 's1', canReply: true })
+  })
+
+  it('lets a viewer read threads but not reply', () => {
+    mocks.canUseAgent = false
+    render(<SessionView agentSlug="target-agent" sessionId="s1" />)
+    expect(mocks.threadProps.at(-1)).toMatchObject({ canReply: false })
   })
 })

@@ -231,6 +231,17 @@ export function describeSessionIndexStorageContract(
         expect((await storage.findByMeta('webhookTriggerId', 'task-a')).map((entry) => entry.sessionId)).toEqual(['hook'])
         expect(await storage.findByMeta('webhookTriggerId', 'nothing')).toEqual([])
       })
+
+      it('answers the threads of a parent session', async () => {
+        await storage.update('parent', () => ({ name: 'Parent' }))
+        await storage.update('thread-1', () => ({ thread: { parentSessionId: 'parent', anchorMessageUuid: 'm1' } }))
+        await storage.update('thread-2', () => ({ thread: { parentSessionId: 'parent', anchorMessageUuid: 'm2' } }))
+        await storage.update('elsewhere', () => ({ thread: { parentSessionId: 'other', anchorMessageUuid: 'm1' } }))
+
+        expect(byId(await storage.findByMeta('thread.parentSessionId', 'parent')).map((entry) => entry.sessionId))
+          .toEqual(['thread-1', 'thread-2'])
+        expect(await storage.findByMeta('thread.parentSessionId', 'thread-1')).toEqual([])
+      })
     })
 
     describe('delete', () => {

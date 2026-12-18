@@ -19,9 +19,14 @@ import { closeWaitsOf } from './x-agent/wait-notices'
  * The actor's delete is the authority for existence: it removes the
  * transcript and/or a lingering index entry and answers false only when
  * neither existed, in which case nothing else is touched.
+ *
+ * A session takes its threads with it, each deleted first and the same way:
+ * no list shows a thread, so one left behind could never be found or removed.
  */
 export async function deleteSessionAndRecords(agentSlug: string, sessionId: string): Promise<boolean> {
-  if (!(await (await agents.require(agentSlug)).sessions.delete(sessionId))) return false
+  const { sessions } = await agents.require(agentSlug)
+  for (const thread of await sessions.threads(sessionId)) await deleteSessionAndRecords(agentSlug, thread.id)
+  if (!(await sessions.delete(sessionId))) return false
 
   // Its own waits go, and a session waiting on it hears that it was deleted.
   await closeWaitsOf(agentSlug, sessionId).catch((error) => {

@@ -1,4 +1,4 @@
-import { forkEntrySchema } from './transcript-entry-schema';
+import { forkEntrySchema, forkStampSchema } from './transcript-entry-schema';
 
 /**
  * The SDK's forkSession stamps the fork's last copied line with the fork time.
@@ -23,4 +23,26 @@ export function restoreSourceTimestamps(source: string, fork: string): string {
     if (!timestamp || timestamp === entry.data.timestamp) return line;
     return JSON.stringify({ ...raw, timestamp });
   }).join('\n');
+}
+
+/**
+ * A bounded fork must end on the requested source message, whatever a later
+ * SDK does with `upToMessageId`: the last line the SDK copied is that message.
+ * The lines it adds after the copies (a title, tool and data-flow records)
+ * carry no stamp and are passed over, so a new kind of record does not fail
+ * the fork; a copied line past the message does.
+ */
+export function verifyForkBoundary(fork: string, sessionId: string, messageUuid: string): void {
+  const lines = fork.trimEnd().split('\n');
+  for (let i = lines.length - 1; i >= 0; i--) {
+    let raw: unknown;
+    try { raw = JSON.parse(lines[i]); } catch { break; }
+    const line = forkStampSchema.safeParse(raw);
+    if (!line.success) break;
+    const from = line.data.forkedFrom;
+    if (!from) continue;
+    if (line.data.type === 'assistant' && from.sessionId === sessionId && from.messageUuid === messageUuid) return;
+    break;
+  }
+  throw new Error('The fork does not end at the requested message');
 }

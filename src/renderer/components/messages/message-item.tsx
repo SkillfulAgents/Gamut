@@ -11,6 +11,7 @@ import { WorkflowResultCard } from './workflow-result-card'
 import { DashboardCommentContext } from './dashboard-comment-context'
 import { parseTaskNotifications } from '@shared/lib/utils/task-notifications'
 import { MessageContextMenu } from './message-context-menu'
+import { ThreadMessageActions } from '@renderer/components/threads/thread-message-actions'
 import { MessageErrorBoundary } from './message-error-boundary'
 import { parseUserMessageParts } from '@shared/lib/utils/user-message-parts'
 import { classifyUserMessage } from './user-message-kinds'
@@ -355,7 +356,8 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
       {/* Message content */}
       <div
         className={cn(
-          'flex-1 max-w-[80%] min-w-0 flex flex-col gap-2',
+          // `relative`: the thread Reply action floats under this column without taking space.
+          'relative flex-1 max-w-[80%] min-w-0 flex flex-col gap-2',
           isUser && 'items-end'
         )}
       >
@@ -530,6 +532,13 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
             </div>
           )}
         </SenderAvatarGroup>
+
+        {/* Threads on this message, and Reply to start one: for a persisted message with a bubble
+            (no ghost, which has no session; no row still being written). Older messages keep it
+            while the agent works on a new turn: a thread is how to ask about one meanwhile. */}
+        {sessionId && showMessageBubble && !bareUserRender && !isProviderErrorMessage && !isStreaming && !isStreamingRow && (
+          <ThreadMessageActions message={message} />
+        )}
 
         {/* A notify-only message: the agent did not run for it (who it reached is
             the tooltip, as under the composer). Under the bubble's edge, outside

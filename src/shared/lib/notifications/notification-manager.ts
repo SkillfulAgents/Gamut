@@ -182,6 +182,8 @@ class NotificationManager {
           ? await body.resolve()
           : body.fallback
 
+    const navigatePath = await this.navigatePathOf(agentSlug, sessionId)
+
     // One row each for the people it is addressed to, so each reads it alone;
     // one shared row when it is for everyone. One failed write costs only its
     // own person; the first failure is still the caller's.
@@ -189,7 +191,7 @@ class NotificationManager {
     for (const recipientUserId of audience ?? [undefined]) {
       try {
         await this.notifyOne({
-          type, sessionId, agentSlug, title, body: resolvedBody, actions, actionContext,
+          type, sessionId, agentSlug, title, body: resolvedBody, actions, actionContext, navigatePath,
           recipientUserId, messageUuid: recipient?.messageUuid,
         })
       } catch (error) {
@@ -201,6 +203,24 @@ class NotificationManager {
     if (failures.length > 0) throw failures[0]
   }
 
+  /**
+   * Where a click on a session's notification lands: the session, or, for a
+   * thread, its parent with the thread open. No session list holds a thread,
+   * so its own page would open with nothing around it.
+   */
+  private async navigatePathOf(agentSlug: string, sessionId: string): Promise<string> {
+    const sessionPath = (id: string) => `/agents/${encodeURIComponent(agentSlug)}/sessions/${encodeURIComponent(id)}`
+    try {
+      const thread = (await (await agents.require(agentSlug)).sessions.metadata(sessionId))?.thread
+      if (thread) return `${sessionPath(thread.parentSessionId)}?thread=${encodeURIComponent(sessionId)}`
+    } catch (error) {
+      // The session's own page still shows the thread's messages.
+      console.error('[NotificationManager] Failed to read where a notification should land:', error)
+      captureException(error, { level: 'warning', tags: { area: 'notifications', op: 'navigate-path' }, extra: { agentSlug, sessionId } })
+    }
+    return sessionPath(sessionId)
+  }
+
   /** One inbox row (for badge/dropdown history), handed to every channel. */
   private async notifyOne(params: {
     type: NotificationType
@@ -208,12 +228,13 @@ class NotificationManager {
     agentSlug: string
     title: string
     body: string
+    navigatePath: string
     actions?: Array<{ text: string }>
     actionContext?: Record<string, unknown>
     recipientUserId?: string
     messageUuid?: string
   }): Promise<void> {
-    const { type, sessionId, agentSlug, title, body, actions, actionContext, recipientUserId, messageUuid } = params
+    const { type, sessionId, agentSlug, title, body, navigatePath, actions, actionContext, recipientUserId, messageUuid } = params
     const notificationId = await createNotification({
       type,
       sessionId,
@@ -239,7 +260,7 @@ class NotificationManager {
       agentSlug,
       title,
       body,
-      navigatePath: `/agents/${encodeURIComponent(agentSlug)}/sessions/${encodeURIComponent(sessionId)}`,
+      navigatePath,
       ...(actions ? { actions } : {}),
       ...(stampedActionContext ? { actionContext: stampedActionContext } : {}),
       ...(recipientUserId ? { recipientUserId } : {}),

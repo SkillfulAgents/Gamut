@@ -25,7 +25,9 @@ export function createInMemorySessionIndexStorage(): SessionIndexStorage {
     },
     list: async () => [...entries.values()].map(copy),
     findByMeta: async (field, value) =>
-      [...entries.values()].filter((entry) => entry.meta?.[field] === value).map(copy),
+      [...entries.values()]
+        .filter((entry) => (field === 'thread.parentSessionId' ? entry.meta?.thread?.parentSessionId : entry.meta?.[field]) === value)
+        .map(copy),
     update: async (sessionId, mutate) => {
       const current = entries.get(sessionId)
       const next = mutate(current ? copy(current) : null)

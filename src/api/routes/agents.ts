@@ -38,6 +38,7 @@ import accountReauth from './account-reauth'
 import mcpReauth from './mcp-reauth'
 import { agentMemoryRoutes } from './agent-memories'
 import { agentAutoModelRoutes } from './agent-auto-model'
+import { sessionThreadRoutes } from './session-threads'
 import { agentBrowserAccountRoutes, sharedAgentRefusal } from './browser-accounts'
 import { getLlmPolyfillJs } from '../llm-polyfill'
 import { getDashboardInspectorJs } from '../dashboard-inspector'
@@ -274,7 +275,7 @@ import { notificationManager } from '@shared/lib/notifications/notification-mana
 import { markSessionUnread, clearSessionUnread, getSessionIdsMarkedUnread, getSessionIdsMarkedUnreadByAgents } from '@shared/lib/services/session-unread-service'
 import { deleteSessionAndRecords } from '@shared/lib/services/session-deletion'
 import { annotateMessageAuthors } from '@shared/lib/services/message-author-annotation-service'
-import { isHiddenAutomatedSession } from '@shared/lib/services/session-visibility'
+import { isHiddenAutomatedSession, isHiddenFromSessionLists, isThreadSession } from '@shared/lib/services/session-visibility'
 import { withSessionStatus } from '@shared/lib/session-status'
 import { getInboundXAgentDetails } from '@shared/lib/services/inbound-x-agent-service'
 import { isValidApiScope } from '@shared/lib/proxy/scope-matcher'
@@ -642,8 +643,9 @@ function attentionSessionCountsOutsideLatest(
   // An ID absent from the visible snapshot is either confirmed-hidden or
   // unresolved (for example a just-created or stale attention source). Only a
   // metadata-confirmed hidden automation is safe to ignore. Unknown ordinary
-  // and promoted sessions conservatively count as outside.
-  return !isHiddenAutomatedSession(sessionMetadata[sessionId])
+  // and promoted sessions conservatively count as outside. A thread is
+  // hidden too: its attention shows on its parent's thread list.
+  return !isHiddenFromSessionLists(sessionMetadata[sessionId])
 }
 
 async function getAttentionOutsideLatest(
@@ -2595,12 +2597,14 @@ agents.get('/:id/sessions/:sessionId/messages', AgentRead(), async (c) => {
       )
     }
 
-    const messages = await actor.messages.withCompact(sessionId)
+    const [messages, metadata] = await Promise.all([actor.messages.withCompact(sessionId), actor.sessions.metadata(sessionId)])
     // The legacy full read above predates abort support (reworked wholesale by
     // the streaming-page follow-up); at least skip transform + serialization
     // when the client is already gone.
     c.req.raw.signal.throwIfAborted()
-    const filtered = messages.filter((m) => !('isMeta' in m && m.isMeta))
+    // A thread shows only what was said in it, here as in its pages.
+    const inThread = isThreadSession(metadata)
+    const filtered = messages.filter((m) => !('isMeta' in m && m.isMeta) && !(inThread && m.forkedFrom))
     const transformed = transformMessages(filtered)
     // Provider errors, interrupted subagents, open tool calls, then cards and
     // senders: the whole transcript is here, so the author rows are read by
@@ -3142,6 +3146,7 @@ agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
       widgetRepairSlug: metadata?.widgetRepairSlug,
       forkedFromSessionId: metadata?.forkedFromSessionId,
       forkedFromSessionName: forkSource?.name,
+      thread: metadata?.thread,
       effort: metadata?.effort,
       speed: metadata?.speed,
       model: effective?.model ?? metadata?.model,
@@ -8310,6 +8315,7 @@ agents.route('/', mcpReauth)
 agents.route('/', agentMemoryRoutes)
 agents.route('/', agentAutoModelRoutes)
 agents.route('/', agentBrowserAccountRoutes)
+agents.route('/', sessionThreadRoutes)
 
 // POST /api/agents/:id/reauth-request/:requestId/dismiss - Give up on a parked
 // re-authentication card.

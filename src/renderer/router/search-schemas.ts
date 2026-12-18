@@ -91,9 +91,11 @@ export const notificationsSearchSchema = z.object({
   filter: notificationFilterSchema.optional().catch(undefined),
 })
 
-// The message a session opens on (a mention's click target).
+// The message a session opens on (a mention's click target), and the thread
+// its drawer opens on (a notification for a thread links to its parent session).
 export const sessionSearchSchema = z.object({
   message: z.string().min(1).max(64).optional().catch(undefined),
+  thread: z.string().min(1).max(64).optional().catch(undefined),
 })
 
 const arrivalParams = Object.fromEntries(

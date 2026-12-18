@@ -2,6 +2,7 @@ import { SessionChatColumn } from './session-chat-column'
 import { pickRuntimeOptions } from '@shared/lib/container/runtime-options'
 import { IntegrationSetupDialogHost } from '@shared/lib/tools/request-integration-setup/setup-dialog-host'
 import { FilePreviewProvider } from '@renderer/context/file-preview-context'
+import { ThreadProvider } from '@renderer/context/thread-context'
 import { WorkflowProvider } from '@renderer/context/workflow-context'
 import { ContentCanvas } from './content-shell'
 import { useCallback, useEffect, useMemo } from 'react'
@@ -127,6 +128,7 @@ export function SessionView({ agentSlug, sessionId, onSessionCreated: handleSess
 
       <FilePreviewProvider rememberTabs sessionAgentSlug={agentSlug} commentsEnabled={!isViewOnly}>
         <WorkflowProvider>
+          <ThreadProvider agentSlug={agentSlug} sessionId={sessionId} canReply={!isViewOnly}>
           <div className="flex-1 flex flex-col min-h-0">
             {sessionId && <SessionSearchBar search={search} />}
             <SessionChatColumn
@@ -151,6 +153,7 @@ export function SessionView({ agentSlug, sessionId, onSessionCreated: handleSess
               messageTarget={messageTarget}
             />
           </div>
+          </ThreadProvider>
         </WorkflowProvider>
       </FilePreviewProvider>
     </IntegrationSetupDialogHost>
