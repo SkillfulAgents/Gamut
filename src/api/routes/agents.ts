@@ -1410,11 +1410,14 @@ async function createOwnerAclOrRollback(c: Context, agentSlug: string) {
  * Name a session opened by a system notice (voice mode started from the
  * agent home) from the first message a person sends to it. The notice must
  * not name the session; the agent remembers which sessions wait for this
- * (`sessions.deferNaming`).
+ * (`sessions.deferNaming`). A thread waits the same way, for its first reply.
  */
 async function nameSessionFromFirstHumanMessage(actor: AgentOperations, sessionId: string, message: string, agentName: string): Promise<void> {
   if (isSystemMessageText(message) || !(await actor.sessions.takeDeferredNaming(sessionId))) return
-  background(generateAndUpdateSessionNameAsync(actor.slug, sessionId, message, agentName).catch(console.error), { name: 'agents-route.generate-session-name' })
+  // A thread has gone by the message it is on until now: its title is made from that message and this reply.
+  const metadata = await actor.sessions.metadata(sessionId)
+  const threadAbout = metadata?.thread ? metadata.name : undefined
+  background(generateAndUpdateSessionNameAsync(actor.slug, sessionId, message, agentName, threadAbout).catch(console.error), { name: 'agents-route.generate-session-name' })
 }
 
 // Generate session name using AI (fire and forget)
@@ -1422,7 +1425,8 @@ async function generateAndUpdateSessionNameAsync(
   agentSlug: string,
   sessionId: string,
   firstMessage: string,
-  agentName: string
+  agentName: string,
+  threadAbout?: string,
 ): Promise<void> {
   // Named from what the person wrote, without the notes that tell the agent who it tags, that it was
   // dictated, that it may use the computer, or what a dashboard comment was looking at.
@@ -1441,7 +1445,17 @@ async function generateAndUpdateSessionNameAsync(
         messages: [
           {
             role: 'user',
-            content: `Generate a short, descriptive session name (3-6 words max) for a conversation with an AI agent named "${agentName}". The first message in the conversation is:
+            content: threadAbout
+              ? `Generate a short, descriptive title (3-6 words max) for a side thread in a conversation with an AI agent named "${agentName}". The thread is about this message:
+
+"${threadAbout}"
+
+The first reply in the thread is:
+
+"${message}"
+
+Respond with ONLY the title, nothing else. No quotes, no explanation.`
+              : `Generate a short, descriptive session name (3-6 words max) for a conversation with an AI agent named "${agentName}". The first message in the conversation is:
 
 "${message}"
 
@@ -2992,7 +3006,12 @@ agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
       throw error
     }
     const queued = delivery.status !== 'sent' || delivery.queued
-    if (delivery.status === 'sent' && shouldQuery !== false) {
+    // A message written for people only names no session, except a thread: its
+    // first reply titles it, whether or not that reply is for the agent.
+    const peopleOnlyThread = delivery.status === 'sent' && shouldQuery === false
+      ? (await actor.sessions.metadata(sessionId))?.thread
+      : undefined
+    if (delivery.status === 'sent' && (shouldQuery !== false || peopleOnlyThread)) {
       await nameSessionFromFirstHumanMessage(actor, sessionId, text, agent.name)
     }
     if (mentions.teammates.length > 0) {
@@ -3001,11 +3020,8 @@ agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
     }
     // People talking in a thread start no turn and raise no notification: the
     // thread is marked unread for the others in it, and its parent's list reads again.
-    if (wroteAt && delivery.status === 'sent' && shouldQuery === false) {
-      const thread = (await actor.sessions.metadata(sessionId))?.thread
-      if (thread && await markThreadUnreadForOthers(agentSlug, sessionId, thread, getCurrentUserId(c))) {
-        await actor.messages.broadcastEvent(thread.parentSessionId, { type: 'threads_updated' })
-      }
+    if (wroteAt && peopleOnlyThread && await markThreadUnreadForOthers(agentSlug, sessionId, peopleOnlyThread, getCurrentUserId(c))) {
+      await actor.messages.broadcastEvent(peopleOnlyThread.parentSessionId, { type: 'threads_updated' })
     }
     return c.json({ success: true, uuid: messageUuid, queued, credentialSource: credentialSource(delivery.provider) }, 201)
   } catch (error) {

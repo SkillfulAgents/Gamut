@@ -3,6 +3,7 @@ import { formatChipMarker } from '@renderer/lib/chip-marker'
 import { chipAt, chipsToAgentText, draftFromAgentText, silentOpener, type ChipContext } from './composer-chips'
 import { secretMarker } from './secret-chip'
 import { appendDictationNote } from '@shared/lib/utils/dictation-note'
+import { THREAD_REFERENCE } from '@renderer/lib/thread-reference'
 
 const saved = (...envVars: string[]) => ({ secretEnvVars: new Set(envVars) })
 
@@ -13,6 +14,14 @@ describe('composer chips', () => {
       chip: { kind: 'secret', referent: 'GITHUB_TOKEN', label: 'GitHub Token | prod]' },
       length: marker.length,
     })
+  })
+
+  it('tells the agent which session a thread chip stands for, in a form the sent bubble reads back', () => {
+    const marker = formatChipMarker({ kind: 'thread', referent: 'session_17_ab-c', label: 'Launch "date" [draft]\nfor *legal*' })
+    const sent = chipsToAgentText(`${marker} can we lock this?`, {})
+
+    expect(sent).toMatch(/^\[Thread "Launch date draft for legal" - session session_17_ab-c: .*read-session\.py session_17_ab-c --since-fork\] can we lock this\?$/)
+    expect(THREAD_REFERENCE.exec(sent)?.slice(1)).toEqual(['Launch date draft for legal', 'session_17_ab-c'])
   })
 
   it('reads a marker at an offset and nothing before it', () => {

@@ -8,6 +8,7 @@ import { parseDictationNote } from '@shared/lib/utils/dictation-note'
 import { CHIP_MARKER, CHIP_MARKER_STICKY, chipFromMatch, formatChipMarker, type Chip } from '@renderer/lib/chip-marker'
 import { secretChip } from './secret-chip'
 import { agentChip, mentionTrigger, userChip } from './mention-chips'
+import { threadChip } from './thread-chip'
 
 /** Someone who can open the agent. */
 export interface ChipPerson {
@@ -108,7 +109,7 @@ export interface ComposerChipKind {
   opensSilently?: boolean
 }
 
-export const COMPOSER_CHIP_KINDS: readonly ComposerChipKind[] = [secretChip, userChip, agentChip]
+export const COMPOSER_CHIP_KINDS: readonly ComposerChipKind[] = [secretChip, userChip, agentChip, threadChip]
 
 /** What a trigger's picker receives. It shows at the caret while the query is typed. */
 export interface ChipPickerProps {
