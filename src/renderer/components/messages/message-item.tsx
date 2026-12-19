@@ -22,6 +22,8 @@ import { isPreviewableImage } from '@renderer/lib/file-types'
 import type { MarkdownProps } from '@renderer/components/ui/markdown'
 import { AgentMarkdown, type AgentMarkdownProps } from './agent-markdown'
 import { rehypeSentSecrets, SENT_SECRET_REFERENCE } from '@renderer/lib/rehype-sent-secrets'
+import { rehypeSentThreads } from '@renderer/lib/rehype-sent-threads'
+import { THREAD_REFERENCE } from '@renderer/lib/thread-reference'
 import { splitStreamingMarkdown } from '@shared/lib/split-streaming-markdown'
 import { isProviderFacingError } from '@shared/lib/types/api'
 import type { ApiMessage, ApiToolCall } from '@shared/lib/types/api'
@@ -94,11 +96,18 @@ export const MarkdownBlock = memo(function MarkdownBlock({ text, embeddedImageAl
   // compact stagger sequence.
   const batchStarts = batchStartsRef.current
   const hasSecrets = userMessage && SENT_SECRET_REFERENCE.test(text)
+  const hasThreads = userMessage && THREAD_REFERENCE.test(text)
   const rehypePlugins = useMemo<MarkdownProps['rehypePlugins']>(() => {
-    if (hasSecrets) return [[rehypeSentSecrets, { agentSlug }]]
+    // What a person sent is drawn with the chips it was written with.
+    if (hasSecrets || hasThreads) {
+      const sentChips: NonNullable<MarkdownProps['rehypePlugins']> = []
+      if (hasSecrets) sentChips.push([rehypeSentSecrets, { agentSlug }])
+      if (hasThreads) sentChips.push(rehypeSentThreads)
+      return sentChips
+    }
     const spokenWords = spokenPlugins(spoken, spokenOffset)
     return streaming ? [[rehypeStreamingWordReveal, { batchStarts }], ...(spokenWords ?? [])] : spokenWords
-  }, [hasSecrets, agentSlug, streaming, batchStarts, spoken, spokenOffset])
+  }, [hasSecrets, hasThreads, agentSlug, streaming, batchStarts, spoken, spokenOffset])
 
   return (
     <AgentMarkdown

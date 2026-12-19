@@ -15,6 +15,7 @@ import { useSession, useUpdateSessionName } from '@renderer/hooks/use-sessions'
 import { useSessionThreads } from '@renderer/hooks/use-session-threads'
 import { useModelSettings } from '@renderer/hooks/use-settings'
 import type { SessionThread } from '@renderer/hooks/session-threads-schema'
+import { ReplyInMain } from './reply-in-main'
 import { ThreadConversation } from './thread-conversation'
 
 /** What the drawer's Threads tab shows. Null is every thread of the session. */
@@ -157,6 +158,8 @@ export function ThreadPanel({ agentSlug, sessionId, target, openDetail }: TrayPa
           onOpen={(id) => openDetail({ view: 'thread', threadId: id })}
         />
       ) : (
+        <>
+        {canReply && thread && <ReplyInMain sessionId={sessionId} threadId={thread.id} title={thread.name} onShared={close} />}
         <ThreadConversation
           // The same conversation before and after its first reply creates the thread: the reply box keeps its focus.
           key={target.view === 'new' ? target.key : target.threadId}
@@ -177,6 +180,7 @@ export function ThreadPanel({ agentSlug, sessionId, target, openDetail }: TrayPa
           }}
           onRead={() => void threads.refetch()}
         />
+        </>
       )}
     </div>
   )

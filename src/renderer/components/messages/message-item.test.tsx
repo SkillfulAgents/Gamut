@@ -1256,6 +1256,18 @@ describe('MessageItem', () => {
       }
     })
 
+    it('draws a thread a sent message refers to as its chip, which opens the thread', () => {
+      const text = '[Thread "Launch date" - session child-1: a side conversation about one message of this session. Read it before you answer, with read-session.py child-1 --since-fork] can we lock this?'
+      render(<MessageItem message={createUserMessage({ content: { text } })} sessionId="s-1" agentSlug="agent-1" />)
+
+      const chip = screen.getByTestId('sent-thread-chip')
+      expect(chip).toHaveTextContent('Launch date')
+      expect(screen.getByTestId('message-user')).toHaveTextContent('can we lock this?')
+      expect(screen.getByTestId('message-user')).not.toHaveTextContent('read-session.py')
+      fireEvent.click(chip)
+      expect(mockThreads!.openThread).toHaveBeenCalledWith('child-1')
+    })
+
     it('keeps Reply on an earlier message while the agent works on a new turn', () => {
       render(<MessageItem message={createAssistantMessage()} sessionId="s-1" agentSlug="agent-1" isSessionActive />)
       expect(screen.getByTestId('reply-in-thread')).toBeInTheDocument()

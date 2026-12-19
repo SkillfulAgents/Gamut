@@ -422,6 +422,24 @@ describeWithPython('session-history helper scripts', () => {
       expect(out).toContain('a follow-up');
     });
 
+    it('leaves out what a fork copied from its source under --since-fork, which is how a thread is read', () => {
+      writeSession(
+        '55555555-aaaa',
+        userText('u1', 'draft the launch plan', { forkedFrom: { sessionId: 'parent', messageUuid: 'p1' } }) +
+          assistantText('a1', 'Here is the plan.').replace('{', '{"forkedFrom":{"sessionId":"parent","messageUuid":"p2"},') +
+          userText('u2', 'is Thursday realistic?') +
+          assistantText('a2', 'Yes, if legal signs off.')
+      );
+
+      const whole = run(READ, ['55555555-aaaa']);
+      expect(whole).toContain('draft the launch plan');
+      const own = run(READ, ['55555555-aaaa', '--since-fork']);
+      expect(own).not.toContain('draft the launch plan');
+      expect(own).not.toContain('Here is the plan.');
+      expect(own).toContain('is Thursday realistic?');
+      expect(own).toContain('Yes, if legal signs off.');
+    });
+
     it('hides subagent sidechain turns unless asked for them', () => {
       writeSession(
         '44444444-dddd',

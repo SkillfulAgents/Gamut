@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   session: undefined as { model?: string } | undefined,
   conversation: undefined as ComponentProps<typeof ThreadConversation> | undefined,
   closeTab: vi.fn(),
+  appendToDraft: vi.fn(),
   // What the tray's Threads tab holds now, which a callback from an earlier render cannot see in its props.
   trayTarget: null as ThreadTarget | null,
 }))
@@ -40,6 +41,7 @@ vi.mock('@renderer/context/user-context', () => ({ useUser: () => ({ canUseAgent
 vi.mock('@renderer/context/session-tray-context', () => ({
   useSessionTray: () => ({ snapshot: () => ({ tabs: [{ kind: 'utility', id: 'threads', key: 'threads-tab', target: mocks.trayTarget }] }), close: mocks.closeTab }),
 }))
+vi.mock('@renderer/context/drafts-context', () => ({ useDraftsStore: () => 'drafts', appendToSessionDraft: mocks.appendToDraft }))
 // The conversation is tested on its own. This stands in to show what the panel hands it.
 vi.mock('./thread-conversation', () => ({
   ThreadConversation: (props: ComponentProps<typeof ThreadConversation>) => {
@@ -232,7 +234,7 @@ describe('ThreadPanel', () => {
       expect(within(screen.getByTestId('thread-panel')).queryByRole('textbox', { name: 'Thread title' })).toBeNull()
     })
 
-    it('is read-only for a viewer: no rename, no new thread', () => {
+    it('is read-only for a viewer: no rename, no new thread, no Reply in main', () => {
       mocks.canUseAgent = false
       mocks.threads = [thread()]
       mocks.parentMessages = [anchor]
@@ -240,6 +242,17 @@ describe('ThreadPanel', () => {
       expect(mocks.conversation).toMatchObject({ threadId: 'child-1', canReply: false })
       expect(screen.queryByRole('button', { name: 'Rename thread' })).toBeNull()
       expect(newThread()).toBeNull()
+      expect(screen.queryByTestId('reply-in-main')).toBeNull()
+    })
+
+    it('brings the thread into the main chat: its chip goes in the session\'s message box and the drawer closes', async () => {
+      mocks.threads = [thread()]
+      mocks.parentMessages = [anchor]
+      renderPanel(target)
+
+      await userEvent.click(button('Reply in main'))
+      expect(mocks.appendToDraft).toHaveBeenCalledExactlyOnceWith('drafts', 'parent-1', '[[thread:child-1|About%20the%20invoice]]', { prepend: false })
+      expect(mocks.closeTab).toHaveBeenCalledWith('threads-tab')
     })
   })
 })

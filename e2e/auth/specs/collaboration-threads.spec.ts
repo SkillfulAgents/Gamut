@@ -325,3 +325,31 @@ test('a thread\'s own address opens its parent with the drawer on it, and the si
   const sessions = await (await page.request.get(`${shared.endpoint}/sessions`)).json() as Array<{ id: string }>
   expect(sessions.map((session) => session.id)).toEqual([shared.sessionId])
 })
+
+test('Reply in main puts the thread in the main message box, and the sent message opens the thread again', async ({ page, shareSession }) => {
+  test.setTimeout(90_000)
+  const shared = await shareSession('Wren')
+  const threadId = await shared.startThread('Legal wants one more day')
+  await openSession(page, shared, threadId)
+  const drawer = page.getByTestId('thread-panel')
+  await expect(drawer.getByTestId('thread-reply')).toHaveText(inOrder('Legal wants one more day'))
+
+  await drawer.getByTestId('reply-in-main').click()
+  await expect(drawer).toHaveCount(0)
+  const input = page.getByTestId('message-input')
+  await expect(input.getByTestId('thread-chip')).toBeVisible()
+
+  await input.pressSequentially(' can we move the date')
+  await input.press('Enter')
+  const sent = page.getByTestId('message-user').last()
+  await expect(sent).toContainText('can we move the date')
+  // The agent is told which session to read; the person sees the chip.
+  await expect(sent).not.toContainText('read-session.py')
+  await expect.poll(async () => {
+    const page20 = await (await page.request.get(`${shared.endpoint}/sessions/${shared.sessionId}/messages?limit=20`)).json() as { messages: Array<{ type: string; content: { text: string } }> }
+    return page20.messages.filter((message) => message.type === 'user').at(-1)?.content.text
+  }).toContain(`read-session.py ${threadId} --since-fork`)
+
+  await sent.getByTestId('sent-thread-chip').click()
+  await expect(page.getByTestId('thread-panel').getByTestId('thread-replies')).toHaveAttribute('data-thread-session', threadId)
+})
