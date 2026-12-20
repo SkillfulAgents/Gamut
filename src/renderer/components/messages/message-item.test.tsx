@@ -56,8 +56,8 @@ vi.mock('@renderer/components/ui/tooltip', () => ({
 }))
 
 // The session's threads: none (the real default outside a session's own chat) unless a test sets them.
-let mockThreads: import('@renderer/context/thread-context').ThreadContextValue | null = null
-vi.mock('@renderer/context/thread-context', () => ({ useThreads: () => mockThreads }))
+let mockThreads: import('@renderer/context/thread-context-value').ThreadContextValue | null = null
+vi.mock('@renderer/context/thread-context-value', () => ({ useThreads: () => mockThreads }))
 
 const platformAuth = { connected: false as boolean }
 const BILLING_URL = 'https://platform.example.com/dashboard/organizations/org_123?tab=billing'
@@ -1254,6 +1254,18 @@ describe('MessageItem', () => {
         expect(screen.queryByTestId('reply-in-thread')).toBeNull()
         unmount()
       }
+    })
+
+    it('draws a thread a sent message refers to as its chip, which opens the thread', () => {
+      const text = '[Thread "Launch date" - session child-1: a side conversation about one message of this session. Read it before you answer, with read-session.py child-1 --since-fork] can we lock this?'
+      render(<MessageItem message={createUserMessage({ content: { text } })} sessionId="s-1" agentSlug="agent-1" />)
+
+      const chip = screen.getByTestId('sent-thread-chip')
+      expect(chip).toHaveTextContent('Launch date')
+      expect(screen.getByTestId('message-user')).toHaveTextContent('can we lock this?')
+      expect(screen.getByTestId('message-user')).not.toHaveTextContent('read-session.py')
+      fireEvent.click(chip)
+      expect(mockThreads!.openThread).toHaveBeenCalledWith('child-1')
     })
 
     it('keeps Reply on an earlier message while the agent works on a new turn', () => {

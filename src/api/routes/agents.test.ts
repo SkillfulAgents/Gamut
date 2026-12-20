@@ -11242,6 +11242,28 @@ describe('session model/effort resolution — POST /:id/sessions', () => {
     expect(mockLlmMessagesCreate).toHaveBeenCalledTimes(1)
   })
 
+  it('a thread is titled at its first reply, for the agent or not, from the message it is on and that reply', async () => {
+    mockLlmMessagesCreate.mockResolvedValue({ content: [{ type: 'text', text: 'Friday Ship Date' }] })
+    // Its naming waits, as a thread's does from the moment it is created.
+    expect((await postJson(app, SESSIONS_URL, { message: '[SYSTEM] The user switched to voice mode.' })).status).toBe(201)
+    vi.mocked(getSessionMetadata).mockResolvedValue({ name: 'Ship on Friday.', thread: { parentSessionId: 'parent-1', anchorMessageUuid: 'anchor-1' } })
+    mockSendMessage.mockResolvedValue({})
+    const MESSAGES_URL = '/api/agents/test-agent/sessions/session-123/messages'
+
+    // Written for people only: no turn starts, and the thread still gets its title.
+    expect((await postJson(app, MESSAGES_URL, { content: 'Can legal sign off by then?', shouldQuery: false })).status).toBe(201)
+    await vi.waitFor(() => expect(updateSessionName).toHaveBeenCalledWith(expect.objectContaining({ slug: 'test-agent' }), 'session-123', 'Friday Ship Date'))
+    const prompt = String((mockLlmMessagesCreate.mock.calls[0][0] as { messages: Array<{ content: string }> }).messages[0].content)
+    expect(prompt).toContain('side thread')
+    expect(prompt).toContain('"Ship on Friday."')
+    expect(prompt).toContain('"Can legal sign off by then?"')
+
+    // Titled once.
+    expect((await postJson(app, MESSAGES_URL, { content: 'Yes, by Thursday', shouldQuery: false })).status).toBe(201)
+    await new Promise((r) => setTimeout(r, 0))
+    expect(mockLlmMessagesCreate).toHaveBeenCalledTimes(1)
+  })
+
   it('a session opened by a person is named from that message as before', async () => {
     mockLlmMessagesCreate.mockResolvedValue({ content: [{ type: 'text', text: 'Greeting' }] })
     expect((await postJson(app, SESSIONS_URL, { message: 'hello there' })).status).toBe(201)

@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   session: undefined as { model?: string } | undefined,
   conversation: undefined as ComponentProps<typeof ThreadConversation> | undefined,
   closeTab: vi.fn(),
+  insertComposerChip: vi.fn(),
   // What the tray's Threads tab holds now, which a callback from an earlier render cannot see in its props.
   trayTarget: null as ThreadTarget | null,
 }))
@@ -40,6 +41,7 @@ vi.mock('@renderer/context/user-context', () => ({ useUser: () => ({ canUseAgent
 vi.mock('@renderer/context/session-tray-context', () => ({
   useSessionTray: () => ({ snapshot: () => ({ tabs: [{ kind: 'utility', id: 'threads', key: 'threads-tab', target: mocks.trayTarget }] }), close: mocks.closeTab }),
 }))
+vi.mock('@renderer/components/messages/markdown-composer-editor', () => ({ insertComposerChip: mocks.insertComposerChip }))
 // The conversation is tested on its own. This stands in to show what the panel hands it.
 vi.mock('./thread-conversation', () => ({
   ThreadConversation: (props: ComponentProps<typeof ThreadConversation>) => {
@@ -232,7 +234,7 @@ describe('ThreadPanel', () => {
       expect(within(screen.getByTestId('thread-panel')).queryByRole('textbox', { name: 'Thread title' })).toBeNull()
     })
 
-    it('is read-only for a viewer: no rename, no new thread', () => {
+    it('is read-only for a viewer: no rename, no new thread, no Reply in main', () => {
       mocks.canUseAgent = false
       mocks.threads = [thread()]
       mocks.parentMessages = [anchor]
@@ -240,6 +242,24 @@ describe('ThreadPanel', () => {
       expect(mocks.conversation).toMatchObject({ threadId: 'child-1', canReply: false })
       expect(screen.queryByRole('button', { name: 'Rename thread' })).toBeNull()
       expect(newThread()).toBeNull()
+      expect(screen.queryByTestId('reply-in-main')).toBeNull()
+    })
+
+    it('brings the thread into the main chat: its chip goes in at the session\'s message box caret and the drawer closes', async () => {
+      mocks.threads = [thread()]
+      mocks.parentMessages = [anchor]
+      // As on the session page: the drawer beside the footer that holds the session's message box.
+      const page = document.body.appendChild(document.createElement('div'))
+      page.dataset.testid = 'file-preview-container'
+      page.innerHTML = '<div data-composer-footer><div data-composer-input contenteditable="true"></div></div><div></div>'
+      const composer = page.querySelector('[data-composer-input]')
+      mocks.trayTarget = target
+      render(<ThreadPanel agentSlug="agent-1" sessionId="parent-1" target={target} openDetail={vi.fn()} />, { container: page.lastElementChild as HTMLElement })
+
+      await userEvent.click(button('Reply in main'))
+      expect(mocks.closeTab).toHaveBeenCalledWith('threads-tab')
+      expect(mocks.insertComposerChip).toHaveBeenCalledExactlyOnceWith(composer, { kind: 'thread', referent: 'child-1', label: 'About the invoice' })
+      page.remove()
     })
   })
 })

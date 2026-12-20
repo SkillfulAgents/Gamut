@@ -184,7 +184,7 @@ def truncate(text, limit):
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def turns(path, max_chars, sidechains):
+def turns(path, max_chars, sidechains, since_fork=False):
     """Stream a transcript into (timestamp, role, spoken, rendered) turns.
 
     `rendered` always carries the tool traffic; the caller picks which view to
@@ -201,6 +201,12 @@ def turns(path, max_chars, sidechains):
 
             if entry.get("isSidechain") and not sidechains:
                 continue  # subagent traffic
+
+            # A fork starts as a copy of its source, each copied entry stamped
+            # with where it came from. A thread is such a fork of the session it
+            # belongs to: read from that session, the copy is its own history.
+            if since_fork and entry.get("forkedFrom"):
+                continue
 
             # Resuming a session re-appends the whole prior history verbatim,
             # with the original uuids — without this the conversation prints
@@ -265,6 +271,9 @@ def main():
                         help="truncate each tool/thinking block to this many chars (--full)")
     parser.add_argument("--sidechains", action="store_true",
                         help="include subagent (sidechain) turns")
+    parser.add_argument("--since-fork", action="store_true",
+                        help="leave out what a forked session copied from its source "
+                             "(for a thread: only what was said in the thread)")
     parser.add_argument("--allow-current", action="store_true",
                         help="permit reading the session this command is running in "
                              "(refused by default — it is the current conversation, "
@@ -278,7 +287,7 @@ def main():
 
     lines = []
     pending_internal = False
-    for timestamp, role, spoken, rendered in turns(path, args.max_chars, args.sidechains):
+    for timestamp, role, spoken, rendered in turns(path, args.max_chars, args.sidechains, args.since_fork):
         text = rendered if args.full else spoken
         # Without --full, a turn that was only tools/thinking collapses into one
         # marker so the conversation stays readable instead of vanishing.
