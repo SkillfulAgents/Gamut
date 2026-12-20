@@ -5,6 +5,7 @@
  * deletion), so none of them throws: a failure is reported and the caller goes on.
  */
 import { captureException } from '@shared/lib/error-reporting'
+import { notifyRequestsClosed } from './request-notifications'
 import type { DashboardAnchor } from './schema'
 import {
   closeDashboardWork,
@@ -37,19 +38,21 @@ export async function dashboardCommentSent(ref: DashboardRef, comment: { userId:
   }
 }
 
-/** Rows that just closed: their dashboards read again. */
-export function announceClosedDashboardWork(agentSlug: string, closed: readonly ClosedDashboardWork[]): void {
+/** Rows that just closed: their dashboards read again, and whoever asked for the work is told how it ended. */
+export async function announceClosedDashboardWork(agentSlug: string, closed: readonly ClosedDashboardWork[], turn: { failed: boolean } = { failed: false }): Promise<void> {
+  if (closed.length === 0) return
   for (const dashboardSlug of new Set(closed.map((row) => row.dashboardSlug))) publishDashboardWorkChanged({ agentSlug, dashboardSlug })
+  await notifyRequestsClosed(agentSlug, closed, turn)
 }
 
 /**
- * A session's turn ended, or failed: the dashboard work it was doing is over.
+ * A session's turn ended (or `failed`): the dashboard work it was doing is over.
  * Called for every session of every agent, so it is one indexed update that
  * usually changes nothing.
  */
-export async function dashboardWorkEnded(agentSlug: string, sessionId: string): Promise<void> {
+export async function dashboardWorkEnded(agentSlug: string, sessionId: string, failed = false): Promise<void> {
   try {
-    announceClosedDashboardWork(agentSlug, await closeDashboardWork(agentSlug, { ended: sessionId }))
+    await announceClosedDashboardWork(agentSlug, await closeDashboardWork(agentSlug, { ended: sessionId }), { failed })
   } catch (error) {
     reportDashboardWorkError(error, 'work-ended', { agentSlug })
   }

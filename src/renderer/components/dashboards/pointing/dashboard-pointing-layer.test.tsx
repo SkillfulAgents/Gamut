@@ -45,6 +45,7 @@ const ANCHOR = { selector: '#chart', fx: 0.25, fy: 0.5, route: '/', text: 'Weekl
 function comment(overrides: Partial<DashboardWorkView> = {}): DashboardWorkView {
   return {
     id: 'c1', kind: 'comment', status: 'approved', anchor: ANCHOR, sessionId: 's1', changed: null, createdAt: Date.now() - 120_000, closedAt: null,
+    body: '', requester: null, mine: false, decidedBy: null, declineReason: null,
     ...overrides,
   }
 }
@@ -65,6 +66,13 @@ function show(work: DashboardWorkView[], props: Partial<Props> = {}) {
       agent={{ slug: 'agent-a', name: 'Revenue Analyst', avatar: { color: 'Blue' } as never }}
       work={listed}
       agentHidden={false}
+      canDecide={false}
+      openRequestId={null}
+      onRequestOpenChange={() => {}}
+      onDecide={() => {}}
+      onWithdraw={() => {}}
+      busy={false}
+      error={null}
       {...more}
     />
   )

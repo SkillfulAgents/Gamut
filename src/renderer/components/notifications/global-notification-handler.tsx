@@ -10,6 +10,7 @@ import { resolveRouteAgentId } from '@renderer/hooks/use-agents'
 import type { ApiAgent } from '@shared/lib/types/api'
 import { DASHBOARD_WORK_CHANGED_EVENT } from '@shared/lib/dashboard-work/schema'
 import { invalidateDashboardWork } from '@renderer/components/dashboards/pointing/use-dashboard-work'
+import { toast } from 'sonner'
 /**
  * Global Notification Handler
  *
@@ -426,6 +427,20 @@ export function GlobalNotificationHandler() {
             const isTabVisible = document.visibilityState === 'visible'
 
             const notificationType = data.notificationType as string | undefined
+
+            // A change request on a dashboard has no session to open: its
+            // notice opens the dashboard at the request's pin. In a window the
+            // person is looking at it is a toast with "Open"; otherwise the OS
+            // shows it, as it does any other notification.
+            if (notificationType === 'dashboard_request') {
+              const { dashboardSlug, dashboardRequestId: requestId, title, body } = data as { dashboardSlug?: unknown; dashboardRequestId?: unknown; title?: unknown; body?: unknown }
+              if (!agentSlug || typeof dashboardSlug !== 'string' || typeof requestId !== 'string' || typeof title !== 'string' || typeof body !== 'string') break
+              if (!isNotificationTypeEnabled(userSettingsRef.current, notificationType)) break
+              const open = () => void navigate({ to: '/agents/$slug/dashboards/$dashSlug', params: { slug: agentSlug, dashSlug: dashboardSlug }, search: { request: requestId } })
+              if (isTabVisible) toast(title, { description: body, action: { label: 'Open', onClick: open } })
+              else showOSNotification(title, body, open, { context: { agentSlug, notificationId: data.notificationId } })
+              break
+            }
 
             // For actionable types (`session_waiting`) we also surface the
             // notification when the window is on screen but unfocused —

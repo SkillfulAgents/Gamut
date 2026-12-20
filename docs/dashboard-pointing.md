@@ -1,8 +1,8 @@
 # Pointing on a dashboard
 
-What the app draws at the elements of a dashboard: the agent where it is working, and its
-outline on what it changed. Shared cursors are the next step and use the same foundation
-(anchors).
+What the app draws at the elements of a dashboard: the agent where it is working, its outline on
+what it changed, and the pins of a Viewer's change requests. Shared cursors are the next step and
+use the same foundation (anchors).
 
 ## Anchors
 
@@ -47,11 +47,7 @@ places and marks are in `src/shared/lib/dashboard-work/service.ts` and
 |---|---|---|---|
 | `comment` | A User or Owner, with the session their comment starts | `approved` | Only the anchor and the session: the words are the session's first message |
 | `mark` | The agent, in a session with no row on that dashboard (work started from chat, or a second dashboard changed in the same conversation) | `approved` | Only the agent's mark |
-
-The table also has a `request` kind, the statuses `pending`, `declined` and `withdrawn`, and the
-columns `body`, `decided_by_user_id`, `decided_at` and `decline_reason`: those, and the
-`notifications` columns `dashboard_slug` and `dashboard_request_id`, are used by the next pull
-request (a Viewer's change request that the Owner decides), so that it needs no second migration.
+| `request` | A Viewer (cannot instruct the agent) | `pending` | Their words and the anchor: see [A Viewer's change request](#a-viewers-change-request) |
 
 A session has at most one row per dashboard (the unique index is agent, session, dashboard).
 
@@ -151,3 +147,75 @@ the dashboard alone.
 
 - Open dashboards refetch on `dashboard_work_changed`, a hint on the agent's channel of the
   global feed.
+
+## A Viewer's change request
+
+Someone who cannot instruct the agent (a Viewer) points at an element and writes what should
+change. The request waits, as a pin on that element, until the agent's Owner approves or
+declines it; nothing reaches the agent before that. It is a `dashboard_work` row of kind
+`request`, in `dashboard-work/requests.ts` and `src/api/routes/dashboard-requests.ts`
+(`POST …/dashboards/:slug/requests`, `…/requests/:id/decision`, `…/requests/:id/withdraw`).
+Requests need sign-in and a Viewer, so they exist only in multi-user installs.
+
+| | Viewer | User | Owner, instance admin |
+|---|---|---|---|
+| `POST …/requests` | Raises a request that waits | No (403): they comment instead | Same as User |
+| Decide a request | No | No | Yes (`AgentAdmin()`) |
+| Withdraw | Their own, while it waits | | |
+| See a declined request | Only their own | No | Yes |
+
+The decision is one conditional update (`status = 'pending'` in the `WHERE`); its change count
+picks the winner, and only the winner starts the session, through the same function as
+`POST /:id/sessions`, in the approver's name. The Viewer's words arrive as a quotation
+(`request-message.ts`). If the session cannot be started the request goes back to `pending`. An
+approval cut off before its session existed (the server stopped) is returned to `pending` by
+the next read of the list, once it is older than the startup grace period.
+
+A request's anchor comes from the Viewer's browser, and the Owner's card shows only its text.
+The anchor's strict shapes matter most here: the selector and the route both reach the agent in
+backticks, labelled as data. Shape rules out prose, not words joined by `_` or `-` inside a
+name. The card and the agent are both given exactly the text the anchor keeps. The composer
+makes the anchor before anyone types, so an element it cannot name is refused at the click.
+
+One person may have 10 requests waiting on an agent at a time
+(`DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON`); the next is refused with 429 until one is decided
+or withdrawn. The count is part of the insert, so requests sent at once cannot pass it together.
+
+A request is from someone on the agent. When a member is removed or leaves, what they still had
+waiting stays until an Owner tries to decide it: the decision finds the requester has no role,
+withdraws what they had waiting on the agent, and answers 409. Work already approved goes on.
+
+### Pins and cards
+
+A waiting request's pin stays on the dashboard, and the agent stands beside the pin of the
+request it is working on. A done request's pin is finished work: it is shown for 4 seconds and
+fades like the outline, and a done request's card on screen holds those seconds as an open
+change's card does. A declined request stays for its requester and the Owner for the day the
+list keeps it.
+
+A request's card is a popover like a change's, with its pin as the trigger. A request whose card
+is open (a notification's "Open" lands on one) always shows that card: with no pin to sit
+beside, it is docked at the frame's top right with a line saying why ("On another page of this
+dashboard", "Not in view right now"), and moves beside the pin once the element is in view. A
+request opened from its notification stays listed while its card is open. Which request's card
+is open is kept above the layer, so it survives the frame's refresh when the turn ends. An
+action's refusal ("already decided") is shown on the card of the request it was for, and is not
+also a toast.
+
+The layer is hidden while a dashboard is captured for a comment, so a Viewer's words cannot
+reach the agent in a screenshot before the Owner approves.
+
+### Notifications
+
+- The notification type `dashboard_request` (raised → the Owners who have joined; approved,
+  declined, done → the requester) is a targeted row that opens the dashboard at the request
+  (`?request=<id>`). Its `session_id` is the working session, or empty when there is none.
+  It is not pushed to phones and does not count toward the unread badge.
+- When the work ends the requester is told it is "finished" only if the agent marked a change
+  and the turn did not fail. A turn also ends on an error, a stop, or a question; then the
+  notification says the agent stopped working on the request. A later turn that marks another
+  change reopens the row and, when it ends, tells the requester again. The card and the pin's
+  badge follow the same rule: "Done" with a check only when a change was marked, otherwise
+  "Ended with no change marked".
+- These requests are not in the pending-requests store: that one models the agent blocked on a
+  person, and lives with a running session.

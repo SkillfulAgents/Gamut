@@ -1,0 +1,326 @@
+// @libsql-must-pass
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AppDatabase } from '@shared/lib/db/drivers/types'
+import { createTestDatabase, type TestDatabase } from '@shared/lib/db/testing/create-test-database'
+import * as schema from '@shared/lib/db/schema'
+
+let testDb: AppDatabase
+vi.mock('@shared/lib/db', () => ({ get db() { return testDb } }))
+const published = vi.hoisted(() => [] as Array<Record<string, unknown>>)
+vi.mock('@shared/lib/notifications/global-feed', () => ({ globalFeed: { publish: (event: Record<string, unknown>) => published.push(event) } }))
+
+import {
+  closeDashboardWork,
+  deleteDashboardWorkBySessionIds,
+  deleteDashboardWorkOfDashboard,
+  listDashboardWork,
+  markDashboardChange,
+  recordDashboardComment,
+} from './service'
+import {
+  approveDashboardRequest,
+  attachSessionToApprovedRequest,
+  declineDashboardRequest,
+  getDashboardRequest,
+  raiseDashboardRequest,
+  returnApprovedRequestToPending,
+  returnStalledApprovalsToPending,
+  withdrawDashboardRequest,
+  withdrawRequestsOfFormerMember,
+} from './requests'
+import { DASHBOARD_REQUEST_APPROVAL_START_GRACE_MS, DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON } from './request-schema'
+import { DASHBOARD_WORK_LISTED_AFTER_CLOSE_MS, type DashboardAnchor } from './schema'
+
+const REF = { agentSlug: 'agent-a', dashboardSlug: 'revenue' }
+const ANCHOR: DashboardAnchor = { selector: '#chart', fx: 0.25, fy: 0.5, route: '/', text: 'Weekly bookings' }
+const OWNER = { userId: 'maya', canDecide: true }
+const NORA = { userId: 'nora', canDecide: false }
+const VIC = { userId: 'vic', canDecide: false }
+const T0 = 1_800_000_000_000
+let handle: TestDatabase
+
+beforeEach(async () => {
+  handle = await createTestDatabase()
+  testDb = handle.db
+  published.length = 0
+  for (const id of ['maya', 'nora', 'vic']) {
+    await testDb.insert(schema.user).values({ id, name: id.toUpperCase(), email: `${id}@example.test`, emailVerified: true }).run()
+  }
+})
+
+afterEach(async () => {
+  await handle.close()
+})
+
+async function raise(body = 'Split each bar by region', requesterUserId = 'nora', now = T0): Promise<string> {
+  const id = await raiseDashboardRequest({ ...REF, requesterUserId, anchor: ANCHOR, body, now })
+  if (!id) throw new Error('the request was refused: the person is at the limit of waiting requests')
+  return id
+}
+const statusOf = async (id: string) => (await getDashboardRequest(REF, id))?.status
+
+describe('raising and reading', () => {
+  it('stores a request as pending, with who asked and where', async () => {
+    const id = await raise()
+    const [view] = await listDashboardWork(REF, VIC, T0)
+    expect(view).toMatchObject({
+      id, kind: 'request', status: 'pending', body: 'Split each bar by region', anchor: ANCHOR,
+      mine: false, sessionId: null, changed: null, decidedBy: null, createdAt: T0, closedAt: null,
+    })
+    expect(view.requester).toMatchObject({ id: 'nora', name: 'NORA' })
+    expect((await listDashboardWork(REF, NORA, T0))[0].mine).toBe(true)
+  })
+
+  it('refuses an anchor that is not one', async () => {
+    await expect(raiseDashboardRequest({ ...REF, requesterUserId: 'nora', body: 'x', anchor: { ...ANCHOR, fx: 2 } })).rejects.toThrow()
+  })
+
+  it('keeps one dashboard\'s requests off another, and one agent\'s off another', async () => {
+    await raise()
+    expect(await listDashboardWork({ ...REF, dashboardSlug: 'other' }, OWNER, T0)).toEqual([])
+    expect(await listDashboardWork({ ...REF, agentSlug: 'agent-b' }, OWNER, T0)).toEqual([])
+  })
+})
+
+describe('the limit on waiting requests', () => {
+  const raiseOn = (dashboardSlug: string, requesterUserId = 'nora', agentSlug = REF.agentSlug) =>
+    raiseDashboardRequest({ agentSlug, dashboardSlug, requesterUserId, anchor: ANCHOR, body: 'x' })
+
+  it('refuses one person\'s next request once they have the limit waiting across the agent\'s dashboards, and stores nothing', async () => {
+    for (let i = 0; i < DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON; i++) expect(await raiseOn(i % 2 ? 'revenue' : 'costs')).not.toBeNull()
+    expect(await raiseOn('revenue')).toBeNull()
+    expect(await raiseOn('pipeline')).toBeNull()
+    const rows = await testDb.select().from(schema.dashboardWork).all()
+    expect(rows).toHaveLength(DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON)
+  })
+
+  it('counts each person and each agent on their own', async () => {
+    for (let i = 0; i < DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON; i++) await raise()
+    expect(await raiseOn('revenue', 'vic')).not.toBeNull()
+    expect(await raiseOn('revenue', 'nora', 'agent-b')).not.toBeNull()
+  })
+
+  it('counts only requests that still wait: a decided or withdrawn one makes room', async () => {
+    const ids: string[] = []
+    for (let i = 0; i < DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON; i++) ids.push(await raise())
+    await approveDashboardRequest(REF, ids[0], 'maya')
+    expect(await raiseOn('revenue')).not.toBeNull()
+    expect(await raiseOn('revenue')).toBeNull()
+    await declineDashboardRequest(REF, ids[1], 'maya', undefined)
+    await withdrawDashboardRequest(REF, ids[2], 'nora')
+    expect(await raiseOn('revenue')).not.toBeNull()
+    expect(await raiseOn('revenue')).not.toBeNull()
+    expect(await raiseOn('revenue')).toBeNull()
+  })
+
+  it('lets through only as many as the limit leaves when several are sent at once', async () => {
+    for (let i = 0; i < DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON - 1; i++) await raise()
+    const results = await Promise.all([raiseOn('revenue'), raiseOn('revenue'), raiseOn('revenue')])
+    expect(results.filter((id) => id !== null)).toHaveLength(1)
+  })
+})
+
+describe('deciding', () => {
+  it('lets exactly one of two approvals at once win', async () => {
+    const id = await raise()
+    const won = await Promise.all([approveDashboardRequest(REF, id, 'maya', T0), approveDashboardRequest(REF, id, 'admin', T0)])
+    expect(won.filter(Boolean)).toHaveLength(1)
+    expect(await statusOf(id)).toBe('approved')
+  })
+
+  it('gives an approved request its session, and a decline none', async () => {
+    const id = await raise()
+    expect(await approveDashboardRequest(REF, id, 'maya', T0 + 5)).toBe(true)
+    await attachSessionToApprovedRequest(REF, id, 'session-1')
+    expect((await listDashboardWork(REF, NORA, T0 + 5))[0]).toMatchObject({ status: 'approved', sessionId: 'session-1', decidedBy: { id: 'maya' } })
+    // Decided once: neither a decline nor a withdrawal changes it now.
+    expect(await declineDashboardRequest(REF, id, 'maya', 'no', T0 + 6)).toBe(false)
+    expect(await withdrawDashboardRequest(REF, id, 'nora', T0 + 6)).toBe(false)
+    expect(await statusOf(id)).toBe('approved')
+  })
+
+  it('declines with and without a reason, and closes the request', async () => {
+    const withReason = await raise('one')
+    const without = await raise('two')
+    expect(await declineDashboardRequest(REF, withReason, 'maya', 'Regions are on the next page', T0 + 1)).toBe(true)
+    expect(await declineDashboardRequest(REF, without, 'maya', undefined, T0 + 1)).toBe(true)
+    expect(await getDashboardRequest(REF, withReason)).toMatchObject({ status: 'declined', declineReason: 'Regions are on the next page', decidedByUserId: 'maya' })
+    expect(await getDashboardRequest(REF, without)).toMatchObject({ status: 'declined', declineReason: null })
+    expect((await getDashboardRequest(REF, without))?.closedAt?.getTime()).toBe(T0 + 1)
+    expect(await approveDashboardRequest(REF, without, 'maya')).toBe(false)
+  })
+
+  it('shows a declined request to its requester and to whoever can decide, and to no other Viewer', async () => {
+    const id = await raise()
+    await declineDashboardRequest(REF, id, 'maya', 'Not now', T0)
+    expect((await listDashboardWork(REF, NORA, T0)).map((r) => r.id)).toEqual([id])
+    expect((await listDashboardWork(REF, OWNER, T0))[0]).toMatchObject({ status: 'declined', declineReason: 'Not now' })
+    expect(await listDashboardWork(REF, VIC, T0)).toEqual([])
+  })
+
+  it('lets only the requester withdraw, and only while it waits; a withdrawn request is gone for everyone', async () => {
+    const id = await raise()
+    expect(await withdrawDashboardRequest(REF, id, 'vic', T0)).toBe(false)
+    expect(await withdrawDashboardRequest(REF, id, 'maya', T0)).toBe(false)
+    expect(await statusOf(id)).toBe('pending')
+    expect(await withdrawDashboardRequest(REF, id, 'nora', T0)).toBe(true)
+    for (const viewer of [NORA, OWNER, VIC]) expect(await listDashboardWork(REF, viewer, T0)).toEqual([])
+    expect(await approveDashboardRequest(REF, id, 'maya')).toBe(false)
+  })
+
+  it('does not decide a request named through another dashboard, or a comment', async () => {
+    const id = await raise()
+    expect(await approveDashboardRequest({ ...REF, dashboardSlug: 'other' }, id, 'maya')).toBe(false)
+    expect(await approveDashboardRequest({ ...REF, agentSlug: 'agent-b' }, id, 'maya')).toBe(false)
+    await recordDashboardComment({ ...REF, userId: 'maya', anchor: ANCHOR, sessionId: 'session-c', now: T0 })
+    const comment = (await listDashboardWork(REF, OWNER, T0)).find((r) => r.kind === 'comment')!
+    expect(await declineDashboardRequest(REF, comment.id, 'maya', undefined)).toBe(false)
+    expect(await withdrawDashboardRequest(REF, comment.id, 'maya')).toBe(false)
+  })
+
+  it('returns an approval whose session never started to pending, and leaves one with a session alone', async () => {
+    const failed = await raise('one')
+    const started = await raise('two')
+    await approveDashboardRequest(REF, failed, 'maya')
+    await approveDashboardRequest(REF, started, 'maya')
+    await attachSessionToApprovedRequest(REF, started, 'session-2')
+    await returnApprovedRequestToPending(REF, failed)
+    await returnApprovedRequestToPending(REF, started)
+    expect(await getDashboardRequest(REF, failed)).toMatchObject({ status: 'pending', decidedByUserId: null, decidedAt: null })
+    expect(await statusOf(started)).toBe('approved')
+    expect(await approveDashboardRequest(REF, failed, 'maya')).toBe(true)
+  })
+})
+
+describe('an approval cut off before its session existed', () => {
+  it('waits again once the grace has passed, and can then be approved, declined or withdrawn', async () => {
+    const id = await raise()
+    await approveDashboardRequest(REF, id, 'maya', T0)
+    expect(await returnStalledApprovalsToPending(REF, T0 + DASHBOARD_REQUEST_APPROVAL_START_GRACE_MS)).toBe(false)
+    expect(await statusOf(id)).toBe('approved')
+    expect(await returnStalledApprovalsToPending(REF, T0 + DASHBOARD_REQUEST_APPROVAL_START_GRACE_MS + 1)).toBe(true)
+    expect(await getDashboardRequest(REF, id)).toMatchObject({ status: 'pending', decidedByUserId: null, decidedAt: null })
+    expect(await withdrawDashboardRequest(REF, id, 'nora')).toBe(true)
+  })
+
+  it('leaves alone an approval that has its session, however old, and one on another dashboard', async () => {
+    const working = await raise()
+    await approveDashboardRequest(REF, working, 'maya', T0)
+    await attachSessionToApprovedRequest(REF, working, 'session-1')
+    const elsewhere = await raiseDashboardRequest({ agentSlug: REF.agentSlug, dashboardSlug: 'costs', requesterUserId: 'nora', anchor: ANCHOR, body: 'x' })
+    await approveDashboardRequest({ ...REF, dashboardSlug: 'costs' }, elsewhere!, 'maya', T0)
+    expect(await returnStalledApprovalsToPending(REF, T0 + 24 * 60 * 60 * 1000)).toBe(false)
+    expect(await statusOf(working)).toBe('approved')
+  })
+})
+
+describe('beside a comment and a mark', () => {
+  it('a comment has none of a request\'s words, is nobody\'s to withdraw, and says who left it', async () => {
+    await recordDashboardComment({ ...REF, userId: 'maya', anchor: ANCHOR, sessionId: 'session-c', now: T0 })
+    expect((await listDashboardWork(REF, OWNER, T0))[0]).toMatchObject({ kind: 'comment', body: '', mine: true, requester: { id: 'maya' }, decidedBy: { id: 'maya' }, declineReason: null })
+    expect((await listDashboardWork(REF, VIC, T0))[0]).toMatchObject({ kind: 'comment', mine: false })
+  })
+
+  it('a mark made from chat is nobody\'s request', async () => {
+    await markDashboardChange({ ...REF, sessionId: 'chat', selector: '#a', note: 'first', now: T0 })
+    expect((await listDashboardWork(REF, VIC, T0))[0]).toMatchObject({ kind: 'mark', body: '', requester: null, mine: false, decidedBy: null })
+  })
+})
+
+describe('the end of a request\'s work', () => {
+  it('closes the row of the session whose turn ended, and no other', async () => {
+    const id = await raise()
+    await approveDashboardRequest(REF, id, 'maya', T0)
+    await attachSessionToApprovedRequest(REF, id, 'session-1')
+    await recordDashboardComment({ ...REF, userId: 'maya', anchor: ANCHOR, sessionId: 'session-2', now: T0 })
+
+    const closed = await closeDashboardWork('agent-a', { ended: 'session-1' }, T0 + 60_000)
+    expect(closed).toEqual([{ id, dashboardSlug: 'revenue', kind: 'request', requesterUserId: 'nora', sessionId: 'session-1', marked: false }])
+    expect(await getDashboardRequest(REF, id)).toMatchObject({ status: 'done' })
+    expect((await getDashboardRequest(REF, id))?.closedAt?.getTime()).toBe(T0 + 60_000)
+    expect((await listDashboardWork(REF, OWNER, T0)).find((r) => r.sessionId === 'session-2')?.status).toBe('approved')
+    // Ending again closes nothing more.
+    expect(await closeDashboardWork('agent-a', { ended: 'session-1' })).toEqual([])
+    // Another agent may have a session with the same id.
+    expect(await closeDashboardWork('agent-b', { ended: 'session-2' })).toEqual([])
+  })
+
+  it('says whether the agent marked a change on the work that closed', async () => {
+    const id = await raise()
+    await approveDashboardRequest(REF, id, 'maya', T0)
+    await attachSessionToApprovedRequest(REF, id, 'session-1')
+    await markDashboardChange({ ...REF, sessionId: 'session-1', selector: '#chart', note: 'Split by region.', now: T0 + 1 })
+    expect(await closeDashboardWork('agent-a', { ended: 'session-1' }, T0 + 2)).toMatchObject([{ id, marked: true }])
+  })
+
+  it('withdraws what a former member still had waiting on the agent, and nothing else', async () => {
+    const waiting = await raise('still waiting')
+    const approved = await raise('already approved')
+    await approveDashboardRequest(REF, approved, 'maya', T0)
+    await withdrawRequestsOfFormerMember('agent-b', 'nora', T0 + 1)
+    await withdrawRequestsOfFormerMember('agent-a', 'someone-else', T0 + 1)
+    expect(await statusOf(waiting)).toBe('pending')
+    await withdrawRequestsOfFormerMember('agent-a', 'nora', T0 + 1)
+    expect(await statusOf(waiting)).toBe('withdrawn')
+    expect(await statusOf(approved)).toBe('approved')
+  })
+
+  it('on a read, leaves alone a request that waits and an approval whose session has not started', async () => {
+    const waitingForSession = await raise('approved, session still starting')
+    await approveDashboardRequest(REF, waitingForSession, 'maya', T0)
+    const pending = await raise('still waiting')
+    await recordDashboardComment({ ...REF, userId: 'maya', anchor: ANCHOR, sessionId: 'finished', now: T0 })
+
+    // With nothing active, every started piece of work on this dashboard is over.
+    const closed = await closeDashboardWork('agent-a', { stillActive: [], dashboardSlug: 'revenue' }, T0 + 1)
+    expect(closed.map((row) => row.sessionId)).toEqual(['finished'])
+    expect(await statusOf(waitingForSession)).toBe('approved')
+    expect(await statusOf(pending)).toBe('pending')
+  })
+
+  it('leaves the dashboard 24 hours after it closed, done or declined; a waiting request stays', async () => {
+    const done = await raise('done')
+    await approveDashboardRequest(REF, done, 'maya', T0)
+    await attachSessionToApprovedRequest(REF, done, 'session-1')
+    await closeDashboardWork('agent-a', { ended: 'session-1' }, T0)
+    const declined = await raise('declined')
+    await declineDashboardRequest(REF, declined, 'maya', undefined, T0)
+    const open = await raise('open')
+
+    const justBefore = T0 + DASHBOARD_WORK_LISTED_AFTER_CLOSE_MS - 1
+    expect((await listDashboardWork(REF, OWNER, justBefore)).map((r) => r.id).sort()).toEqual([declined, done, open].sort())
+    const after = T0 + DASHBOARD_WORK_LISTED_AFTER_CLOSE_MS
+    expect((await listDashboardWork(REF, OWNER, after)).map((r) => r.id)).toEqual([open])
+    expect((await listDashboardWork(REF, OWNER, after + 30 * 24 * 60 * 60 * 1000)).map((r) => r.id)).toEqual([open])
+  })
+})
+
+describe('the agent\'s mark', () => {
+  it('goes on the request\'s row when the session an approval started makes it', async () => {
+    const id = await raise()
+    await approveDashboardRequest(REF, id, 'maya', T0)
+    await attachSessionToApprovedRequest(REF, id, 'session-1')
+    await markDashboardChange({ ...REF, sessionId: 'session-1', selector: '#chart', note: 'Each bar is now split by region.', now: T0 + 9 })
+    const rows = await listDashboardWork(REF, VIC, T0 + 9)
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toMatchObject({ id, kind: 'request', changed: { selector: '#chart', note: 'Each bar is now split by region.', at: T0 + 9 } })
+  })
+})
+
+describe('deleting a dashboard', () => {
+  it('removes its requests, which frees their requester\'s limit', async () => {
+    for (let i = 0; i < DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON; i++) await raise()
+    await deleteDashboardWorkOfDashboard(REF)
+    expect(await listDashboardWork(REF, OWNER, T0)).toEqual([])
+    await raise()
+  })
+})
+
+describe('deleting a session', () => {
+  it('leaves alone a request that still waits: it has no session', async () => {
+    await recordDashboardComment({ ...REF, userId: 'maya', anchor: ANCHOR, sessionId: 'gone', now: T0 })
+    const pending = await raise()
+    await deleteDashboardWorkBySessionIds('agent-a', ['gone'])
+    expect((await listDashboardWork(REF, OWNER, T0)).map((r) => r.id)).toEqual([pending])
+  })
+})

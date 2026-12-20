@@ -42,6 +42,7 @@ const mocks = vi.hoisted(() => ({
   trackIdentity: 0,
   pointing: { drawsAtAnchors: false } as Record<string, unknown>,
   pointingOptions: null as Record<string, unknown> | null,
+  closeRequest: vi.fn(),
 }))
 
 vi.mock('@renderer/hooks/use-sessions', () => ({
@@ -80,7 +81,7 @@ vi.mock('sonner', () => ({
 vi.mock('./pointing/use-dashboard-pointing', () => ({
   useDashboardPointing: (options: Record<string, unknown>) => {
     mocks.pointingOptions = options
-    return { ...mocks.pointing, overlays: null }
+    return { ...mocks.pointing, closeRequest: mocks.closeRequest, overlays: null }
   },
 }))
 
@@ -788,6 +789,19 @@ describe('DashboardView comments', () => {
     expect(message).toContain('mark_dashboard_change tool, call it with dashboard "dashboard"')
   })
 
+  it('offers someone who cannot instruct the agent a request instead of a comment', async () => {
+    const user = userEvent.setup()
+    const onToggle = vi.fn()
+    mocks.canUse = false
+    mocks.pointing = { drawsAtAnchors: false, request: { onToggle, state: 'idle', disabled: false } }
+    renderDashboard()
+
+    expect(screen.queryByRole('button', { name: 'Add comment' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Request a change' }))
+    expect(onToggle).toHaveBeenCalledOnce()
+    expect(mocks.pointingOptions).toMatchObject({ agentSlug: 'agent', dashboardSlug: 'dashboard', canInstruct: false, active: true })
+  })
+
   it('offers the switch that hides the agent only once the agent is on the dashboard', async () => {
     const user = userEvent.setup()
     const onToggle = vi.fn()
@@ -801,6 +815,7 @@ describe('DashboardView comments', () => {
     await user.click(await screen.findByRole('switch', { name: 'Show the agent on the dashboard' }))
     expect(onToggle).toHaveBeenCalledOnce()
     expect(mocks.pointingOptions).toMatchObject({ agentSlug: 'agent', dashboardSlug: 'dashboard', active: true })
+    expect(mocks.pointingOptions).toMatchObject({ canInstruct: true })
   })
 
   it('keeps the comment and says why when the session does not start', async () => {

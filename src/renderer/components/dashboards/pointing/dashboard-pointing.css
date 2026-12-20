@@ -1,8 +1,9 @@
 /* What the app draws over a dashboard at its elements: the agent where it is
-   working, and its outline on what it changed (dashboard-pointing-layer.tsx).
-   The layer takes no click from the dashboard: only its own buttons and cards
-   take the pointer. Nothing here moves by itself; the agent's avatar brings
-   its own motion. */
+   working, its outline on what it changed (dashboard-pointing-layer.tsx), and
+   request pins with their cards (dashboard-request-pins.tsx). The layer takes
+   no click from the dashboard: only its own buttons and cards take the
+   pointer. Nothing here moves by itself; the agent's avatar brings its own
+   motion. */
 
 .dashboard-point-layer {
   position: absolute;
@@ -30,15 +31,50 @@
   box-shadow: 0 8px 28px rgb(0 0 0 / 0.22);
   pointer-events: auto;
 }
-/* A card that is open at an outline: a Radix popover rendered inside the layer
-   (dashboard-point-card.tsx), which places it. An open card is read, not
-   passed over: it sits above outlines, and Radix gives the element it
-   positions the same z-index. */
+/* A card that is open at a pin, an outline or the frame's edge: a Radix popover
+   rendered inside the layer (dashboard-point-card.tsx), which places it. An
+   open card is read, not passed over: it sits above pins and outlines, and
+   Radix gives the element it positions the same z-index. */
 .dashboard-point-card-popover {
   z-index: 3;
   width: 320px;
   outline: none;
   pointer-events: auto;
+}
+/* An open request with no pin to sit beside: where its card is docked, and the
+   line above the card that says why. */
+.dashboard-point-dock {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  /* Not empty: a box with no size is not watched for moving. */
+  width: 1px;
+  height: 1px;
+}
+.dashboard-point-docked-why {
+  width: fit-content;
+  margin: 0 0 6px auto;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--popover));
+  color: hsl(var(--muted-foreground));
+  font-size: 11px;
+  line-height: 1.2;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.22);
+}
+.dashboard-point-quote {
+  margin-top: 8px;
+  padding-left: 10px;
+  border-left: 2px solid hsl(var(--border));
+  color: hsl(var(--foreground));
+  font-size: 13px;
+  line-height: 1.4;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.dashboard-point-card > .dashboard-point-quote {
+  margin-top: 0;
 }
 .dashboard-point-link {
   align-self: flex-start;
@@ -72,6 +108,9 @@
   align-items: flex-start;
   gap: 6px;
   transform: translate(-13px, -13px);
+}
+.dashboard-point-agent-beside-pin {
+  transform: translate(40px, -36px);
 }
 .dashboard-point-agent-avatar {
   display: inline-flex;
@@ -136,6 +175,69 @@
 }
 .dashboard-point-changed-card {
   width: 260px;
+}
+
+/* The request pin: the face of the person who asked, and a badge for its state */
+.dashboard-point-pin {
+  position: absolute;
+  display: block;
+  padding: 0;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  line-height: 0;
+  transform: translate(0, -100%);
+}
+.dashboard-point-pin:focus-visible {
+  outline: 2px solid rgb(var(--point-hud));
+  outline-offset: 3px;
+  border-radius: 9999px;
+}
+.dashboard-point-pin-bubble {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50% 50% 50% 3px;
+  background: hsl(var(--popover));
+  box-shadow: 0 0 0 1.5px rgb(255 255 255 / 0.95), 0 1px 5px rgb(0 0 0 / 0.38);
+  flex-shrink: 0;
+}
+.dashboard-point-pin-closed > [role='img'] {
+  filter: grayscale(1);
+  opacity: 0.6;
+}
+.dashboard-point-pin-open .dashboard-point-pin-bubble {
+  box-shadow: 0 0 0 1.5px rgb(255 255 255 / 0.95), 0 0 0 4px rgb(var(--point-hud) / 0.75), 0 1px 5px rgb(0 0 0 / 0.38);
+}
+.dashboard-point-pin-badge {
+  position: absolute;
+  right: -5px;
+  bottom: -4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 9999px;
+  background: hsl(var(--foreground));
+  color: hsl(var(--background));
+  box-shadow: 0 0 0 1.5px rgb(255 255 255 / 0.95);
+}
+.dashboard-point-pin-badge-pending {
+  background: #ea580c; /* orange-600, the request cards' own */
+  color: #fff;
+}
+
+/* The element a Viewer is pointing a request at, inside comment mode's overlay */
+.dashboard-point-target {
+  position: absolute;
+  border-radius: 10px;
+  background: rgb(14 165 233 / 0.06);
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.7), 0 0 0 2px rgb(14 165 233 / 0.7);
+  pointer-events: none;
 }
 
 /* The element the agent is working on, before it says what it changed: the

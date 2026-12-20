@@ -36,6 +36,7 @@ const ZERO_TYPE_COUNTS = {
   session_waiting: { total: 0, unread: 0 },
   session_chat_integration: { total: 0, unread: 0 },
   session_mention: { total: 0, unread: 0 },
+  dashboard_request: { total: 0, unread: 0 },
 }
 
 // ---------------------------------------------------------------------------

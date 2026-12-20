@@ -7,6 +7,7 @@ import { DASHBOARD_FINISHED_WORK_SHOWN_MS, dashboardWorkFinishedAt, useSeenDashb
 function row(overrides: Partial<DashboardWorkView>): DashboardWorkView {
   return {
     id: 'r1', kind: 'mark', status: 'done', anchor: null, sessionId: 's1', changed: { selector: '#chart', note: 'n', at: 100 }, createdAt: 0, closedAt: 200,
+    body: '', requester: null, mine: false, decidedBy: null, declineReason: null,
     ...overrides,
   }
 }
@@ -53,8 +54,9 @@ describe('useSeenDashboardWork', () => {
     expect(onSeen).not.toHaveBeenCalled()
   })
 
-  it('never hides work that is still going', () => {
+  it('never hides work that is waiting or still going', () => {
     const { result } = setup({ seenThrough: 10_000 })
+    expect(result.current.seen(row({ kind: 'request', status: 'pending', changed: null, closedAt: null }))).toBe(false)
     expect(result.current.seen(row({ status: 'approved', closedAt: null }))).toBe(false)
   })
 

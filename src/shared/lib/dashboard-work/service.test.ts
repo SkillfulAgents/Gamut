@@ -25,6 +25,7 @@ import { DASHBOARD_WORK_LISTED_AFTER_CLOSE_MS, type DashboardAnchor } from './sc
 const REF = { agentSlug: 'agent-a', dashboardSlug: 'revenue' }
 const OTHER = { agentSlug: 'agent-a', dashboardSlug: 'other' }
 const ANCHOR: DashboardAnchor = { selector: '#chart', fx: 0.25, fy: 0.5, route: '/', text: 'Weekly bookings' }
+const OWNER = { userId: 'maya', canDecide: true }
 const T0 = 1_800_000_000_000
 let handle: TestDatabase
 
@@ -41,7 +42,7 @@ afterEach(async () => {
 /** A comment's place, for the session the comment started. */
 const comment = (sessionId: string, ref = REF, now = T0) => recordDashboardComment({ ...ref, userId: 'maya', anchor: ANCHOR, sessionId, now })
 /** What the dashboard lists. */
-const listed = (ref = REF, now = T0) => listDashboardWork(ref, now)
+const listed = (ref = REF, now = T0) => listDashboardWork(ref, OWNER, now)
 const statusOf = async (sessionId: string, ref = REF) => (await listed(ref)).find((row) => row.sessionId === sessionId)?.status
 
 describe('a comment\'s place', () => {

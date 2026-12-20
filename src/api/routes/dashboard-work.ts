@@ -2,10 +2,11 @@
  * What is pinned to the elements of a dashboard, for anyone with a role on the
  * agent (`AgentRead`; a non-member gets 403 from the guard): the list the
  * dashboard draws from, and how far this person has been shown finished work.
+ * A Viewer's requests are raised and decided in `dashboard-requests.ts`.
  * Mounted on the agents router, under its `Authenticated()` and `ResolveAgent()`.
  */
 import type { Context, Hono } from 'hono'
-import { AgentRead, getAgentId, getResolvedAgent } from '../middleware/auth'
+import { AgentRead, getAgentId, getAuthorizedAgentRole, getResolvedAgent } from '../middleware/auth'
 import { getCurrentUserId } from '@shared/lib/auth/config'
 import { dashboardSlugSchema, markDashboardWorkSeenBodySchema, type DashboardWorkList } from '@shared/lib/dashboard-work/schema'
 import {
@@ -13,12 +14,14 @@ import {
   dashboardWorkSeenThrough,
   listDashboardWork,
   markDashboardWorkSeen,
+  publishDashboardWorkChanged,
   type DashboardRef,
 } from '@shared/lib/dashboard-work/service'
+import { returnStalledApprovalsToPending } from '@shared/lib/dashboard-work/requests'
 import { announceClosedDashboardWork, reportDashboardWorkError } from '@shared/lib/dashboard-work/lifecycle'
 
 /** The route's dashboard, or null when the slug is not one. */
-function dashboardRef(c: Context): DashboardRef | null {
+export function dashboardRef(c: Context): DashboardRef | null {
   const dashboardSlug = dashboardSlugSchema.safeParse(c.req.param('dashboardSlug'))
   return dashboardSlug.success ? { agentSlug: getAgentId(c), dashboardSlug: dashboardSlug.data } : null
 }
@@ -28,22 +31,33 @@ export function registerDashboardWorkRoutes(agents: Hono): void {
     const ref = dashboardRef(c)
     if (!ref) return c.json({ error: 'Invalid dashboard' }, 400)
     try {
-      let work = await listDashboardWork(ref)
-      // Only rows at work can need closing: a turn end the host missed.
+      const canDecide = getAuthorizedAgentRole(c) === 'owner'
+      const userId = getCurrentUserId(c)
+      const read = () => listDashboardWork(ref, { userId, canDecide })
+      let work = await read()
+      // Approved rows are visible to every reader. Only they can need recovery
+      // after a missed turn end or a restart during approval.
       const approved = work.filter(row => row.status === 'approved')
-      if (approved.length > 0) {
+      let reconcile = false
+      if (approved.some(row => row.sessionId !== null)) {
         const { activeSessionIds } = await getResolvedAgent(c).live()
         const active = new Set(activeSessionIds)
         if (approved.some(row => row.sessionId !== null && !active.has(row.sessionId))) {
           const closed = await closeDashboardWork(ref.agentSlug, { stillActive: activeSessionIds, dashboardSlug: ref.dashboardSlug })
-          announceClosedDashboardWork(ref.agentSlug, closed)
+          await announceClosedDashboardWork(ref.agentSlug, closed)
           // Another reader may have won the update. Either way our list is stale.
-          work = await listDashboardWork(ref)
+          reconcile = true
         }
       }
+      if (approved.some(row => row.sessionId === null)) {
+        if (await returnStalledApprovalsToPending(ref)) publishDashboardWorkChanged(ref)
+        reconcile = true
+      }
+      if (reconcile) work = await read()
       const list: DashboardWorkList = {
         work,
-        seenThrough: await dashboardWorkSeenThrough(ref, getCurrentUserId(c)),
+        canDecide,
+        seenThrough: await dashboardWorkSeenThrough(ref, userId),
       }
       return c.json(list)
     } catch (error) {

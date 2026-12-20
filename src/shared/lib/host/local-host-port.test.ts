@@ -50,7 +50,7 @@ describe('the local host port: an actor\'s feed events', () => {
     const event = { type: 'session_idle', agentSlug: 'a', sessionId: 's' }
     try {
       localHostPort.send('global', event)
-      await vi.waitFor(() => expect(mocks.dashboardWorkEnded).toHaveBeenCalledWith('a', 's'))
+      await vi.waitFor(() => expect(mocks.dashboardWorkEnded).toHaveBeenCalledWith('a', 's', false))
       await vi.waitFor(() => expect(mocks.afterCalleeEvent).toHaveBeenCalledWith(event))
     } finally {
       cleanup.resolve()
@@ -59,7 +59,7 @@ describe('the local host port: an actor\'s feed events', () => {
 
   it('closes dashboard work on a failed turn too', async () => {
     localHostPort.send('global', { type: 'session_error', agentSlug: 'a', sessionId: 's' })
-    await vi.waitFor(() => expect(mocks.dashboardWorkEnded).toHaveBeenCalledWith('a', 's'))
+    await vi.waitFor(() => expect(mocks.dashboardWorkEnded).toHaveBeenCalledWith('a', 's', true))
   })
 
   it('runs the after-run widget sweep itself when a session settles', async () => {

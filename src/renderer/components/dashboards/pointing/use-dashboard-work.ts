@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { apiFetch } from '@renderer/lib/api'
-import { dashboardWorkListSchema, type DashboardWorkList } from '@shared/lib/dashboard-work/schema'
+import type { DashboardRequestDecision } from '@shared/lib/dashboard-work/request-schema'
+import { dashboardWorkListSchema, type DashboardAnchor, type DashboardWorkList } from '@shared/lib/dashboard-work/schema'
 
 /**
- * The work pinned to a dashboard (the agent's marks and comments' places), as
- * the server shows it to this person. Kept fresh by a hint on the agent's feed
+ * The work pinned to a dashboard (the agent's marks, comments' places and
+ * Viewers' requests), as the server shows it to this person. Kept fresh by a hint on the agent's feed
  * channel (`dashboard_work_changed`, handled in the global notification
  * handler), so nothing here polls.
  */
@@ -60,4 +61,34 @@ export function useMarkDashboardWorkSeen(agentSlug: string, dashboardSlug: strin
     },
     meta: { skipGlobalErrorToast: true },
   })
+}
+
+/**
+ * Raise, decide and withdraw a Viewer's request. Each rereads the list: the
+ * hint also arrives, but not before the person looks. A refusal ("already
+ * decided", "ten waiting") is shown where the person acted, on the card or in
+ * the composer, so it is not also a toast.
+ */
+export function useDashboardRequestActions(agentSlug: string, dashboardSlug: string) {
+  const queryClient = useQueryClient()
+  const url = `${dashboardUrl(agentSlug, dashboardSlug)}/requests`
+  const onSettled = () => invalidateDashboardWork(queryClient, agentSlug, dashboardSlug)
+  const meta = { skipGlobalErrorToast: true }
+  const raise = useMutation({
+    mutationFn: (request: { anchor: DashboardAnchor; body: string }) => send(url, request),
+    onSettled,
+    meta,
+  })
+  const decide = useMutation({
+    mutationFn: ({ requestId, decision }: { requestId: string; decision: DashboardRequestDecision }) =>
+      send(`${url}/${encodeURIComponent(requestId)}/decision`, decision),
+    onSettled,
+    meta,
+  })
+  const withdraw = useMutation({
+    mutationFn: (requestId: string) => send(`${url}/${encodeURIComponent(requestId)}/withdraw`, {}),
+    onSettled,
+    meta,
+  })
+  return { raise, decide, withdraw }
 }

@@ -16,6 +16,10 @@ vi.mock('./use-dashboard-work', () => ({
   },
   useMarkDashboardWorkSeen: () => ({ mutate: vi.fn() }),
 }))
+// A Viewer's requests have their own tests (use-dashboard-requests.test.tsx): here nobody has any.
+vi.mock('./use-dashboard-requests', () => ({
+  useDashboardRequests: () => ({ openId: null, closeComposer: () => {}, layer: {}, composer: null }),
+}))
 vi.mock('./dashboard-pointing-layer', () => ({ DashboardPointingLayer: () => null }))
 
 import { useDashboardPointing } from './use-dashboard-pointing'
@@ -25,11 +29,12 @@ const ANCHOR = { selector: '#chart', fx: 0.5, fy: 0.5, route: '/', text: '' }
 function row(overrides: Partial<DashboardWorkView>): DashboardWorkView {
   return {
     id: 'c1', kind: 'comment', status: 'approved', anchor: ANCHOR, sessionId: 's1', changed: null, createdAt: 0, closedAt: null,
+    body: '', requester: null, mine: false, decidedBy: null, declineReason: null,
     ...overrides,
   }
 }
 const MARK = { kind: 'mark', anchor: null, sessionId: 's', changed: { selector: '#a', note: 'n', at: 100 } } as const
-const list = (work: DashboardWorkView[]): DashboardWorkList => ({ work, seenThrough: 0 })
+const list = (work: DashboardWorkView[]): DashboardWorkList => ({ work, seenThrough: 0, canDecide: false })
 
 const frameRef = { current: null }
 const agent = { slug: 'agent-a', name: 'Revenue Analyst', avatar: undefined }
@@ -37,6 +42,7 @@ function renderPointing(options: { active?: boolean } = {}) {
   return renderHook(() => useDashboardPointing({
     frameRef, frameLoads: 0, frameReady: true, agentSlug: 'agent-a', routeAgentSlug: 'agent-a', agent, dashboardSlug: 'revenue',
     active: options.active ?? true,
+    canInstruct: true,
   }))
 }
 
