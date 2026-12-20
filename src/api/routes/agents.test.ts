@@ -731,6 +731,17 @@ vi.mock('@shared/lib/services/todo-service', () => ({
   unlinkTodosFromSessions: vi.fn(() => Promise.resolve()),
 }))
 
+vi.mock('@shared/lib/dashboard-work/service', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@shared/lib/dashboard-work/service')>()),
+  deleteDashboardWorkBySessionIds: vi.fn(() => Promise.resolve()),
+}))
+
+vi.mock('@shared/lib/dashboard-work/lifecycle', () => ({
+  dashboardCommentSent: vi.fn(() => Promise.resolve()),
+  dashboardDeleted: vi.fn(() => Promise.resolve()),
+  reportDashboardWorkError: vi.fn(),
+}))
+
 vi.mock('@shared/lib/services/agent-integration-message-service', () => ({
   hasIntegrationMessages: vi.fn(() => Promise.resolve(false)),
 }))
@@ -1013,6 +1024,8 @@ function unreadPreviews(sessionsByAgent: Map<string, Set<string>>): Map<string, 
 }
 import { markSessionUnread, clearSessionUnread, getSessionIdsMarkedUnread, getSessionIdsMarkedUnreadByAgents, deleteSessionUnreadMarks } from '@shared/lib/services/session-unread-service'
 import { unlinkTodosFromSessions } from '@shared/lib/services/todo-service'
+import { deleteDashboardWorkBySessionIds } from '@shared/lib/dashboard-work/service'
+import { dashboardCommentSent } from '@shared/lib/dashboard-work/lifecycle'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { userInputRequestManager } from '@shared/lib/agent-actor/testing/routers/request-manager'
 import { AgentInputRequests } from '@shared/lib/tools/requests/agent-input-requests'
@@ -6608,6 +6621,15 @@ describe('DELETE /:id/sessions/:sessionId', () => {
     expect(unlinkTodosFromSessions).toHaveBeenCalledWith('test-agent', ['sess-1'])
   })
 
+  it('removes what the deleted session was doing on a dashboard', async () => {
+    vi.mocked(deleteSession).mockResolvedValue(true)
+
+    const res = await deleteReq(app, URL)
+
+    expect(res.status).toBe(204)
+    expect(deleteDashboardWorkBySessionIds).toHaveBeenCalledWith('test-agent', ['sess-1'])
+  })
+
   it('deletes a dangling session whose transcript JSONL is gone (no getSession gate)', async () => {
     // getSession returns null when the JSONL is missing — the route must NOT
     // gate on it, or dangling sessions become impossible to remove.
@@ -11191,6 +11213,27 @@ describe('session model/effort resolution — POST /:id/sessions', () => {
     const prompt = String((mockLlmMessagesCreate.mock.calls[0][0] as { messages: Array<{ content: string }> }).messages[0].content)
     expect(prompt).toContain('ask @Billing Agent about the launch plan')
     expect(prompt).not.toContain('[Mentioned:]')
+  })
+
+  it('stores where a dashboard comment points with the session it starts, and refuses a place that is not one before any session exists', async () => {
+    const anchor = { selector: '#chart', fx: 0.5, fy: 0.5, route: '/q3', text: 'Weekly bookings' }
+    expect((await postJson(app, SESSIONS_URL, { message: 'No place' })).status).toBe(201)
+    expect(dashboardCommentSent).not.toHaveBeenCalled()
+
+    const res = await postJson(app, SESSIONS_URL, { message: 'Split by region', dashboardComment: { dashboardSlug: 'revenue', anchor } })
+    expect(res.status).toBe(201)
+    expect(dashboardCommentSent).toHaveBeenCalledExactlyOnceWith(
+      { agentSlug: 'test-agent', dashboardSlug: 'revenue' },
+      expect.objectContaining({ anchor, sessionId: 'session-123' }),
+    )
+
+    // A route that carries a viewer's pass for the frame, and a slug that is a path.
+    for (const dashboardComment of [{ dashboardSlug: 'revenue', anchor: { ...anchor, route: '/api/d/PASSTOKEN123/api/agents/a/artifacts/revenue/q3' } }, { dashboardSlug: '../revenue', anchor }]) {
+      const refused = await postJson(app, SESSIONS_URL, { message: 'Split by region', dashboardComment })
+      expect(refused.status).toBe(400)
+      expect(await refused.json()).toEqual({ error: 'Invalid dashboardComment' })
+    }
+    expect(mockCreateSession).toHaveBeenCalledTimes(2)
   })
 
   it('a session opened by a system notice is named by the first message a person sends, not the notice', async () => {

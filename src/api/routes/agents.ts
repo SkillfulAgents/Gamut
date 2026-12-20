@@ -32,6 +32,9 @@ import { z } from 'zod'
 import { zValidator } from '@hono/zod-validator'
 import { agentAvatarSchema } from '@shared/lib/types/agent-avatar'
 import { startWithCreationSetup } from '@shared/lib/services/session-creation-setup'
+import { registerDashboardWorkRoutes } from './dashboard-work'
+import { dashboardCommentSent, dashboardDeleted } from '@shared/lib/dashboard-work/lifecycle'
+import { sessionDashboardCommentSchema, type SessionDashboardComment } from '@shared/lib/dashboard-work/schema'
 import { completeAgentCreation, reserveAgentCreation } from './agent-creation-request'
 import { getPolyfillJs } from '../speech-recognition-polyfill'
 import accountReauth from './account-reauth'
@@ -2324,6 +2327,19 @@ agents.post('/:id/sessions', AgentUser(), async (c) => {
       dashboardDispatch = parsed.data
     }
 
+    // A comment left on a dashboard says where it points, so the dashboard can
+    // show the agent at that element while this session works. It is written
+    // here, with the session, and not by a second call from the browser: the
+    // caller is the one starting the session, so there is nobody to check.
+    let dashboardComment: SessionDashboardComment | undefined
+    if (body.dashboardComment !== undefined) {
+      const parsed = sessionDashboardCommentSchema.safeParse(body.dashboardComment)
+      if (!parsed.success) {
+        return c.json({ error: 'Invalid dashboardComment' }, 400)
+      }
+      dashboardComment = parsed.data
+    }
+
     // The agent's name is all this route needs of it, and ResolveAgent() read it.
     const agent = getResolvedAgent(c)
 
@@ -2427,6 +2443,13 @@ agents.post('/:id/sessions', AgentUser(), async (c) => {
       return c.json({ ...existing, initialMessageUuid, replayed: true })
     }
 
+    if (dashboardComment) {
+      await dashboardCommentSent(
+        { agentSlug: slug, dashboardSlug: dashboardComment.dashboardSlug },
+        { userId: getCurrentUserId(c), anchor: dashboardComment.anchor, sessionId },
+      )
+    }
+
     // The session runs now, so a failed attribution row leaves the message
     // unattributed rather than failing a session the user can already see.
     if (isAuthMode()) {
@@ -2470,6 +2493,8 @@ agents.post('/:id/sessions', AgentUser(), async (c) => {
     return c.json({ error: 'Failed to create session' }, 500)
   }
 })
+
+registerDashboardWorkRoutes(agents)
 
 // Presentation is derived fresh per response (not persisted), so provider copy
 // changes apply to history retroactively.
@@ -7715,6 +7740,7 @@ agents.delete('/:id/artifacts/:artifactSlug', AgentAdmin(), async (c) => {
     }
 
     await deleteArtifactFromFilesystem(agentSlug, artifactSlug)
+    await dashboardDeleted({ agentSlug, dashboardSlug: artifactSlug })
     return c.body(null, 204)
   } catch (error) {
     console.error('Failed to delete artifact:', error)
