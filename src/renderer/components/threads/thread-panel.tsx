@@ -159,7 +159,7 @@ export function ThreadPanel({ agentSlug, sessionId, target, openDetail }: TrayPa
         />
       ) : (
         <>
-        {canReply && thread && <ReplyInMain sessionId={sessionId} threadId={thread.id} title={thread.name} onShared={close} />}
+        {canReply && thread && <ReplyInMain threadId={thread.id} title={thread.name} onShared={close} />}
         <ThreadConversation
           // The same conversation before and after its first reply creates the thread: the reply box keeps its focus.
           key={target.view === 'new' ? target.key : target.threadId}

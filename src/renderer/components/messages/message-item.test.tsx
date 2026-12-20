@@ -56,8 +56,8 @@ vi.mock('@renderer/components/ui/tooltip', () => ({
 }))
 
 // The session's threads: none (the real default outside a session's own chat) unless a test sets them.
-let mockThreads: import('@renderer/context/thread-context').ThreadContextValue | null = null
-vi.mock('@renderer/context/thread-context', () => ({ useThreads: () => mockThreads }))
+let mockThreads: import('@renderer/context/thread-context-value').ThreadContextValue | null = null
+vi.mock('@renderer/context/thread-context-value', () => ({ useThreads: () => mockThreads }))
 
 const platformAuth = { connected: false as boolean }
 const BILLING_URL = 'https://platform.example.com/dashboard/organizations/org_123?tab=billing'

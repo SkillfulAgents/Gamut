@@ -13,7 +13,7 @@ import { parseUserTags, plainUserTags, type Mention } from '@shared/lib/utils/me
 import { CodeCopyButton } from './code-copy-button'
 import { MentionChip } from './mention-chip'
 import { SentSecretChip } from './sent-secret-chip'
-import { SentThreadChip } from './sent-thread-chip'
+import { SentThreadChip } from './thread-chip'
 import { HtmlBlock } from './html-block'
 import { useBlockBreakout } from './use-block-breakout'
 

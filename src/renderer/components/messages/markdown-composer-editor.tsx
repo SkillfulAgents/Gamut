@@ -869,6 +869,14 @@ const composerDecorationsKey = new PluginKey<DecorationSet>('composer-decoration
 const composerDecorationsMeta = 'composer-decorations:update'
 const editorViews = new WeakMap<HTMLElement, EditorView>()
 
+/** Puts a chip at the composer's caret, as a picker does, and gives the composer the focus to write around it. */
+export function insertComposerChip(element: HTMLElement, chip: Chip) {
+  const view = editorViews.get(element)
+  if (!view?.editable) return
+  view.dispatch(view.state.tr.replaceSelectionWith(markdownSchema.nodes.chip.create(chip)).scrollIntoView())
+  view.focus()
+}
+
 /** Programmatic selection for composer integrations that insert text and tests
  * that need to exercise editing at an exact document position. Positions use
  * ProseMirror's document coordinate space. */
@@ -1051,6 +1059,7 @@ export function MarkdownComposerEditor({
         placeholder,
         spellcheck: 'true',
         ...(dataTestId ? { 'data-testid': dataTestId } : {}),
+        'data-composer-input': '',
         ...(enterKeyHint ? { enterkeyhint: enterKeyHint } : {}),
         // Keep the row-based default as a variable-backed utility so callers'
         // explicit min-height classes can win through tailwind-merge. An inline

@@ -8,6 +8,7 @@ import {
   MarkdownComposerEditor,
   demoteMultilineSetextHeadings,
   escapeLineStart,
+  insertComposerChip,
   selectAllMarkdownComposer,
   setMarkdownComposerSelection,
 } from './markdown-composer-editor'
@@ -408,6 +409,18 @@ describe('MarkdownComposerEditor chips', () => {
     expect(setMarkdownComposerSelection(editor, 1)).toBe(true)
     await userEvent.setup().keyboard('x')
     expect(screen.getByTestId('markdown-value').textContent).toBe(`xUse ${marker}`)
+  })
+
+  it('puts a chip in at the caret and takes the focus, so typing goes on after it', async () => {
+    render(<><ControlledEditor initialValue="can we move" /><button type="button">elsewhere</button></>)
+    const editor = screen.getByTestId('markdown-editor')
+    expect(setMarkdownComposerSelection(editor, 4)).toBe(true)
+    screen.getByRole('button', { name: 'elsewhere' }).focus()
+
+    insertComposerChip(editor, { kind: 'secret', referent: 'API_KEY', label: 'My Key' })
+    expect(editor).toHaveFocus()
+    await userEvent.setup().keyboard('!')
+    expect(screen.getByTestId('markdown-value').textContent).toBe(`can${marker}! we move`)
   })
 
   it('keeps a typed marker as escaped text', async () => {

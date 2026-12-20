@@ -338,8 +338,14 @@ test('Reply in main puts the thread in the main message box, and the sent messag
   await expect(drawer).toHaveCount(0)
   const input = page.getByTestId('message-input')
   await expect(input.getByTestId('thread-chip')).toBeVisible()
+  // As after a quote: the message box has the focus, and typing goes on after the chip.
+  await expect(input).toBeFocused()
+  await page.keyboard.type(' can we move the date')
+  await expect(input).toContainText('can we move the date')
 
-  await input.pressSequentially(' can we move the date')
+  // The chip opens its thread from the message box too.
+  await input.getByTestId('thread-chip').click()
+  await expect(page.getByTestId('thread-panel').getByTestId('thread-replies')).toHaveAttribute('data-thread-session', threadId)
   await input.press('Enter')
   const sent = page.getByTestId('message-user').last()
   await expect(sent).toContainText('can we move the date')

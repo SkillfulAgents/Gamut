@@ -83,7 +83,7 @@ export interface ComposerChipKind {
    * is where the editor draws the kind's `Icon`.
    */
   render: (chip: Chip) => DOMOutputSpec
-  /** Drawn into the chip's `data-chip-icon` element: React, so it can be an avatar. */
+  /** Drawn into the chip's `data-chip-icon` element: React, so it can be an avatar, or the whole chip when it opens something. */
   Icon?: ComponentType<{ chip: Chip; context: ChipContext }>
   /** What the agent receives in place of the marker. Omitted, the marker itself. */
   toAgentText?: (chip: Chip) => string
