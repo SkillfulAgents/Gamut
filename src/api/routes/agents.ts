@@ -177,6 +177,7 @@ import type {
   UserInputRequestScope,
 } from '@shared/lib/tools/requests/request-schema'
 import { forkSession, type ForkSessionOpts } from '@shared/lib/services/session-fork-service'
+import { createOwnerAclOrRollback, importAgentPackage } from '@shared/lib/services/agent-package-import'
 import { displaySlug, createJsonArrayStringifyTransform } from '@shared/lib/utils/file-storage'
 import {
   MAX_UPLOAD_REQUEST_SIZE,
@@ -297,7 +298,6 @@ import {
   exportAgentTemplate,
   exportAgentFull,
   isHostExportBusy,
-  importAgentFromTemplate,
   MAX_COMPRESSED_SIZE,
   installAgentFromSkillset,
   updateAgentFromSkillset,
@@ -1162,24 +1162,7 @@ async function processImport(c: Context, zip: ZipSource, formData: FormData) {
   const mode = formData.get('mode') as string | null
   const importMode = mode === 'full' ? 'full' : 'template'
 
-  const agent = await importAgentFromTemplate(zip, nameOverride || undefined, importMode)
-  await createOwnerAclOrRollback(c, agent.slug)
-  try {
-    const [onboarding, templatePrompt] = await Promise.all([
-      hasOnboardingSkill(agent.slug),
-      getAgentTemplatePrompt(agent.slug),
-    ])
-    await logAuditEvent({ userId: getCurrentUserId(c), object: 'agent', objectId: agent.slug, action: 'imported', details: { name: agent.name } })
-    return c.json({
-      ...agent,
-      hasOnboarding: onboarding.hasOnboarding,
-      templatePrompt,
-      onboardingFirstPrompt: onboarding.firstPrompt,
-    }, 201)
-  } catch (error) {
-    // The agent exists by now, so this must not read as if nothing happened.
-    throw new UploadOutcomeUnknownError(error)
-  }
+  return c.json(await importAgentPackage(getCurrentUserId(c), zip, importMode, nameOverride || undefined), 201)
 }
 
 // GET /api/agents/discoverable-agents - List agents available from skillsets
@@ -1230,7 +1213,7 @@ agents.post('/install-from-skillset', async (c) => {
       agentVersion || '0.0.0',
     )
 
-    await createOwnerAclOrRollback(c, agent.slug)
+    await createOwnerAclOrRollback(getCurrentUserId(c), agent.slug)
     const [onboarding, templatePrompt] = await Promise.all([
       hasOnboardingSkill(agent.slug),
       getAgentTemplatePrompt(agent.slug),
@@ -1349,60 +1332,6 @@ Respond with ONLY those two lines. No labels, no quotes, no explanation.`,
 // to the canonical agent id for all /:id/* routes, stashing it for getAgentId(c).
 // 404s if it doesn't resolve — subsumes the old existence check.
 agents.use('/:id/*', ResolveAgent())
-
-// Create owner ACL entry when an agent is created in auth mode
-async function createOwnerAcl(c: Context, agentSlug: string) {
-  if (!isAuthMode()) return
-  const userId = getCurrentUserId(c)
-  await db.insert(agentAcl).values({
-    id: randomUUID(),
-    userId,
-    agentSlug,
-    role: 'owner',
-    createdAt: new Date(),
-  })
-  // Notification streams load the user's agents when they open; this tells
-  // the creator's open streams to load again and follow the new agent.
-  announceAgentCreated(agentSlug, [userId])
-}
-
-// Insert the owner ACL for a just-created agent, rolling back the on-disk
-// workspace if the ACL write fails. Agent creation writes the workspace
-// (directory + AGENTS.md) before the ACL row exists; without this, a transient
-// ACL insert failure would return 500 but leave an orphaned agent directory
-// with no owner ACL (SUP-207). The cleanup is best-effort and guarded so a
-// failed rollback never masks the original error. In non-auth mode
-// createOwnerAcl is a no-op, so this never rolls back there.
-async function createOwnerAclOrRollback(c: Context, agentSlug: string) {
-  try {
-    await createOwnerAcl(c, agentSlug)
-  } catch (error) {
-    const userId = getCurrentUserId(c)
-    let rolledBack = true
-    try {
-      await deleteAgent(agentSlug)
-    } catch (cleanupError) {
-      // Rollback failed: the agent workspace is now orphaned (exists on disk with
-      // no owner ACL). This is the worst case and needs operator attention, so
-      // report it as a distinct error (the original ACL failure is reported below).
-      rolledBack = false
-      console.error(`Failed to roll back orphaned agent workspace "${agentSlug}" after owner ACL insert failed:`, cleanupError)
-      captureException(cleanupError, {
-        tags: { component: 'agents', operation: 'owner-acl-rollback' },
-        extra: { agentSlug, userId, originalError: error instanceof Error ? error.message : String(error) },
-        level: 'error',
-      })
-    }
-    // Report the ACL insert failure itself. A clean rollback is a recovered
-    // failure (warning); a failed rollback left an orphan behind (error).
-    captureException(error, {
-      tags: { component: 'agents', operation: 'owner-acl-insert' },
-      extra: { agentSlug, userId, rolledBack },
-      level: rolledBack ? 'warning' : 'error',
-    })
-    throw error
-  }
-}
 
 /**
  * Name a session opened by a system notice (voice mode started from the
@@ -1559,7 +1488,7 @@ agents.post('/', async (c) => {
       if (isAuthMode()) announceAgentCreated(slug, [userId])
     } else {
       agent = await createAgent(input)
-      await createOwnerAclOrRollback(c, agent.slug)
+      await createOwnerAclOrRollback(userId, agent.slug)
     }
     await logAuditEvent({ userId, object: 'agent', objectId: agent.slug, action: 'created', details: { name: agent.name } })
     return c.json(agent, 201)
