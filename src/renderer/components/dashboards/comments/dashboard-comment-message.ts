@@ -129,7 +129,7 @@ export function buildDashboardCommentMessage(input: DashboardCommentInput): stri
     `- Dashboard: ${quote(dashboard.name, 120)}, files in /workspace/artifacts/${dashboard.slug}/`,
   ]
   if (page) {
-    lines.push(`- Page: \`${dashboardRoute(page.url, page.basePath)}\` (relative to the dashboard's root)`)
+    lines.push(`- Page: \`${dashboardRoute(page.url)}\` (relative to the dashboard's root)`)
     const { viewport, scroll } = page
     const scrolled = scroll.y > 0 || scroll.x > 0 ? `, scrolled to (${scroll.x}, ${scroll.y}) of a ${scroll.width}×${scroll.height} page` : ''
     lines.push(`- Viewport: ${viewport.width}×${viewport.height} CSS px${scrolled}, ${theme} theme`)

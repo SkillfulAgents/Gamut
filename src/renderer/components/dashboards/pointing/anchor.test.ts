@@ -44,9 +44,10 @@ describe('anchorAt', () => {
 
   it('never carries a viewer\'s pass for the frame in its route', () => {
     const underPass = { ...snapshot({}), url: 'http://localhost/api/d/PASSTOKEN123/api/agents/a/artifacts/revenue/q3?tab=2' }
-    // The page reported the mount without the pass, and then no mount at all.
+    // Whatever the page says its mount is: the right one without the pass, none, or a prefix short enough to leave the pass in.
     expect(anchorAt(underPass, { x: 200, y: 250 })?.route).toBe('/q3?tab=2')
     expect(anchorAt({ ...underPass, basePath: undefined }, { x: 200, y: 250 })?.route).toBe('/q3?tab=2')
+    expect(anchorAt({ ...underPass, basePath: '/api/' }, { x: 200, y: 250 })?.route).toBe('/q3?tab=2')
   })
 
   it('is nothing when the page did not answer, nothing is there, or the element has no name', () => {

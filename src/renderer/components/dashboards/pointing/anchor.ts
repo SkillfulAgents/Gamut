@@ -20,7 +20,7 @@ export function anchorAt(snapshot: DashboardSnapshot | null, point: { x: number;
     selector: element.selector,
     fx: rect.width > 0 ? fraction((point.x - rect.x) / rect.width) : 0.5,
     fy: rect.height > 0 ? fraction((point.y - rect.y) / rect.height) : 0.5,
-    route: dashboardRoute(snapshot.url, snapshot.basePath),
+    route: dashboardRoute(snapshot.url),
     // The words a person would know the element by: its own, else its label,
     // else the text around it (a chart's bars have none of their own).
     text: cutShort(element.text || element.label || element.context || ''),

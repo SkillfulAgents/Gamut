@@ -30,7 +30,7 @@ interface DashboardPointingOptions {
   active: boolean
 }
 
-export interface DashboardPointing {
+interface DashboardPointing {
   /** The app has something to draw at an element, so the page is asked to say when its layout moves. */
   drawsAtAnchors: boolean
   /** The header's switch, offered once the agent has something on this dashboard. */

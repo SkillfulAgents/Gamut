@@ -28,7 +28,9 @@ export function registerDashboardWorkRoutes(agents: Hono): void {
     const ref = dashboardRef(c)
     if (!ref) return c.json({ error: 'Invalid dashboard' }, 400)
     try {
-      let work = await listDashboardWork(ref)
+      // What this person has been shown does not depend on the list: both are read at once.
+      const [listed, seenThrough] = await Promise.all([listDashboardWork(ref), dashboardWorkSeenThrough(ref, getCurrentUserId(c))])
+      let work = listed
       // Only rows at work can need closing: a turn end the host missed.
       const approved = work.filter(row => row.status === 'approved')
       if (approved.length > 0) {
@@ -41,10 +43,7 @@ export function registerDashboardWorkRoutes(agents: Hono): void {
           work = await listDashboardWork(ref)
         }
       }
-      const list: DashboardWorkList = {
-        work,
-        seenThrough: await dashboardWorkSeenThrough(ref, getCurrentUserId(c)),
-      }
+      const list: DashboardWorkList = { work, seenThrough }
       return c.json(list)
     } catch (error) {
       reportDashboardWorkError(error, 'list', ref)

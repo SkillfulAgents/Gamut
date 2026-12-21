@@ -183,7 +183,7 @@ export function useDashboardAnchorBoxes(
       const parsed = dashboardLocateResultSchema.safeParse(data)
       if (!parsed.success || parsed.data.id !== asked) return
       const answered: DashboardAnchorBoxes = {
-        route: dashboardRoute(parsed.data.url, parsed.data.basePath),
+        route: dashboardRoute(parsed.data.url),
         boxes: new Map(parsed.data.located.map((located) => [located.key, located])),
       }
       // A page can say its layout moved ten times a second (an animation that touches the DOM)

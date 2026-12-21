@@ -65,6 +65,10 @@ function show(work: DashboardWorkView[], props: Partial<Props> = {}) {
       agent={{ slug: 'agent-a', name: 'Revenue Analyst', avatar: { color: 'Blue' } as never }}
       work={listed}
       agentHidden={false}
+      leaving
+      onHold={() => {}}
+      showing={0}
+      onFinishedDrawn={() => {}}
       {...more}
     />
   )

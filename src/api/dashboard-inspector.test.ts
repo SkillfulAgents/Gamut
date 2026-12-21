@@ -341,7 +341,7 @@ describe('dashboard inspector', () => {
         'junk',
       ])
       const result = lastLocated(h)
-      expect(result).toMatchObject({ type: DASHBOARD_LOCATE_RESULT_TYPE, id: 'l1', basePath: '/api/agents/a/artifacts/d/' })
+      expect(result).toMatchObject({ type: DASHBOARD_LOCATE_RESULT_TYPE, id: 'l1' })
       expect(result.url).toBe('http://localhost:47891/api/agents/a/artifacts/d/#/q3')
       expect(result.located).toEqual([
         { key: 'a', rect: { x: 100, y: 50, width: 200, height: 100 }, inView: true },
