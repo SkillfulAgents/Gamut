@@ -188,8 +188,9 @@ Other properties worth not regressing:
 **WebSocket upgrades are forwarded too**, by a second handler
 (`main/cloud-stream-proxy.ts`) on the server's `upgrade` event. They have to be:
 an upgrade leaves the request/response cycle and never reaches Hono, so the two
-halves of one feature are necessarily two files. Without it the browser view —
-the renderer's one WebSocket — is dead against a cloud workspace.
+halves of one feature are necessarily two files. Both the browser view and the shared dashboard
+cursor connection use this proxy. The latter opens only while another account is
+present on the visible dashboard.
 
 Two things it does differently from the sibling `browser-stream-proxy.ts`:
 
@@ -716,7 +717,7 @@ in-process; no app, no windows.
 
 **The app** — [`e2e/live/cloud-electron/`](../e2e/live/cloud-electron/README.md)
 launches the real desktop app with a remote debugging port and drives it over
-CDP against the same stack: 28 checks across target resolution, onboarding on
+CDP against the same stack: 30 checks across target resolution, onboarding on
 the remote workspace, whether cloud mode reaches a *different machine's* data,
 capability gating, restart persistence, and the way back to local. Run it before
 merging anything that touches the proxy, the target, auth mode or the gating

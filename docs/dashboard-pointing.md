@@ -1,8 +1,8 @@
 # Pointing on a dashboard
 
 What the app draws at the elements of a dashboard: the agent where it is working, its outline on
-what it changed, and the pins of a Viewer's change requests. Shared cursors are the next step and
-use the same foundation (anchors).
+what it changed, the pins of a Viewer's change requests, and teammates' cursors. All of it is
+placed by anchors.
 
 ## Anchors
 
@@ -20,10 +20,14 @@ size and the page reflows.
 | `locate` request / result | app → page → app | Where a list of anchors are now: a box and `inView` per anchor found, and the page's URL |
 | `layout-changed` | page → app | Scroll, resize or DOM change, at most ten a second, and only after the app's host-features message says `anchors: true` |
 | `pointer-down` | page → app | Someone pressed inside the page; says nothing about where. Same condition. A card the app has open over the dashboard closes on it |
+| `pointer` | page → app | The anchor under the person's own pointer and the page's URL, at most five a second, or `at: null` when it left. Only after the host-features message says `pointer: true` |
+| `look` | page → app | A primary press held still for 400 ms (not in a text field): a "look here". The click that ends the press is still the page's. Same condition |
+| `scroll-to` | app → page | Bring the element a selector names into view. Nothing is answered |
 
 Every message is a Zod schema and is validated on receipt. The page answers only its trusted
-parent, as before. The app says `anchors: true` only while it has something to draw, so a page
-nobody draws on observes nothing.
+parent, as before. The app says `anchors: true` only while it has something to draw, and
+`pointer: true` only while cursors are shared, so a page nobody draws on observes nothing and a
+page of an agent nobody else is on is never asked where the pointer is.
 
 The overlay (`src/renderer/components/dashboards/pointing/`) is the app's own, laid over the
 frame with `pointer-events: none`; only its own buttons and cards take the pointer. An anchor
@@ -149,6 +153,91 @@ view's own first read of the list). A reload loses what the person had done insi
 
 While a dashboard is captured for a comment's screenshot the layer is hidden, so the capture is
 the dashboard alone.
+
+## Teammates' cursors
+
+Everyone with a role on the agent, including Viewers, can share a pointer on an open dashboard.
+The arrow follows a named element and a point inside its box, so it points at the same content
+when the page reflows. A held press adds a "look here" ring and still ends in a click.
+
+| Step | Where |
+|---|---|
+| Find the innermost element under the pointer that can be named | `src/api/dashboard-inspector.ts` |
+| Validate the anchor and send the latest move at most five times a second | `cursors/use-dashboard-pointer-sender.ts` |
+| Connect to `/api/agents/:id/dashboards/:slug/cursors` over WebSocket | `cursors/use-dashboard-cursor-connection.ts` |
+| Check access and publish reports on the agent and dashboard's AppState topic | `src/main/dashboard-cursor-socket.ts`, `src/cf/lib/dashboard-cursors.ts`, `dashboard-pointer/pointer-feed.ts` |
+| Keep one arrow per person and batch changes for each receiving connection | `dashboard-pointer/pointer-batch.ts` |
+| Update the roster and draw arrows over the frame | `cursors/cursor-roster.ts`, `cursors/dashboard-cursor-overlay.tsx` |
+
+**When to connect.** A visible signed-in tab on a shared agent observes the header's existing
+presence query and selects one answer from it: is a different account on this same dashboard.
+Another tab of your own is insufficient. Pointer capture starts after the server sends `ready`.
+Leaving or hiding the dashboard closes the socket. A silent departure can lag through the 75 s
+presence expiry and the next 60 s poll. Movement never writes presence or invalidates the header.
+While it is wanted the browser keeps trying: after a drop it waits 1 s, doubling to at most 30 s,
+so cursors come back after a deploy. If a proxy blocks the upgrade, only cursors are unavailable.
+The Desktop cloud workspace uses its existing WebSocket proxy.
+
+**One rule per concern.** A position is disposable: only the latest matters. So nothing is
+acknowledged, retried or stored, in either direction.
+
+| Concern | Rule |
+|---|---|
+| Sending | The browser sends the latest position at most five times a second, a look at most once a second and "left" once. The server publishes a connection's reports in the order they came |
+| Rate limit | 4 KiB a report and 150 reports per connection in a 10 s window, counted in memory. Past it a report is dropped without a reply. "Left" is always taken |
+| Receiving | Each connection is sent the latest position per person, the first change at once and then at most every 200 ms |
+| Who is shown | One arrow per person, at the tab that last said where their pointer is, for at most eight people. Nobody is sent their own arrow. Once full, active arrows stay; a new mover replaces one idle for 10 s; a look replaces even an active one |
+| Resting pointers | The sender's connection remembers its last position. It says it again to each newcomer and every 15 s. A receiver forgets a cursor after 50 s of silence |
+| Slow or gone browsers | The server pings every 15 s and closes a connection with no pong for 30 s. The browser closes one with no ping for 40 s |
+| Access | Checked at the upgrade, on a membership notice and every 60 s. A revocation notice closes at once. The browser asks again after any close but a refused frame (4400): a session that ran out closes like lost access, and the next attempt may carry a new one |
+
+**Access.** The upgrade bypasses Hono, so `admitCursors` applies the `AgentRead` rule itself: a
+session, then a role on the agent or a workspace admin. The same function runs again on a
+membership notice and every 60 s (`ACCESS_RECHECK_MS`, the notifications feed's period), so a
+missed notice, a sign-out, an expired session or a demoted admin ends sharing within a minute.
+It also checks the `Origin`: every workspace is on one site, so a SameSite cookie is sent with an
+upgrade from another workspace's page, and only the origin tells them apart. Desktop's proxy
+sends a bearer and no origin; a cookie with no origin is refused. The server assigns the
+connection's identity, name and color. The connection owns its subscriptions and timers.
+
+**Reports.** The renderer and the server validate a selector and route with the same restricted
+anchor schema. The route is `dashboardRoute`'s, which is never more of the frame's path than the
+dashboard's own route.
+
+**Delivery.** AppState distributes each publication to every connection on the dashboard, and
+each connection keeps only what its browser will be sent (`PointerBatch`). A tab's "left" ends
+only the arrow that tab placed. When a person's pointer moves to another tab of theirs, the
+earlier tab stops saying its position again. Closing a connection clears its arrow. Reconnecting
+starts with an empty roster. A pointer that was already still when capture started appears on
+its next move.
+
+**Known limits.** The rate limit is per connection, so a member who opens many connections has
+that allowance on each. A receiver that stops reading is closed by its missing pongs, not by
+queued bytes, which Workers do not report. Revoked access can last up to 60 s when the notice is
+lost. An anchor's route is the dashboard's own path with its query string and hash, so what a
+dashboard keeps in its URL (a filter, a search) reaches everyone connected while the pointer
+moves; dropping it would draw arrows across differently filtered views. A connection's
+publications go out one after another with no bound on the queue, so a slow AppState on
+Cloudflare delays positions and does not drop them; that and the cost of a publication there have
+not been measured on a deployed Worker.
+
+What is drawn, and for how long: the arrow glides to each new position over one report interval (200 ms); the person's
+first name is up for 3 seconds from when the arrow is drawn for an arrival (a first position, a
+move after being idle, a "look here", or coming into view), and while your pointer rests on the
+arrow; an arrow that has not moved for 10 s is faded; one pointing outside your view is a chip at
+the top or bottom edge that scrolls there; one arrow per person, for up to eight people. The name's
+seconds are a CSS animation on the label, so they start when it is drawn and cannot run out on a
+page still loading. Nothing is drawn while the frame loads, and the layer is new for each
+document.
+
+The layer (`.dashboard-cursor-layer`) sits one step under the pointing layer, so an arrow passes
+behind a card or the agent, and takes no pointer events but for its edge chips. It is hidden
+during a comment's screenshot, as the pointing layer is. The header's eye menu has a switch that
+hides teammates' cursors for this person in this browser; theirs is still sent. Below 1024 px
+of window width the switch is in the header's menu with the other buttons, not under the eye.
+
+Analytics: `dashboard_look_here_sent`, `dashboard_teammate_cursor_followed` (an edge chip),
+`dashboard_teammate_cursors_toggled`. No event per movement.
 
 ## Telling people
 

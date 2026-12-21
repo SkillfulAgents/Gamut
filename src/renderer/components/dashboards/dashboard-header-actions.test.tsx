@@ -74,10 +74,35 @@ describe('the dashboard header in a narrow window', () => {
     expect(screen.getByTestId('dashboard-more-menu-content')).toBeTruthy()
   })
 
+  it('offers the cursors switch in the same two places, with the agent on the dashboard or without', async () => {
+    const onToggle = vi.fn()
+    // Teammates are here and the agent is not: the eye and the menu's switches are there for the cursors alone.
+    show(actions({ teammateCursors: { hidden: false, onToggle } }))
+    expect(screen.getByTestId('dashboard-show-menu').className).toMatch(/\bhidden\b.*\blg:inline-flex\b/)
+    expect(screen.getByTestId('dashboard-show-menu').className).not.toContain('text-muted-foreground')
+    await userEvent.click(menu())
+    expect(screen.queryByTestId('dashboard-show-agent-switch')).toBeNull()
+    const cursorsSwitch = screen.getByTestId('dashboard-more-menu-content').querySelector('[data-testid="dashboard-show-cursors-switch"]')!
+    expect(cursorsSwitch.getAttribute('aria-checked')).toBe('true')
+    await userEvent.click(cursorsSwitch)
+    expect(onToggle).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('dashboard-more-menu-content')).toBeTruthy()
+  })
+
+  it.each([
+    [{ hidden: true }, { hidden: false }, false],
+    [{ hidden: false }, { hidden: true }, false],
+    [{ hidden: true }, { hidden: true }, true],
+  ])('crosses the eye out only when everything it offers is hidden (agent %j, cursors %j)', (agent, cursors, crossedOut) => {
+    show(actions({ agentOnDashboard: { ...agent, onToggle: vi.fn() }, teammateCursors: { ...cursors, onToggle: vi.fn() } }))
+    expect(screen.getByTestId('dashboard-show-menu').className.includes('text-muted-foreground')).toBe(crossedOut)
+  })
+
   it('offers no switch while nothing is drawn over the dashboard, and no Dock where there is none', async () => {
     show(actions({ onAddToDock: undefined }))
     await userEvent.click(menu())
     expect(screen.queryByTestId('dashboard-show-agent-switch')).toBeNull()
+    expect(screen.queryByTestId('dashboard-show-cursors-switch')).toBeNull()
     expect(hasRow('Add to Dock')).toBe(false)
     expect(hasRow('Open in new window')).toBe(true)
   })

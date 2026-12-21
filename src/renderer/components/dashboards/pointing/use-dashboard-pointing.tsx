@@ -4,17 +4,7 @@ import { DashboardPointingLayer } from './dashboard-pointing-layer'
 import { useDashboardRequests, type DashboardRequests } from './use-dashboard-requests'
 import { useDashboardWork, useMarkDashboardWorkSeen } from './use-dashboard-work'
 import { NO_DASHBOARD_WORK_DRAWN, useSeenDashboardWork, type DashboardWorkDrawn } from './use-seen-dashboard-work'
-
-/** Per browser, for every dashboard: it changes only what this person sees. */
-const AGENT_HIDDEN_KEY = 'gamut:dashboard-agent-hidden'
-
-function readAgentHidden(): boolean {
-  try {
-    return window.localStorage.getItem(AGENT_HIDDEN_KEY) === 'true'
-  } catch {
-    return false
-  }
-}
+import { useHideDashboardAgent } from '../use-dashboard-visibility'
 
 interface DashboardPointingOptions {
   frameRef: RefObject<HTMLIFrameElement | null>
@@ -71,18 +61,9 @@ export function useDashboardPointing({
     // list with no read on its way is the one to judge a notification's request by.
     listed: data && isFetchedAfterMount && !isFetching ? data.work : null,
   })
-  const [agentHidden, setAgentHidden] = useState(readAgentHidden)
+  const [agentHidden, setAgentHidden] = useHideDashboardAgent()
 
-  const toggleAgent = useCallback(() => {
-    setAgentHidden((hidden) => {
-      try {
-        window.localStorage.setItem(AGENT_HIDDEN_KEY, String(!hidden))
-      } catch {
-        // Private mode: the switch still works until the page is closed.
-      }
-      return !hidden
-    })
-  }, [])
+  const toggleAgent = useCallback(() => setAgentHidden(!agentHidden), [agentHidden, setAgentHidden])
 
   const listed = useMemo(() => data?.work ?? [], [data])
   // Finished work is shown to a person once and then leaves the dashboard; a

@@ -98,8 +98,10 @@ const PINNED_CALL_SITES: Record<string, string> = {
     'PDF, or the session media URL that parse-tool-result.ts composes from ' +
     'getApiBaseUrl() (the same address the <img> refs load from)',
   // Not third-party — this one IS our API, reached over ws:// instead of http://.
+  'components/dashboards/cursors/use-dashboard-cursor-connection.ts::useDashboardCursorConnection.connect::WebSocket(url)':
+    'getApiBaseUrl() with http(s) changed to ws(s), keeping the Desktop cloud prefix and using a relative URL on web.',
   'hooks/use-browser-stream.ts::useBrowserStream::WebSocket(wsUrl)':
-    'one of two sites that do scheme surgery (the Local dictation socket below is the other): it splits getApiBaseUrl() into a ' +
+    'like the other WebSockets, it splits getApiBaseUrl() into a ' +
     "literal 'ws'/'wss' scheme and a host, so no single leading expression " +
     'derives the origin even though the host does. The `window.location.host` ' +
     'fallback is correct — getApiBaseUrl() is empty in web mode, where ' +
@@ -149,6 +151,8 @@ const DIRECT_BASE_URL_CONSUMERS: Record<string, string> = {
   'components/ui/user-avatar.tsx': '<img src> — authenticated workspace photo, including the desktop cloud prefix',
   'components/home/dashboard-card.tsx': '<img src> — dashboard screenshot',
   'components/dashboards/dashboard-view.tsx': '<iframe src> — embedded dashboard',
+  'components/dashboards/cursors/use-dashboard-cursor-connection.ts':
+    "WebSocket — teammates' cursors on one open dashboard",
   'components/volumes/volume-file-browser.tsx':
     'volume preview and download URLs — handed to the shared file renderers and media/link elements, so they need a URL rather than apiFetch; getApiBaseUrl() preserves the desktop cloud prefix',
   'lib/workspace-file-url.ts':

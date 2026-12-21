@@ -174,15 +174,16 @@ export function PresenceHeartbeat(): null {
  * announces: an entry that ran out (a closed laptop) in an agent nobody else
  * is reporting to.
  */
-export function useAgentPresence(agentSlug: string, enabled = true) {
+export function useAgentPresence<Selected = PresentPerson[]>(agentSlug: string, enabled = true, select?: (people: PresentPerson[]) => Selected) {
   const { isAuthMode } = useUser()
   const queryClient = useQueryClient()
-  return useQuery<PresentPerson[]>({
+  return useQuery<PresentPerson[], Error, Selected>({
     queryKey: agentPresenceQueryKey(agentSlug),
     queryFn: ({ signal }) => loadAgentPresence(queryClient, agentSlug, signal),
     enabled: isAuthMode && enabled,
     staleTime: PRESENCE_HEARTBEAT_MS,
     refetchInterval: presenceRefetchInterval,
+    select,
   })
 }
 

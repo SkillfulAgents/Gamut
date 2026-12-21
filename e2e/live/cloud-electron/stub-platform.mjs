@@ -45,6 +45,9 @@ export async function startStubPlatform({
   orgId,
   email,
   platformToken,
+  // A second member of the same org, for checks that need two people on the
+  // workspace. A platform-controlled deployment takes members only from here.
+  teammate = null,
   port = 0,
 } = {}) {
   const { publicKey, privateKey } = await generateKeyPair('RS256', { extractable: true })
@@ -92,7 +95,13 @@ export async function startStubPlatform({
       })
       req.on('end', () => {
         const form = new URLSearchParams(body)
-        if (form.get('subject_token') !== platformToken) {
+        const subjectToken = form.get('subject_token')
+        const member = subjectToken === platformToken
+          ? { email, name: 'E2E Owner', role: 'owner' }
+          : teammate && subjectToken === teammate.platformToken
+            ? { email: teammate.email, name: teammate.name, role: 'member' }
+            : null
+        if (!member) {
           send(400, { error: 'invalid_grant' })
           return
         }
@@ -104,14 +113,14 @@ export async function startStubPlatform({
         const now = Math.floor(Date.now() / 1000)
         new SignJWT({
           org_id: orgId,
-          email,
+          email: member.email,
           email_verified: true,
-          name: 'E2E Owner',
-          role: 'owner',
+          name: member.name,
+          role: member.role,
         })
           .setProtectedHeader({ alg: 'RS256', typ: DEPLOYMENT_ASSERTION_TYP, kid: jwk.kid })
           .setIssuer(issuer)
-          .setSubject(`stub-user|${email}`)
+          .setSubject(`stub-user|${member.email}`)
           // The deployment pins its own base URL as the sole audience, and
           // strips a trailing slash before comparing — so mint it the same way.
           .setAudience(resource.replace(/\/+$/, ''))

@@ -16,8 +16,9 @@
  * their lifetime are torn down when it changes.
  */
 
+import WebSocket from 'ws'
 import { join } from 'node:path'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import {
   launchApp,
   seedDataDir,
@@ -422,6 +423,168 @@ try {
       `${escaped.length} request(s) bypassed the proxy:\n  ${escaped.slice(0, 5).join('\n  ')}`,
     )
   })
+
+  // ── C, continued ──────────────────────────────────────────────────────────
+  // Shared cursors are the one feature that needs all of this at once: accounts
+  // (so only cloud mode has them on the desktop), a dashboard frame on another
+  // origin than the app window, a WebSocket through the proxy, and
+  // the injected inspector answering a `file://` parent. After C6 on purpose: a
+  // cloud dashboard loads at the deployment's own address.
+  group('C+. Teammates\' cursors on a cloud dashboard')
+  if (!STACK.teammatePlatformToken) console.log('  (left out: LIVE_TEAMMATE_PLATFORM_TOKEN is not set, so there is no second member)')
+  else {
+
+  /** A second member of the workspace, signed in at the deployment the way the desktop app is: the teammate. */
+  const teammate = { token: '', id: null, events: [], stream: null }
+  const asTeammate = (path, init = {}) =>
+    fetch(`${STACK.deploymentUrl}${path}`, {
+      ...init,
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${teammate.token}`, ...(init.headers ?? {}) },
+    })
+  let sequence = 0
+  const reportPresence = async (state) => {
+    const response = await asTeammate('/api/presence', {
+      method: 'POST',
+      body: JSON.stringify({
+        state, tabId: 'desktop-test-peer', sequence: ++sequence,
+        ...(state === 'here' ? { location: { kind: 'dashboard', agentSlug: cloudAgentSlug, dashboardSlug: 'revenue' } } : {}),
+      }),
+    })
+    expect(response.ok, `teammate presence failed (${response.status})`)
+  }
+  const pointerPath = () => `/api/agents/${cloudAgentSlug}/dashboards/revenue`
+  const anchorOn = (selector) => ({ selector, fx: 0.5, fy: 0.5, route: '/' })
+
+  await check('C7 a second member joins the workspace and the cloud agent', async () => {
+    expect(NODE3_DATA, 'LIVE_NODE3_DATA_DIR is needed to seed a dashboard on the deployment')
+    const dashboardDir = join(NODE3_DATA, 'agents', cloudAgentSlug, 'workspace', 'artifacts', 'revenue')
+    mkdirSync(dashboardDir, { recursive: true })
+    writeFileSync(join(dashboardDir, 'package.json'), JSON.stringify({ name: 'Q3 Revenue', version: '1.0.0' }))
+    writeFileSync(
+      join(dashboardDir, 'index.html'),
+      '<!doctype html><html><head><meta charset="utf-8"><title>Q3 Revenue</title></head><body style="margin:0;padding:32px;font-family:system-ui">'
+        + '<h1>Q3 revenue</h1><p><span data-testid="emea-value" style="font-size:28px">$1.2M</span></p><p id="notes">Notes</p></body></html>',
+    )
+    const started = await api(page, `/api/agents/${cloudAgentSlug}/start`, { method: 'POST' })
+    expect(started.status < 300, `start failed: ${JSON.stringify(started)}`)
+
+    // A platform-controlled deployment has no sign-up: a member arrives with a grant from the platform.
+    const form = (fields) => ({ method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(fields) })
+    const grant = await fetch(`${STACK.authIssuerUrl}/token/deployment-assertion`, form({
+      grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
+      subject_token: STACK.teammatePlatformToken,
+      subject_token_type: 'urn:ietf:params:oauth:token-type:access_token',
+      resource: STACK.deploymentUrl,
+    }))
+    expect(grant.ok, `the platform gave the teammate no grant: ${grant.status} ${await grant.clone().text()}`)
+    const exchanged = await fetch(`${STACK.deploymentUrl}/api/auth/token/exchange`, form({
+      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+      assertion: (await grant.json()).access_token,
+    }))
+    expect(exchanged.ok, `the deployment did not take the teammate's grant: ${exchanged.status} ${await exchanged.clone().text()}`)
+    teammate.token = (await exchanged.json()).access_token
+    const session = await asTeammate('/api/auth/get-session')
+    teammate.id = (await session.json())?.user?.id
+    expect(teammate.id, 'the teammate has no session on the deployment')
+    const granted = await api(page, `/api/agents/${cloudAgentSlug}/access`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: teammate.id, role: 'user' }),
+    })
+    expectEqual(granted.status, 201, `access failed: ${JSON.stringify(granted.body)}`)
+
+    await reportPresence('here')
+    const ws = new WebSocket(STACK.deploymentUrl.replace(/^http/, 'ws') + pointerPath() + '/cursors', {
+      headers: { Authorization: 'Bearer ' + teammate.token },
+    })
+    teammate.stream = ws
+    ws.on('error', () => { teammate.failed = true })
+    ws.on('message', bytes => {
+      const frame = JSON.parse(bytes.toString())
+      if (frame.kind === 'ready') teammate.ready = true
+      if (frame.kind === 'ping') ws.send('pong')
+      if (frame.kind === 'batch') {
+        teammate.events.push(...frame.events)
+      }
+    })
+    await waitFor('the teammate socket', () => teammate.ready || teammate.failed, { timeoutMs: 10_000 })
+    expect(teammate.ready, 'the teammate could not join')
+  })
+
+  const sockets = []
+  // What this window said on its cursor connection, for the message of a check that fails.
+  const cursorFrames = []
+  page.on('websocket', socket => {
+    sockets.push(socket.url())
+    if (!socket.url().includes('/dashboards/revenue/cursors')) return
+    socket.on('framesent', ({ payload }) => cursorFrames.push(String(payload).slice(0, 120)))
+    socket.on('close', () => cursorFrames.push('closed'))
+  })
+  await check('C8 the desktop app draws the teammate\'s cursor at the element, on a frame it cannot read', async () => {
+    // The roles this window holds were fetched before the teammate joined.
+    await reload(page)
+    await page.evaluate((slug) => { window.location.hash = `#/agents/${slug}/dashboards/revenue` }, cloudAgentSlug)
+    const value = page.frameLocator('iframe').getByTestId('emea-value')
+    await value.waitFor({ timeout: 60_000 })
+    const frameUrl = page.frames().map((frame) => frame.url()).find((url) => url.includes('/artifacts/revenue'))
+    expect(frameUrl?.startsWith(STACK.deploymentUrl), `the cloud dashboard should load at the deployment, got ${frameUrl}`)
+    expect(new URL(frameUrl).origin !== new URL(page.url()).origin, 'the frame should be another origin than the app window')
+    expectEqual(await page.evaluate(() => document.querySelector('iframe')?.contentDocument ?? null), null, 'the app can read the frame')
+
+    // The teammate points at the figure. Repeated, as a browser's keepalive would: the app's stream may open after the first.
+    const arrow = page.locator('[data-testid="dashboard-cursor"]')
+    await waitFor('the teammate\'s arrow', async () => {
+      teammate.stream.send(JSON.stringify({ kind: 'position', anchor: anchorOn('[data-testid="emea-value"]') }))
+      return (await arrow.count()) === 1
+    }, { timeoutMs: 30_000, intervalMs: 1_000 })
+    await waitFor('the arrow on the figure', async () => {
+      const [target, tip] = await Promise.all([value.boundingBox(), arrow.boundingBox()])
+      return target && tip
+        && Math.abs(tip.x - (target.x + target.width / 2)) < 2
+        && Math.abs(tip.y - (target.y + target.height / 2)) < 2
+    }, { timeoutMs: 15_000 })
+    expectEqual(await arrow.locator('[data-testid="dashboard-cursor-name"]').innerText(), 'Sam', 'the arrow should carry the teammate\'s first name')
+    const stream = sockets.find((url) => url.includes('/dashboards/revenue/cursors'))
+    expect(stream?.includes('/cloud/'), `the cursor stream should go through the proxy, got ${stream}`)
+  })
+
+  await check('C9 this window\'s pointer and "look here" reach the teammate through the proxy', async () => {
+    await reportPresence('here')
+    const notes = page.frameLocator('iframe').locator('#notes')
+    const box = await notes.boundingBox()
+    const x = box.x + box.width / 2
+    const y = box.y + box.height / 2
+    const mine = (kind) => teammate.events.filter((event) => event.kind === kind && event.sender.id !== teammate.id && event.anchor?.selector === '#notes')
+    const heard = async (what, kind, act) => {
+      try {
+        await waitFor(what, async () => {
+          await act?.()
+          return mine(kind).length > 0
+        }, { timeoutMs: 15_000, intervalMs: 500 })
+      } catch (error) {
+        const events = teammate.events.slice(-6).map((event) => [event.kind, event.sender.id === teammate.id ? 'own' : 'other', event.anchor?.selector ?? null])
+        throw new Error(`${error.message}; this window sent ${JSON.stringify(cursorFrames.slice(-6))}; the teammate heard ${JSON.stringify(events)} on a socket in state ${teammate.stream.readyState}`)
+      }
+    }
+    // Moved until it is heard, as a hand keeps moving: a move the page did not see is not said later.
+    let nudge = 0
+    await heard('the teammate to hear this window\'s position', 'position', async () => {
+      nudge = nudge === 3 ? 0 : 3
+      await page.mouse.move(x - nudge, y - nudge)
+    })
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await heard('the teammate to hear this window\'s look', 'look')
+    await page.mouse.up()
+  })
+
+  // Whatever the checks above made of it: the next group starts from the shell, with nobody following.
+  teammate.stream?.close()
+  if (teammate.token) await reportPresence('left')
+  await page.evaluate(() => { window.location.hash = '#/' })
+  await waitForAppReady(page)
+
+  }
 
   // ── D ─────────────────────────────────────────────────────────────────────
   group('D. Capability gating, live')

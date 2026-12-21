@@ -86,6 +86,8 @@ declareServerCapabilities({
 })
 
 const SERVICE_WORKER = '/sw.js'
+/** A dashboard's cursor WebSocket (dashboard-cursors.ts). */
+const CURSORS_PATH = /^\/api\/agents\/[^/]+\/dashboards\/[^/]+\/cursors$/
 /** The live browser view's WebSocket (browser-stream.ts). */
 const BROWSER_STREAM_PATH = /^\/api\/agents\/([^/]+)\/browser\/stream$/
 /** A dashboard's WebSockets (artifact-stream.ts). */
@@ -131,6 +133,11 @@ export default {
       void prepareDeployOnce(env, ctx, origin)
       // A WebSocket upgrade does not go through the API's routes, as on the Node server (browser-stream-proxy.ts).
       if (request.headers.get('Upgrade')?.toLowerCase() === 'websocket') {
+        if (CURSORS_PATH.test(pathname)) {
+          const { upgradeCursors } = await import('./lib/dashboard-cursors')
+          // The connection publishes in the background, its "left" at close included: without the lifetime that work is cancelled.
+          return await runWithBackground(ctx, () => upgradeCursors(request))
+        }
         const browserStream = BROWSER_STREAM_PATH.exec(pathname)
         if (browserStream) return await (await import('./lib/browser-stream')).serveBrowserStream(request, decodeURIComponent(browserStream[1]), ctx)
         if (ARTIFACT_STREAM_PATH.test(pathname)) return await (await import('./lib/artifact-stream')).serveArtifactStream(withClientAddress(request))

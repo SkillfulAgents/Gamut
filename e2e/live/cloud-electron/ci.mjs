@@ -1,7 +1,7 @@
 /**
  * The CI-runnable form of the live app suite.
  *
- * Same 28 checks, same harness, same real desktop app — but with the platform
+ * Same checks, same harness, same real desktop app — but with the platform
  * half replaced by `stub-platform.mjs`, so nothing here needs Supabase, a
  * wrangler worker, or a platform checkout. The deployment stays a real auth-mode
  * build of this app; only discovery and grant minting are stubbed.
@@ -31,6 +31,7 @@ const DEPLOYMENT_URL = `http://127.0.0.1:${DEPLOYMENT_PORT}`
 const ORG_ID = 'org_11111111-1111-1111-1111-111111111111'
 const EMAIL = 'e2e-owner@test.io'
 const PLATFORM_TOKEN = 'plat_sa_ci_deadbeefdeadbeefdeadbeefdeadbeef'
+const TEAMMATE = { platformToken: 'plat_sa_ci_feedfacefeedfacefeedfacefeedface', email: 'e2e-teammate@test.io', name: 'Sam Rivera' }
 
 const scratch = mkdtempSync(join(tmpdir(), 'cloud-ci-'))
 const deploymentData = join(scratch, 'deployment')
@@ -58,6 +59,7 @@ try {
     orgId: ORG_ID,
     email: EMAIL,
     platformToken: PLATFORM_TOKEN,
+    teammate: TEAMMATE,
   })
   started.push({ name: 'stub platform', close: () => platform.close() })
   console.log(`stub platform: ${platform.url}`)
@@ -126,6 +128,7 @@ try {
         LIVE_PROXY_URL: platform.url,
         LIVE_DEPLOYMENT_URL: DEPLOYMENT_URL,
         LIVE_PLATFORM_TOKEN: PLATFORM_TOKEN,
+        LIVE_TEAMMATE_PLATFORM_TOKEN: TEAMMATE.platformToken,
         LIVE_ORG_ID: ORG_ID,
         LIVE_EMAIL: EMAIL,
         LIVE_APP_DATA_DIR: appData,
