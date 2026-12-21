@@ -234,6 +234,8 @@ interface DashboardInfo {
   logStream: fs.WriteStream | null
   /** `bun run build` refreshing dist/ while the server keeps serving the old one. */
   rebuild: ChildProcess | null
+  /** When this start began (epoch ms): the page it serves was built from the files as they were then. */
+  startedAt: number
 }
 
 /** Text for the plain starter's HTML, which sits inside a JS template literal. */
@@ -425,6 +427,7 @@ class DashboardManager {
       restartTimer: null,
       logStream: null,
       rebuild: null,
+      startedAt: Date.now(),
     }
 
     this.dashboards.set(slug, info)
@@ -599,6 +602,20 @@ class DashboardManager {
     } catch {
       return false
     }
+  }
+
+  /**
+   * A running dashboard whose files changed after its server last started: its
+   * page may still be the one from before the edit, since a server is not told
+   * that a file changed. `startedAt` is that start, or null when the dashboard
+   * is not running or its tree is too big to walk: then nothing is known, and
+   * nothing is claimed.
+   */
+  editedSinceStart(slug: string): { edited: boolean; startedAt: number | null } {
+    const info = this.dashboards.get(slug)
+    if (!info || info.status !== 'running') return { edited: false, startedAt: null }
+    const newest = newestMtimeMs(path.join(ARTIFACTS_DIR, slug))
+    return { edited: newest !== null && newest > info.startedAt, startedAt: info.startedAt }
   }
 
   /** dist/ is at least as new as every source file; a tree too big to walk counts as stale. */
