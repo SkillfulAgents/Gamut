@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useEffect } from 'react'
 
 const { mockApiFetch } = vi.hoisted(() => ({ mockApiFetch: vi.fn() }))
 vi.mock('@renderer/lib/api', () => ({ apiFetch: mockApiFetch }))
@@ -25,7 +26,8 @@ vi.mock('@renderer/context/nav-transient-context', () => ({
 }))
 // Filing reads the agent list from the cache when it runs, not from its
 // (deliberately inert) useAgents subscription.
-vi.mock('@tanstack/react-query', () => ({
+vi.mock('@tanstack/react-query', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@tanstack/react-query')>(),
   useQueryClient: () => ({
     invalidateQueries: vi.fn(),
     getQueryData: (key: unknown[]) => (key[0] === 'agents' ? mockUseAgents().data : undefined),
@@ -58,23 +60,31 @@ vi.mock('@renderer/hooks/use-user-settings', () => ({
   useUpdateUserSettings: () => ({ mutate: mockUpdateSettings }),
 }))
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
+const { mockDuplicate } = vi.hoisted(() => ({ mockDuplicate: vi.fn() }))
+vi.mock('@renderer/hooks/use-agent-templates', () => ({
+  useDuplicateAgent: () => ({ mutateAsync: mockDuplicate }),
+}))
 
 // Radix context menus never open in jsdom without a real pointer; render the
 // items inline so the action is reachable. The content's close hook is kept so
 // a test can play the menu finishing its close.
-const { menuClose } = vi.hoisted(() => ({
+const { menuClose, menuOpenChange } = vi.hoisted(() => ({
   menuClose: { current: null as null | ((event: { preventDefault: () => void }) => void) },
+  menuOpenChange: { current: undefined as undefined | ((open: boolean) => void) },
 }))
 vi.mock('@renderer/components/ui/context-menu', () => {
   return {
-    ContextMenu: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+    ContextMenu: ({ children, onOpenChange }: { children: React.ReactNode; onOpenChange?: (open: boolean) => void }) => {
+      menuOpenChange.current = onOpenChange
+      return <div>{children}</div>
+    },
     ContextMenuTrigger: ({ children }: { children: React.ReactNode }) => <>{children}</>,
     ContextMenuContent: ({ children, onCloseAutoFocus, ...props }: { onCloseAutoFocus?: (event: { preventDefault: () => void }) => void } & React.HTMLAttributes<HTMLDivElement>) => {
       menuClose.current = onCloseAutoFocus ?? null
       return <div {...props}>{children}</div>
     },
-    ContextMenuItem: ({ children, onClick, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) => (
-      <button type="button" onClick={onClick} {...props}>{children}</button>
+    ContextMenuItem: ({ children, onClick, onSelect, ...props }: Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'onSelect'> & { onSelect?: (event: Event) => void }) => (
+      <button type="button" onClick={(event) => { onClick?.(event); onSelect?.(new Event('select', { cancelable: true })) }} {...props}>{children}</button>
     ),
     ContextMenuSeparator: () => <hr />,
     ContextMenuSub: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
@@ -373,6 +383,45 @@ describe('renaming an agent', () => {
 
     expect(mockUpdateAgent).not.toHaveBeenCalled()
     expect(screen.queryByTestId('rename-agent-dialog')).not.toBeInTheDocument()
+  })
+})
+
+describe('duplicating an agent', () => {
+  it('starts the picked export option and spins it in place until the copy settles', async () => {
+    let settle = () => {}
+    mockDuplicate.mockReturnValue(new Promise<void>((resolve) => { settle = resolve }))
+    renderMenu()
+    const item = screen.getByTestId('duplicate-agent-full-item')
+    expect(within(item).queryByLabelText('in progress')).not.toBeInTheDocument()
+
+    await userEvent.click(item)
+    expect(mockDuplicate).toHaveBeenCalledWith('full')
+    expect(within(screen.getByTestId('duplicate-agent-full-item')).getByLabelText('in progress')).toBeInTheDocument()
+
+    await act(async () => settle())
+    expect(within(screen.getByTestId('duplicate-agent-full-item')).queryByLabelText('in progress')).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['closes the menu it was picked in when the copy settles', false, ['open', 'closed'], 2],
+    ['leaves what the menu wraps alone when the menu was dismissed before the copy settled', true, ['open', 'closed'], 1],
+  ])('%s', async (_name, dismissFirst, openChanges, mounts) => {
+    let settle = () => {}
+    mockDuplicate.mockReturnValue(new Promise<void>((resolve) => { settle = resolve }))
+    const onOpenChange = vi.fn()
+    let mounted = 0
+    function Row() {
+      useEffect(() => { mounted += 1 }, [])
+      return <span>row</span>
+    }
+    render(<AgentContextMenu agent={AGENT} onOpenChange={onOpenChange}><Row /></AgentContextMenu>)
+    act(() => menuOpenChange.current?.(true))
+    await userEvent.click(screen.getByTestId('duplicate-agent-full-item'))
+    if (dismissFirst) act(() => menuOpenChange.current?.(false))
+
+    await act(async () => settle())
+    expect(onOpenChange.mock.calls.map(([open]) => (open ? 'open' : 'closed'))).toEqual(openChanges)
+    expect(mounted).toBe(mounts)
   })
 })
 

@@ -1,14 +1,23 @@
+import fs from 'node:fs'
+import path from 'node:path'
 import { randomUUID } from 'crypto'
+import { pipeline } from 'node:stream/promises'
+import { z } from 'zod'
 import { db } from '@shared/lib/db'
 import { agentAcl } from '@shared/lib/db/schema'
 import { isAuthMode } from '@shared/lib/auth/mode'
 import { captureException } from '@shared/lib/error-reporting'
+import { background } from '@shared/lib/background'
+import { getTempUploadsDir } from '@shared/lib/utils/file-storage'
 import { UploadOutcomeUnknownError } from '@shared/lib/utils/chunked-upload'
 import type { ZipSource } from '@shared/lib/utils/zip'
 import { deleteAgent } from './agent-service'
-import { getAgentTemplatePrompt, hasOnboardingSkill, importAgentFromTemplate } from './agent-template-service'
+import { exportAgentFull, exportAgentTemplate, getAgentTemplatePrompt, hasOnboardingSkill, importAgentFromTemplate } from './agent-template-service'
 import { announceAgentCreated } from './collaboration-events'
 import { logAuditEvent } from './audit-log-service'
+
+export const agentPackageModeSchema = z.enum(['template', 'full'])
+export type AgentPackageMode = z.infer<typeof agentPackageModeSchema>
 
 // Create owner ACL entry when an agent is created in auth mode
 async function createOwnerAcl(userId: string, agentSlug: string) {
@@ -67,7 +76,7 @@ export async function createOwnerAclOrRollback(userId: string, agentSlug: string
  * and what the UI's hand-off needs. Once the agent exists, a failure is
  * `UploadOutcomeUnknownError`: the agent may be there.
  */
-export async function importAgentPackage(userId: string, zip: ZipSource, mode: 'template' | 'full', name?: string) {
+export async function importAgentPackage(userId: string, zip: ZipSource, mode: AgentPackageMode, name?: string) {
   const agent = await importAgentFromTemplate(zip, name, mode)
   await createOwnerAclOrRollback(userId, agent.slug)
   try {
@@ -79,5 +88,43 @@ export async function importAgentPackage(userId: string, zip: ZipSource, mode: '
     return { ...agent, hasOnboarding: onboarding.hasOnboarding, templatePrompt, onboardingFirstPrompt: onboarding.firstPrompt }
   } catch (error) {
     throw new UploadOutcomeUnknownError(error)
+  }
+}
+
+const DUPLICATE_STALL_MS = 2 * 60_000
+
+/**
+ * Duplicate an agent as "<name> (copy)", or "<name> (template copy)" for a template: Export's package, made by Import,
+ * so a copy carries exactly what an export carries. It runs to its end even
+ * if the requester goes away.
+ */
+export async function duplicateAgent(userId: string, source: { slug: string; name: string }, mode: AgentPackageMode) {
+  // In the uploads folder: after a crash, its hour-old sweep of loose files (removeStaleLegacyEntries) removes it.
+  const dir = getTempUploadsDir()
+  await fs.promises.mkdir(dir, { recursive: true })
+  const file = path.join(dir, `duplicate-${randomUUID()}.zip`)
+  // It runs on after its requester leaves, so a stalled export must end itself: it holds the host's one export slot.
+  const stall = new AbortController()
+  let stallTimer = setTimeout(() => stall.abort(), DUPLICATE_STALL_MS)
+  try {
+    const zip = mode === 'full' ? await exportAgentFull(source.slug, stall.signal) : await exportAgentTemplate(source.slug, stall.signal)
+    await pipeline(zip, async function* (chunks: AsyncIterable<Buffer>) {
+      for await (const chunk of chunks) {
+        clearTimeout(stallTimer)
+        stallTimer = setTimeout(() => stall.abort(), DUPLICATE_STALL_MS)
+        yield chunk
+      }
+    }, fs.createWriteStream(file, { mode: 0o600 }), { signal: stall.signal }).catch((error) => {
+      throw stall.signal.aborted ? new Error('The export stopped making progress.') : error
+    })
+    clearTimeout(stallTimer)
+    background(logAuditEvent({ userId, object: 'agent', objectId: source.slug, action: 'exported', details: { type: mode } }), { name: 'agent-package-import.audit-export' })
+    const copy = await importAgentPackage(userId, { filePath: file }, mode, `${source.name} (${mode === 'template' ? 'template copy' : 'copy'})`)
+    // Auth mode announced it with the owner row. Locally, the requester's other windows learn of it here.
+    if (!isAuthMode()) announceAgentCreated(copy.slug, [userId])
+    return copy
+  } finally {
+    clearTimeout(stallTimer)
+    await fs.promises.rm(file, { force: true }).catch(() => {})
   }
 }

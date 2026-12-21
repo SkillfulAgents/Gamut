@@ -177,7 +177,7 @@ import type {
   UserInputRequestScope,
 } from '@shared/lib/tools/requests/request-schema'
 import { forkSession, type ForkSessionOpts } from '@shared/lib/services/session-fork-service'
-import { createOwnerAclOrRollback, importAgentPackage } from '@shared/lib/services/agent-package-import'
+import { agentPackageModeSchema, createOwnerAclOrRollback, duplicateAgent, importAgentPackage } from '@shared/lib/services/agent-package-import'
 import { displaySlug, createJsonArrayStringifyTransform } from '@shared/lib/utils/file-storage'
 import {
   MAX_UPLOAD_REQUEST_SIZE,
@@ -6296,6 +6296,18 @@ agents.post('/:id/export-full', AgentAdmin(), async (c) => {
     })
   } catch (error) {
     return exportRouteError(c, error, 'Failed to export agent')
+  }
+})
+
+// POST /api/agents/:id/duplicate - Export the agent and import it as "<name> (copy)" or "<name> (template copy)", as Export's full agent or template
+agents.post('/:id/duplicate', AgentAdmin(), zValidator('json', z.object({ mode: agentPackageModeSchema })), async (c) => {
+  const { slug, name } = getResolvedAgent(c)
+  try {
+    return c.json(await duplicateAgent(getCurrentUserId(c), { slug, name: name || slug }, c.req.valid('json').mode), 201)
+  } catch (error) {
+    if (!(error instanceof UploadOutcomeUnknownError)) return exportRouteError(c, error, 'Failed to duplicate agent')
+    captureException(error, { tags: { component: 'agents', operation: 'duplicate' } })
+    return c.json({ error: 'The copy may have been created. Check the sidebar before trying again.' }, 500)
   }
 })
 
