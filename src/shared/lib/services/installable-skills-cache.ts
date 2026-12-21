@@ -14,6 +14,9 @@ import type { DiscoverableSkill } from '@shared/lib/types/skillset'
 // removed in its own workspace, a skillset added, removed or refreshed. A stale
 // entry costs one suggestion that is late or that the agent finds installed.
 const KEPT_MS = 10 * 60_000
+// An empty list most often means a skillset that is not downloaded yet (a new host, before
+// anyone opened an agent), so it is asked again soon: its skills should not wait ten minutes.
+const EMPTY_KEPT_MS = 60_000
 
 const installableSkills = defineNamespace({
   name: 'cache:installable-skills',
@@ -41,7 +44,7 @@ export async function cachedInstallableSkills(agentSlug: string): Promise<Discov
 
 export async function rememberInstallableSkills(agentSlug: string, skills: DiscoverableSkill[]): Promise<void> {
   try {
-    await appState().set(installableSkills.key(agentSlug), skills)
+    await appState().set(installableSkills.key(agentSlug), skills, skills.length > 0 ? {} : { expiry: { ttlMs: EMPTY_KEPT_MS } })
   } catch (error) {
     console.warn(`[skillsets] Could not keep the installable skills of ${agentSlug}:`, error)
   }

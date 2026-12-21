@@ -324,7 +324,7 @@ Which models an account's plan refuses (`src/shared/lib/llm-provider/platform-pl
 
 Before a person's message reaches an agent, the host asks the decision model whether a skill the agent could install is the job being asked for (`src/shared/lib/auto-skill/skill-suggestion.ts`). It runs on every message, so what it needs is kept here and a message reads no file for it.
 
-- **`cache:installable-skills`** (eventual, `src/shared/lib/services/installable-skills-cache.ts`), key part the agent's slug, holds the skills the agent could install: at most 100, without the ones it has. Kept ten minutes from the write (`reset`). An empty list is kept too.
+- **`cache:installable-skills`** (eventual, `src/shared/lib/services/installable-skills-cache.ts`), key part the agent's slug, holds the skills the agent could install: at most 100, without the ones it has. Kept ten minutes from the write (`reset`). An empty list is kept one minute: it most often means a skillset that is not downloaded yet.
 - An install through the host deletes the agent's entry, so the installed skill is not suggested again. Anything else that changes the list is seen within the ten minutes: a skill the agent wrote or removed in its own workspace, a skillset added, removed or refreshed.
 - It is a plain cache: two processes that both miss each list the skills, and the later write wins. A read or a write that AppState fails is logged and skipped: the skills are listed from the files.
 - **`auto-skill:suggested`** (strong), key parts the agent's slug, the session, the skillset and the skill's path, marks a skill as suggested in a session with one `insertIfAbsent`, so a skill the agent passed over is not suggested with every message. Kept seven days from the first suggestion (`keep`).

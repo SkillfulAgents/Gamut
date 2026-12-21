@@ -83,7 +83,7 @@ export async function skillSuggestionForMessage(
  * The skills the agent could install, without the ones it has: the agent
  * already sees those. Read from the skillsets' caches as they are (refreshing
  * them is the search's and the background sync's job) and kept, so that the
- * messages after the first read no file. An empty list is kept too.
+ * messages after the first read no file.
  */
 async function installableSkills(agentSlug: string, skillsets: SkillsetConfig[]): Promise<DiscoverableSkill[]> {
   const kept = await cachedInstallableSkills(agentSlug)
