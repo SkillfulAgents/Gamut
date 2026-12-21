@@ -505,7 +505,6 @@ try {
       if (frame.kind === 'ping') ws.send('pong')
       if (frame.kind === 'batch') {
         teammate.events.push(...frame.events)
-        ws.send('received')
       }
     })
     await waitFor('the teammate socket', () => teammate.ready || teammate.failed, { timeoutMs: 10_000 })

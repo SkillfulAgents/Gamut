@@ -221,7 +221,8 @@ document.
 The layer (`.dashboard-cursor-layer`) sits one step under the pointing layer, so an arrow passes
 behind a card or the agent, and takes no pointer events but for its edge chips. It is hidden
 during a comment's screenshot, as the pointing layer is. The header's eye menu has a switch that
-hides teammates' cursors for this person in this browser; theirs is still sent.
+hides teammates' cursors for this person in this browser; theirs is still sent. The eye menu is
+offered from 1024 px of window width: below that the header keeps its room for the page's name.
 
 Analytics: `dashboard_look_here_sent`, `dashboard_teammate_cursor_followed` (an edge chip),
 `dashboard_teammate_cursors_toggled`. No event per movement.

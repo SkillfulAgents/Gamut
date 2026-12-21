@@ -65,11 +65,13 @@ export function DashboardHeaderActions({
         {(agentOnDashboard || teammateCursors) && (
           <Popover>
             <PopoverTrigger asChild>
+              {/* A preference, kept per browser, so it is the control that gives way: in a narrow window the header
+                  needs its room for the page's name (collaboration-big-team-dashboard.spec.ts). */}
               <Button
                 variant="ghost"
                 size="icon"
                 aria-label="What to show on this dashboard"
-                className={cn(allHidden && 'text-muted-foreground')}
+                className={cn('hidden lg:inline-flex', allHidden && 'text-muted-foreground')}
                 data-testid="dashboard-show-menu"
               >
                 {allHidden ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
