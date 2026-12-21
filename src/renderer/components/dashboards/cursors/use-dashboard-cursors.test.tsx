@@ -101,7 +101,7 @@ const layer = () => screen.queryByTestId('dashboard-cursors')
 function locateAll() {
   const ask = toFrame.filter(message => message.type === DASHBOARD_LOCATE_REQUEST_TYPE).at(-1)!
   fromFrame({
-    type: DASHBOARD_LOCATE_RESULT_TYPE, id: ask.id, url: PAGE_URL, basePath: BASE,
+    type: DASHBOARD_LOCATE_RESULT_TYPE, id: ask.id, url: PAGE_URL,
     located: (ask.anchors as DashboardLocateItem[]).map(item => ({ key: item.key, rect: { x: 100, y: 200, width: 200, height: 100 }, inView: true })),
   })
   return ask
@@ -113,7 +113,7 @@ function fromFrame(data: unknown) {
 }
 /** The page says where this person's own pointer is; null when it left. */
 function pagePointer(selector: string | null, fx = 0.25) {
-  fromFrame({ type: DASHBOARD_POINTER_TYPE, at: selector === null ? null : { anchor: { selector, fx, fy: 0.5 }, url: PAGE_URL, basePath: BASE, x: 150, y: 250 } })
+  fromFrame({ type: DASHBOARD_POINTER_TYPE, at: selector === null ? null : { anchor: { selector, fx, fy: 0.5 }, url: PAGE_URL, x: 150, y: 250 } })
 }
 function reports() {
   return FakeSocket.opened.flatMap(socket => socket.sent.map(body => ({ body })))
@@ -371,7 +371,7 @@ describe('useDashboardCursors', () => {
 
   it('sends a held press as a look, and counts only the ones it sent', async () => {
     await renderCursors()
-    const pageLook = (selector = '#card') => fromFrame({ type: DASHBOARD_LOOK_TYPE, anchor: { selector, fx: 0.4, fy: 0.6 }, url: PAGE_URL, basePath: BASE })
+    const pageLook = (selector = '#card') => fromFrame({ type: DASHBOARD_LOOK_TYPE, anchor: { selector, fx: 0.4, fy: 0.6 }, url: PAGE_URL })
     pageLook()
     expect(reports().map(report => report.body)).toEqual([{ kind: 'look', anchor: { selector: '#card', fx: 0.4, fy: 0.6, route: '/q3' } }])
     expect(mocks.track).toHaveBeenCalledExactlyOnceWith('dashboard_look_here_sent', { agent_key: 'agent one' })

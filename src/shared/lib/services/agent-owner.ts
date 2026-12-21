@@ -1,5 +1,5 @@
 import { db } from '@shared/lib/db'
-import { agentAcl } from '@shared/lib/db/schema'
+import { agentAcl, user } from '@shared/lib/db/schema'
 import { and, asc, eq } from 'drizzle-orm'
 import { isAuthMode } from '@shared/lib/auth/mode'
 
@@ -18,4 +18,17 @@ export async function getAgentOwnerUserId(agentSlug: string): Promise<string | n
     .limit(1)
     .all()
   return rows[0]?.userId ?? null
+}
+
+/**
+ * Every Owner of the agent who has joined. Someone invited who has not signed
+ * in yet is left out: anything that notifies members must not count them
+ * (docs/team-directory.md).
+ */
+export async function getJoinedAgentOwnerUserIds(agentSlug: string): Promise<string[]> {
+  const rows = await db.select({ userId: agentAcl.userId }).from(agentAcl)
+    .innerJoin(user, eq(user.id, agentAcl.userId))
+    .where(and(eq(agentAcl.agentSlug, agentSlug), eq(agentAcl.role, 'owner'), eq(user.status, 'active')))
+    .all()
+  return rows.map((row) => row.userId)
 }

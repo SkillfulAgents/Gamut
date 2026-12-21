@@ -242,11 +242,9 @@ export function getDashboardInspectorJs(): string {
       var r = el.getBoundingClientRect();
       var selector = r.width > 0 && r.height > 0 ? selectorOf(el) : undefined;
       if (selector) {
-        var runtime = window.__GAMUT_DASHBOARD__;
         return {
           anchor: { selector: selector, fx: fraction((x - r.left) / r.width), fy: fraction((y - r.top) / r.height) },
-          url: cap(location.href, 3900),
-          basePath: runtime && typeof runtime.basePath === "string" ? runtime.basePath : undefined
+          url: cap(location.href, 3900)
         };
       }
       el = el.parentElement;
@@ -456,12 +454,10 @@ export function getDashboardInspectorJs(): string {
       return;
     }
     if (data.type === ${JSON.stringify(DASHBOARD_LOCATE_REQUEST_TYPE)} && typeof data.id === "string") {
-      var runtime = window.__GAMUT_DASHBOARD__;
       window.parent.postMessage({
         type: ${JSON.stringify(DASHBOARD_LOCATE_RESULT_TYPE)},
         id: data.id,
         url: cap(location.href, 3900),
-        basePath: runtime && typeof runtime.basePath === "string" ? runtime.basePath : undefined,
         located: locate(data.anchors)
       }, target(event.origin));
       return;

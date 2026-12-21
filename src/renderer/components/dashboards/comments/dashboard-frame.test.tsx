@@ -45,7 +45,7 @@ function fromFrame(data: unknown, source: Window | null = frame.contentWindow) {
 }
 const lastAsked = () => posted.filter((p) => p.message.type === DASHBOARD_LOCATE_REQUEST_TYPE).at(-1)!
 function answer(id: unknown, located: unknown, url = `http://localhost:3000${BASE}q3`) {
-  fromFrame({ type: DASHBOARD_LOCATE_RESULT_TYPE, id, url, basePath: BASE, located })
+  fromFrame({ type: DASHBOARD_LOCATE_RESULT_TYPE, id, url, located })
 }
 const BOX = { key: 'a', rect: { x: 10, y: 20, width: 100, height: 50 }, inView: true }
 
@@ -222,7 +222,7 @@ describe('useDashboardFramePointerDown', () => {
 })
 
 describe('useDashboardFramePointer', () => {
-  const AT = { anchor: { selector: '#chart', fx: 0.25, fy: 0.5 }, url: `http://localhost:3000${BASE}q3`, basePath: BASE }
+  const AT = { anchor: { selector: '#chart', fx: 0.25, fy: 0.5 }, url: `http://localhost:3000${BASE}q3` }
   const POINTER = { type: DASHBOARD_POINTER_TYPE, at: { ...AT, x: 120, y: 80 } }
   const LOOK = { type: DASHBOARD_LOOK_TYPE, ...AT }
 

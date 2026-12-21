@@ -72,6 +72,12 @@ function RequestCard({ request, agent, routeAgentSlug, canDecide, onDecide, onWi
   const title = request.mine ? 'Your request' : `${asker} requests a change`
   const label = request.anchor && anchorLabel(request.anchor)
   const where = label ? `On ${label} · ` : ''
+  // Which page of the dashboard, when it is not the first: the agent is given the route on
+  // approval, so the person who approves reads it too. Kept to one line, in full on hover.
+  const route = request.anchor?.route ?? '/'
+  const page = route === '/' ? null : (
+    <>page <code className="dashboard-point-page" title={route} data-testid="dashboard-request-page">{route}</code> · </>
+  )
   const when = compactAgo(new Date(request.createdAt))
   const ago = when === 'now' ? 'just now' : `${when} ago`
 
@@ -80,7 +86,7 @@ function RequestCard({ request, agent, routeAgentSlug, canDecide, onDecide, onWi
     return (
       <RequestItemShell
         title={title}
-        subtitle={`${where}${ago} · Viewer`}
+        subtitle={<>{where}{page}{ago} · Viewer</>}
         icon={<MessageSquarePlus />}
         theme="orange"
         error={error}
@@ -178,7 +184,7 @@ function RequestCard({ request, agent, routeAgentSlug, canDecide, onDecide, onWi
   )
 }
 
-export interface DashboardRequestPinsProps extends Omit<RequestCardProps, 'request'> {
+interface DashboardRequestPinsProps extends Omit<RequestCardProps, 'request'> {
   frameRef: RefObject<HTMLIFrameElement | null>
   /** The layer: cards stay inside it. */
   boundary: HTMLElement | null

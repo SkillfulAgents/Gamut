@@ -69,6 +69,7 @@ import { registerDashboardWorkRoutes } from './dashboard-work'
 import { eq } from 'drizzle-orm'
 import { markDashboardChange } from '@shared/lib/dashboard-work/service'
 import { approveDashboardRequest } from '@shared/lib/dashboard-work/requests'
+import { createNotification } from '@shared/lib/services/notification-service'
 import { dashboardCommentSent, dashboardWorkEnded } from '@shared/lib/dashboard-work/lifecycle'
 
 const AGENT = 'a1b2c3d4e5'
@@ -124,6 +125,20 @@ async function listed(user: string) {
   const res = await call('GET', WORK, user)
   expect(res.status).toBe(200)
   return (await res.json()) as { canDecide: boolean; work: Array<{ id: string; status: string; kind: string; sessionId: string | null; mine: boolean; body: string; declineReason: string | null }> }
+}
+
+/**
+ * The inbox row a raised request leaves for an Owner. The manager that writes
+ * it is faked here, so the test writes it as the manager would.
+ */
+function toldOwner(requestId: string, recipientUserId = 'owner'): Promise<string> {
+  return createNotification({
+    type: 'dashboard_request', agentSlug: AGENT, sessionId: '', title: 'viewer name requested a change', body: SECRET_TEXT,
+    recipientUserId, dashboardSlug: 'revenue', dashboardRequestId: requestId,
+  })
+}
+async function inboxRequestIds(): Promise<Array<string | null>> {
+  return (await testDb.select().from(schema.notifications).all()).map((row) => row.dashboardRequestId).sort()
 }
 
 beforeEach(async () => {
@@ -204,6 +219,14 @@ describe('raising', () => {
     expect((await listed('owner')).work).toEqual([])
   })
 
+  it('refuses a request whose page is longer than the Owner\'s card shows, and keeps one at the limit', async () => {
+    const route = (length: number) => `/${'a-page.'.repeat(60)}`.slice(0, length)
+    expect((await call('POST', BASE, 'viewer', { anchor: { ...ANCHOR, route: route(201) }, body: 'x' })).status).toBe(400)
+    expect((await listed('owner')).work).toEqual([])
+    expect(mocks.notified).toEqual([])
+    expect((await call('POST', BASE, 'viewer', { anchor: { ...ANCHOR, route: route(200) }, body: 'x' })).status).toBe(201)
+  })
+
   it('answers 429 once a Viewer has the limit waiting, tells nobody about the refused one, and leaves another Viewer free to ask', async () => {
     for (let i = 0; i < DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON; i++) await raise()
     mocks.notified.length = 0
@@ -229,6 +252,8 @@ describe('deciding', () => {
   it.each(['approve', 'decline'] as const)('closes a request instead of taking a %s once its requester has no role on the agent', async (decision) => {
     const id = await raise()
     const other = await raise('viewer', 'a second one')
+    const stillWaiting = await raise('viewer2', 'someone else\'s')
+    for (const requestId of [id, other, stillWaiting]) await toldOwner(requestId)
     await testDb.delete(schema.agentAcl).where(eq(schema.agentAcl.userId, 'viewer')).run()
     mocks.notified.length = 0
     const res = await call('POST', `${BASE}/${id}/decision`, 'owner', { decision })
@@ -236,9 +261,11 @@ describe('deciding', () => {
     expect(await res.json()).toEqual({ error: 'The person who asked no longer has access to this agent, so their request was closed.' })
     expect(started).toEqual([])
     expect(mocks.notified).toEqual([])
+    // What the Owner was told about the closed requests goes with them.
+    expect(await inboxRequestIds()).toEqual([stillWaiting])
     const rows = await testDb.select().from(schema.dashboardWork).all()
-    expect(rows.map((row) => [row.id, row.status]).sort()).toEqual([[id, 'withdrawn'], [other, 'withdrawn']].sort())
-    expect((await listed('owner')).work).toEqual([])
+    expect(rows.map((row) => [row.id, row.status]).sort()).toEqual([[id, 'withdrawn'], [other, 'withdrawn'], [stillWaiting, 'pending']].sort())
+    expect((await listed('owner')).work.map((row) => row.id)).toEqual([stillWaiting])
   })
 
   it.each(['viewer', 'viewer2', 'member'])('does not let a %s decide', async (user) => {
@@ -261,7 +288,7 @@ describe('deciding', () => {
     expect(started[0].message).toContain('viewer name, who can view this dashboard but cannot instruct you')
     expect(started[0].message).toContain('CSS selector `#chart`')
     expect((await listed('viewer2')).work).toMatchObject([{ id, status: 'approved', sessionId: 'session-1' }])
-    expect(mocks.notified).toMatchObject([{ requestId: id, recipientUserIds: ['viewer'], sessionId: 'session-1', title: 'owner name approved your request' }])
+    expect(mocks.notified).toMatchObject([{ requestId: id, recipientUserIds: ['viewer'], sessionId: 'session-1', title: 'owner name approved your request', body: 'Revenue Analyst is working on it.' }])
     expect(mocks.tracked).toContainEqual(['dashboard_request_approved', {}])
   })
 
@@ -293,10 +320,22 @@ describe('deciding', () => {
     expect(await refused.json()).toEqual({ error: 'No model is configured' })
     expect((await listed('owner')).work[0]).toMatchObject({ status: 'pending', sessionId: null })
 
-    startSession = async () => { throw new Error('container failed') }
-    expect((await call('POST', `${BASE}/${id}/decision`, 'owner', { decision: 'approve' })).status).toBe(500)
+    // The session route answers its own failures (it catches what it throws), so a 500 is an answer like any other.
+    startSession = async (c) => c.json({ error: 'Failed to create session' }, 500)
+    const failed = await call('POST', `${BASE}/${id}/decision`, 'owner', { decision: 'approve' })
+    expect(failed.status).toBe(500)
+    expect(await failed.json()).toEqual({ error: 'Failed to create session' })
     expect((await listed('owner')).work[0].status).toBe('pending')
+    // A 201 that names no session is no session either.
+    startSession = async (c) => c.json({}, 201)
+    expect((await call('POST', `${BASE}/${id}/decision`, 'owner', { decision: 'approve' })).status).toBe(201)
+    expect((await listed('owner')).work[0]).toMatchObject({ status: 'pending', sessionId: null })
     expect(mocks.tracked).not.toContainEqual(['dashboard_request_approved', {}])
+    expect(mocks.notified.filter((told) => told.title !== "viewer name requested a change on one of Revenue Analyst's dashboards")).toEqual([])
+
+    // And it can then be approved for real.
+    startSession = async (c) => c.json({ id: 'session-9' }, 201)
+    expect(await (await call('POST', `${BASE}/${id}/decision`, 'owner', { decision: 'approve' })).json()).toEqual({ status: 'approved', sessionId: 'session-9' })
   })
 
   it('declines with a reason and without one; the Viewer is told and no session starts', async () => {
@@ -351,6 +390,47 @@ describe('withdrawing', () => {
     expect((await call('POST', `${BASE}/${id}/decision`, 'owner', { decision: 'approve' })).status).toBe(409)
     expect(started).toEqual([])
   })
+
+  it('takes back what the Owners were told about the request, and nothing about any other', async () => {
+    const id = await raise()
+    const kept = await raise('viewer', 'another one')
+    await toldOwner(id)
+    await toldOwner(id, 'admin')
+    await toldOwner(kept)
+    // A withdrawal that is refused takes nothing back.
+    expect((await call('POST', `${BASE}/${id}/withdraw`, 'viewer2')).status).toBe(409)
+    expect(await inboxRequestIds()).toEqual([id, id, kept].sort())
+    mocks.published.length = 0
+    expect((await call('POST', `${BASE}/${id}/withdraw`, 'viewer')).status).toBe(200)
+    expect(await inboxRequestIds()).toEqual([kept])
+    // Each inbox that lost a row is told to read again.
+    expect(mocks.published).toContainEqual({ type: 'notifications_changed', agentSlug: AGENT, recipientUserId: 'owner' })
+    expect(mocks.published).toContainEqual({ type: 'notifications_changed', agentSlug: AGENT, recipientUserId: 'admin' })
+  })
+
+  it('bounds an Owner\'s inbox at the limit however often one person raises and withdraws', async () => {
+    const waiting = DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON - 1
+    for (let i = 0; i < waiting; i++) await toldOwner(await raise())
+    // The last place, taken and given back thirty times: each raise tells the Owner.
+    for (let i = 0; i < 30; i++) {
+      const id = await raise()
+      await toldOwner(id)
+      expect((await call('POST', `${BASE}/${id}/withdraw`, 'viewer')).status).toBe(200)
+    }
+    expect(await inboxRequestIds()).toHaveLength(waiting)
+    expect((await listed('owner')).work).toHaveLength(waiting)
+  })
+
+  it('still withdraws when the inbox rows cannot be deleted, and reports it with ids only', async () => {
+    const id = await raise()
+    await toldOwner(id)
+    const remove = vi.spyOn(testDb, 'delete').mockImplementationOnce(() => { throw new Error('the database is busy') })
+    expect((await call('POST', `${BASE}/${id}/withdraw`, 'viewer')).status).toBe(200)
+    remove.mockRestore()
+    expect((await listed('owner')).work).toEqual([])
+    expect(mocks.captured).toHaveLength(1)
+    expect(mocks.captured[0].context).toEqual({ tags: { service: 'dashboard-work', operation: 'notify' }, extra: { agentId: AGENT, dashboardSlug: 'revenue' } })
+  })
 })
 
 describe('reading', () => {
@@ -362,10 +442,28 @@ describe('reading', () => {
     expect(update).not.toHaveBeenCalled()
   })
 
+  it('reads the list once while an approval is still starting its session, and tells nobody', async () => {
+    const id = await raise()
+    const select = vi.spyOn(testDb, 'select')
+    await listed('owner')
+    const selectsOfOneRead = select.mock.calls.length
+    // Approved a moment ago and no session yet: inside the grace, so nothing is returned to pending.
+    await approveDashboardRequest(REF, id, 'owner')
+    select.mockClear()
+    mocks.published.length = 0
+    expect((await listed('owner')).work[0]).toMatchObject({ id, status: 'approved', sessionId: null })
+    expect(select).toHaveBeenCalledTimes(selectsOfOneRead)
+    expect(mocks.published).toEqual([])
+    expect(readLive).not.toHaveBeenCalled()
+  })
+
   it('recovers an approval that never got its session without reading the actor', async () => {
     const id = await raise()
     await approveDashboardRequest({ agentSlug: AGENT, dashboardSlug: 'revenue' }, id, 'owner', 1)
+    mocks.published.length = 0
+    // The list answers with the row as it now is, and open dashboards are told it changed.
     expect((await listed('viewer')).work[0]).toMatchObject({ id, status: 'pending' })
+    expect(mocks.published).toEqual([{ type: 'dashboard_work_changed', agentSlug: AGENT, dashboardSlug: 'revenue' }])
     expect(readLive).not.toHaveBeenCalled()
   })
 

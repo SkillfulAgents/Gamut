@@ -10,7 +10,7 @@ let handle: TestDatabase
 vi.mock('../db', () => ({ get db() { return handle.db } }))
 vi.mock('../auth/mode', () => ({ isAuthMode: () => true }))
 
-import { createNotification, deleteNotification, deleteNotificationsBySessionIds, deleteOldNotifications, markAllAsRead, markAsRead, markSessionNotificationsRead } from './notification-service'
+import { createNotification, deleteDashboardRequestNotifications, deleteNotification, deleteNotificationsBySessionIds, deleteOldNotifications, markAllAsRead, markAsRead, markSessionNotificationsRead } from './notification-service'
 
 describe('notification mutation feed', () => {
   beforeEach(async () => {
@@ -53,6 +53,40 @@ describe('notification mutation feed', () => {
     } finally {
       await subscription.unsubscribe()
       await other.unsubscribe()
+    }
+  })
+
+  it('deletes the rows of withdrawn dashboard requests, on that agent only, and tells only the inboxes that lost one', async () => {
+    const about = (agentSlug: string, dashboardRequestId: string, recipientUserId: string) => createNotification({
+      type: 'dashboard_request', agentSlug, sessionId: '', title: 'Nora requested a change', body: 'Split by region', recipientUserId, dashboardSlug: 'revenue', dashboardRequestId,
+    })
+    await handle.db.insert(user).values({ id: 'second-owner', name: 'Second', email: 'second@example.com' })
+    await about('a', 'withdrawn-1', 'recipient')
+    await about('a', 'withdrawn-1', 'second-owner')
+    await about('a', 'withdrawn-2', 'recipient')
+    const stillWaiting = await about('a', 'waiting', 'recipient')
+    const onAnotherAgent = await about('b', 'withdrawn-1', 'recipient')
+    const unrelated = await createNotification({ type: 'session_complete', agentSlug: 'a', sessionId: 's', title: 'Done', body: '' })
+    const received = vi.fn()
+    const subscription = await globalFeed.subscribe([userFeedChannel('recipient'), userFeedChannel('second-owner'), agentFeedChannel('a'), agentFeedChannel('b')], received)
+    try {
+      expect(await deleteDashboardRequestNotifications('a', ['withdrawn-1', 'withdrawn-2'])).toBe(3)
+      await backgroundSettled()
+      expect((await handle.db.select().from(notifications)).map(row => row.id).sort()).toEqual([stillWaiting, onAnotherAgent, unrelated].sort())
+      // One announcement per inbox, however many rows it lost.
+      expect(received.mock.calls.map(([event]) => event)).toEqual(expect.arrayContaining([
+        { type: 'notifications_changed', agentSlug: 'a', recipientUserId: 'recipient' },
+        { type: 'notifications_changed', agentSlug: 'a', recipientUserId: 'second-owner' },
+      ]))
+      expect(received).toHaveBeenCalledTimes(2)
+
+      received.mockClear()
+      expect(await deleteDashboardRequestNotifications('a', ['withdrawn-1'])).toBe(0)
+      expect(await deleteDashboardRequestNotifications('a', [])).toBe(0)
+      await backgroundSettled()
+      expect(received).not.toHaveBeenCalled()
+    } finally {
+      await subscription.unsubscribe()
     }
   })
 

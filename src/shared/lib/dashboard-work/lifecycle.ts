@@ -31,8 +31,8 @@ export function reportDashboardWorkError(error: unknown, operation: string, ref:
  */
 export async function dashboardCommentSent(ref: DashboardRef, comment: { userId: string; anchor: DashboardAnchor; sessionId: string }): Promise<void> {
   try {
-    await recordDashboardComment({ ...ref, ...comment })
-    publishDashboardWorkChanged(ref)
+    // A retry of the same write changed nothing, so there is nothing new to read.
+    if (await recordDashboardComment({ ...ref, ...comment })) publishDashboardWorkChanged(ref)
   } catch (error) {
     reportDashboardWorkError(error, 'comment-sent', ref)
   }

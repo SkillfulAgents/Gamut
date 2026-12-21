@@ -41,22 +41,19 @@ function input(overrides: Partial<DashboardCommentInput> = {}): DashboardComment
 
 describe('dashboardRoute', () => {
   it('gives the route past the dashboard mount', () => {
-    expect(dashboardRoute('http://h/api/agents/a/artifacts/d/settings?tab=2#x', '/api/agents/a/artifacts/d/')).toBe('/settings?tab=2#x')
-    expect(dashboardRoute('http://h/api/agents/a/artifacts/d', '/api/agents/a/artifacts/d/')).toBe('/')
-  })
-
-  // What comes before the mount can be one viewer's pass for the frame, and a route is stored and shown to others.
-  it('finds the mount in the URL when the page reports none, or one the URL is not under', () => {
-    const underPass = 'http://h/api/d/PASSTOKEN123/api/agents/a/artifacts/d/reports?range=30d#top'
-    expect(dashboardRoute(underPass, '/api/d/PASSTOKEN123/api/agents/a/artifacts/d/')).toBe('/reports?range=30d#top')
-    expect(dashboardRoute(underPass)).toBe('/reports?range=30d#top')
-    expect(dashboardRoute(underPass, '/api/agents/a/artifacts/d/')).toBe('/reports?range=30d#top')
-    expect(dashboardRoute('http://h/api/d/PASSTOKEN123/api/agents/a/artifacts/d')).toBe('/')
+    expect(dashboardRoute('http://h/api/agents/a/artifacts/d/settings?tab=2#x')).toBe('/settings?tab=2#x')
+    expect(dashboardRoute('http://h/api/agents/a/artifacts/d')).toBe('/')
     expect(dashboardRoute('http://h/api/agents/a/artifacts/d/')).toBe('/')
   })
 
+  // What comes before the mount can be one viewer's pass for the frame, and a route is stored and shown to others.
+  it('never carries what comes before the mount', () => {
+    expect(dashboardRoute('http://h/api/d/PASSTOKEN123/api/agents/a/artifacts/d/reports?range=30d#top')).toBe('/reports?range=30d#top')
+    expect(dashboardRoute('http://h/api/d/PASSTOKEN123/api/agents/a/artifacts/d')).toBe('/')
+  })
+
   it('is the root for a URL under no dashboard mount, and never the URL itself', () => {
-    expect(dashboardRoute('https://elsewhere.test/page?x=1', '/api/agents/a/artifacts/d/')).toBe('/?x=1')
+    expect(dashboardRoute('https://elsewhere.test/page?x=1')).toBe('/?x=1')
     expect(dashboardRoute('http://h/api/d/PASSTOKEN123/somewhere')).toBe('/')
     expect(dashboardRoute('not a url')).toBe('/')
   })

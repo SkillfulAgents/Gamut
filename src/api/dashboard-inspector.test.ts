@@ -348,7 +348,7 @@ describe('dashboard inspector', () => {
         'junk',
       ])
       const result = lastLocated(h)
-      expect(result).toMatchObject({ type: DASHBOARD_LOCATE_RESULT_TYPE, id: 'l1', basePath: '/api/agents/a/artifacts/d/' })
+      expect(result).toMatchObject({ type: DASHBOARD_LOCATE_RESULT_TYPE, id: 'l1' })
       expect(result.url).toBe('http://localhost:47891/api/agents/a/artifacts/d/#/q3')
       expect(result.located).toEqual([
         { key: 'a', rect: { x: 100, y: 50, width: 200, height: 100 }, inView: true },
@@ -461,7 +461,7 @@ describe('dashboard inspector', () => {
       expect(p.h.posted).toEqual([{
         message: {
           type: DASHBOARD_POINTER_TYPE,
-          at: { anchor: { selector: '#card', fx: 0.25, fy: 0.5 }, url: 'http://localhost:47891/api/agents/a/artifacts/d/#/q3', basePath: '/api/agents/a/artifacts/d/', x: 150, y: 250 },
+          at: { anchor: { selector: '#card', fx: 0.25, fy: 0.5 }, url: 'http://localhost:47891/api/agents/a/artifacts/d/#/q3', x: 150, y: 250 },
         },
         target: APP,
       }])
@@ -573,7 +573,6 @@ describe('dashboard inspector', () => {
           type: DASHBOARD_LOOK_TYPE,
           anchor: { selector: '#go', fx: 0.25, fy: 0.25 },
           url: 'http://localhost:47891/api/agents/a/artifacts/d/#/q3',
-          basePath: '/api/agents/a/artifacts/d/',
         }])
         // Once per press, however long it is held.
         vi.advanceTimersByTime(DASHBOARD_LOOK_HOLD_MS * 3)

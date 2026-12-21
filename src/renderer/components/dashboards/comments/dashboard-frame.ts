@@ -205,7 +205,7 @@ export function useDashboardAnchorBoxes<Item extends DashboardLocateItem>(
       const parsed = dashboardLocateResultSchema.safeParse(data)
       if (!parsed.success || parsed.data.id !== asked) return
       const answered: DashboardAnchorBoxes<Item> = {
-        route: dashboardRoute(parsed.data.url, parsed.data.basePath),
+        route: dashboardRoute(parsed.data.url),
         boxes: new Map(parsed.data.located.map((located) => [located.key, located])),
         anchors: items,
       }

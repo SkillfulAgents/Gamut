@@ -34,7 +34,9 @@ export function registerDashboardWorkRoutes(agents: Hono): void {
       const canDecide = getAuthorizedAgentRole(c) === 'owner'
       const userId = getCurrentUserId(c)
       const read = () => listDashboardWork(ref, { userId, canDecide })
-      let work = await read()
+      // What this person has been shown does not depend on the list: both are read at once.
+      const [listed, seenThrough] = await Promise.all([read(), dashboardWorkSeenThrough(ref, userId)])
+      let work = listed
       // Approved rows are visible to every reader. Only they can need recovery
       // after a missed turn end or a restart during approval.
       const approved = work.filter(row => row.status === 'approved')
@@ -49,16 +51,14 @@ export function registerDashboardWorkRoutes(agents: Hono): void {
           reconcile = true
         }
       }
-      if (approved.some(row => row.sessionId === null)) {
-        if (await returnStalledApprovalsToPending(ref)) publishDashboardWorkChanged(ref)
+      // An approval still starting its session is left as it is, and so is
+      // the list: only one that was returned to pending makes the list stale.
+      if (approved.some(row => row.sessionId === null) && await returnStalledApprovalsToPending(ref)) {
+        publishDashboardWorkChanged(ref)
         reconcile = true
       }
       if (reconcile) work = await read()
-      const list: DashboardWorkList = {
-        work,
-        canDecide,
-        seenThrough: await dashboardWorkSeenThrough(ref, userId),
-      }
+      const list: DashboardWorkList = { work, canDecide, seenThrough }
       return c.json(list)
     } catch (error) {
       reportDashboardWorkError(error, 'list', ref)

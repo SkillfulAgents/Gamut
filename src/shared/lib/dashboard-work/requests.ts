@@ -91,16 +91,27 @@ export async function attachSessionToApprovedRequest(ref: DashboardRef, requestI
 }
 
 /**
- * The approval's session could not be started: the request waits again, so the
- * Owner can approve it once more. Only an approval that never got a session.
+ * An approval that never got a session waits again, as if nobody had decided
+ * it. `which` says which approvals; one that has its session is never touched.
+ * True when any row changed.
  */
-export async function returnApprovedRequestToPending(ref: DashboardRef, requestId: string): Promise<void> {
-  await db.update(dashboardWork).set({ status: 'pending', decidedByUserId: null, decidedAt: null }).where(and(
+async function returnSessionlessApprovalsToPending(ref: DashboardRef, which: SQL): Promise<boolean> {
+  const result = await db.update(dashboardWork).set({ status: 'pending', decidedByUserId: null, decidedAt: null }).where(and(
     onDashboard(ref),
-    eq(dashboardWork.id, requestId),
+    eq(dashboardWork.kind, 'request'),
     eq(dashboardWork.status, 'approved'),
     isNull(dashboardWork.sessionId),
+    which,
   )).run()
+  return changesOf(result) > 0
+}
+
+/**
+ * The approval's session could not be started: the request waits again, so the
+ * Owner can approve it once more.
+ */
+export async function returnApprovedRequestToPending(ref: DashboardRef, requestId: string): Promise<void> {
+  await returnSessionlessApprovalsToPending(ref, eq(dashboardWork.id, requestId))
 }
 
 /**
@@ -111,22 +122,18 @@ export async function returnApprovedRequestToPending(ref: DashboardRef, requestI
  * could not, when the dashboard is next read. True when any row changed.
  */
 export async function returnStalledApprovalsToPending(ref: DashboardRef, now = Date.now()): Promise<boolean> {
-  const result = await db.update(dashboardWork).set({ status: 'pending', decidedByUserId: null, decidedAt: null }).where(and(
-    onDashboard(ref),
-    eq(dashboardWork.kind, 'request'),
-    eq(dashboardWork.status, 'approved'),
-    isNull(dashboardWork.sessionId),
-    lt(dashboardWork.decidedAt, new Date(now - DASHBOARD_REQUEST_APPROVAL_START_GRACE_MS)),
-  )).run()
-  return changesOf(result) > 0
+  return returnSessionlessApprovalsToPending(ref, lt(dashboardWork.decidedAt, new Date(now - DASHBOARD_REQUEST_APPROVAL_START_GRACE_MS)))
 }
 
 /**
- * Someone no longer has a role on the agent: what they asked for and nobody
- * has decided is withdrawn, so an Owner is not left approving a request for a
- * person who can no longer see the dashboard. Work already approved goes on.
+ * A requester who no longer has a role on the agent: what they asked for and
+ * nobody has decided is withdrawn. Nothing calls this when the member is
+ * removed or leaves. It runs when an Owner next tries to decide one of their
+ * requests (`routes/dashboard-requests.ts`), so until then the request stays
+ * listed as waiting, and that one attempt is refused. Work already approved
+ * goes on. Answers the ids of the requests it withdrew.
  */
-export async function withdrawRequestsOfFormerMember(agentSlug: string, userId: string, now = Date.now()): Promise<void> {
+export async function withdrawRequestsOfFormerMember(agentSlug: string, userId: string, now = Date.now()): Promise<string[]> {
   const withdrawn = await db.update(dashboardWork)
     .set({ status: 'withdrawn', closedAt: new Date(now) })
     .where(and(
@@ -135,6 +142,7 @@ export async function withdrawRequestsOfFormerMember(agentSlug: string, userId: 
       eq(dashboardWork.kind, 'request'),
       eq(dashboardWork.status, 'pending'),
     ))
-    .returning({ dashboardSlug: dashboardWork.dashboardSlug })
+    .returning({ id: dashboardWork.id, dashboardSlug: dashboardWork.dashboardSlug })
   for (const dashboardSlug of new Set(withdrawn.map((row) => row.dashboardSlug))) publishDashboardWorkChanged({ agentSlug, dashboardSlug })
+  return withdrawn.map((row) => row.id)
 }

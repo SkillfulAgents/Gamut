@@ -13,7 +13,7 @@
  */
 import type { Context, Hono } from 'hono'
 import { z } from 'zod'
-import { AgentAdmin, AgentRead, getAuthorizedAgentRole } from '../middleware/auth'
+import { AgentAdmin, AgentRead, getAuthorizedAgentRole, getResolvedAgent } from '../middleware/auth'
 import { getCurrentUserId } from '@shared/lib/auth/config'
 import { getUserAgentRole } from '@shared/lib/services/agent-acl-role'
 import { trackServerEvent } from '@shared/lib/analytics/server-analytics'
@@ -34,24 +34,27 @@ import {
   withdrawRequestsOfFormerMember,
 } from '@shared/lib/dashboard-work/requests'
 import { reportDashboardWorkError } from '@shared/lib/dashboard-work/lifecycle'
-import { notifyRequestDecided, notifyRequestRaised } from '@shared/lib/dashboard-work/request-notifications'
+import { forgetWithdrawnRequests, notifyRequestDecided, notifyRequestRaised } from '@shared/lib/dashboard-work/request-notifications'
 import { buildApprovedRequestMessage } from '@shared/lib/dashboard-work/request-message'
 import { getUserSummaries } from '@shared/lib/services/user-profile-service'
 import { dashboardRef } from './dashboard-work'
 
 const startedSessionSchema = z.object({ id: z.string().min(1) })
 
-export interface DashboardRequestRouteDeps {
+interface DashboardRequestRouteDeps {
   /**
    * Start a session on the route's agent for the caller, with `message` as its
    * first message: the body of `POST /:id/sessions`, so limits, attribution,
-   * naming and failure handling are that route's. 201 with the session on success.
+   * naming and failure handling are that route's. 201 with the session on
+   * success. A failure is that route's own answer too: it does not throw.
    */
   startSession: (c: Context, message: string) => Promise<Response>
 }
 
-async function nameOf(userId: string): Promise<string> {
-  return (await getUserSummaries([userId])).get(userId)?.name || 'A teammate'
+/** What each of these people is called, in one read. */
+async function namesOf(userIds: readonly string[]): Promise<(userId: string) => string> {
+  const people = await getUserSummaries(userIds)
+  return (userId) => people.get(userId)?.name || 'A teammate'
 }
 
 export function registerDashboardRequestRoutes(agents: Hono, { startSession }: DashboardRequestRouteDeps): void {
@@ -71,7 +74,8 @@ export function registerDashboardRequestRoutes(agents: Hono, { startSession }: D
       }
       publishDashboardWorkChanged(ref)
       trackServerEvent('dashboard_request_raised', {})
-      await notifyRequestRaised(ref, { id, requesterName: await nameOf(userId), body: body.data.body })
+      const nameOf = await namesOf([userId])
+      await notifyRequestRaised(ref, { id, requesterName: nameOf(userId), agentName: getResolvedAgent(c).name, body: body.data.body })
       return c.json({ id, status: 'pending' }, 201)
     } catch (error) {
       reportDashboardWorkError(error, 'raise', ref)
@@ -96,10 +100,11 @@ export function registerDashboardRequestRoutes(agents: Hono, { startSession }: D
       // to decide it, so nothing is started for a person who can no longer
       // see the dashboard.
       if (request.status === 'pending' && !(await getUserAgentRole(request.requesterUserId, ref.agentSlug))) {
-        await withdrawRequestsOfFormerMember(ref.agentSlug, request.requesterUserId)
+        await forgetWithdrawnRequests(ref, await withdrawRequestsOfFormerMember(ref.agentSlug, request.requesterUserId))
         return c.json({ error: 'The person who asked no longer has access to this agent, so their request was closed.' }, 409)
       }
-      const requester = { id: request.id, requesterUserId: request.requesterUserId, deciderName: await nameOf(userId) }
+      const nameOf = await namesOf([userId, request.requesterUserId])
+      const requester = { id: request.id, requesterUserId: request.requesterUserId, deciderName: nameOf(userId), agentName: getResolvedAgent(c).name }
 
       if (body.data.decision === 'decline') {
         if (!(await declineDashboardRequest(ref, requestId, userId, body.data.reason))) return c.json({ error: 'This request was already decided' }, 409)
@@ -113,22 +118,18 @@ export function registerDashboardRequestRoutes(agents: Hono, { startSession }: D
       // approvals (and declines, and a withdrawal) at once, one wins, and only
       // the winner goes on to start a session.
       if (!(await approveDashboardRequest(ref, requestId, userId))) return c.json({ error: 'This request was already decided' }, 409)
-      let started: Response
-      try {
-        started = await startSession(c, buildApprovedRequestMessage({
-          requesterName: await nameOf(request.requesterUserId),
-          dashboardSlug: ref.dashboardSlug,
-          anchor,
-          body: request.body,
-        }))
-      } catch (error) {
-        await returnApprovedRequestToPending(ref, requestId)
-        throw error
-      }
+      const started = await startSession(c, buildApprovedRequestMessage({
+        requesterName: nameOf(request.requesterUserId),
+        dashboardSlug: ref.dashboardSlug,
+        anchor,
+        body: request.body,
+      }))
       const session = started.status === 201 ? startedSessionSchema.safeParse(await started.clone().json().catch(() => null)) : null
       if (!session?.success) {
         // No session, so nothing was asked of the agent: the request waits
         // again and the approver sees why (the session route's own answer).
+        // This is the one way back the route has: `startSession` answers a
+        // failure and does not throw one.
         await returnApprovedRequestToPending(ref, requestId)
         publishDashboardWorkChanged(ref)
         return started
@@ -149,8 +150,10 @@ export function registerDashboardRequestRoutes(agents: Hono, { startSession }: D
     if (!ref) return c.json({ error: 'Invalid dashboard' }, 400)
     try {
       // Someone else's request and one already decided answer alike: there is nothing of the caller's to withdraw.
-      if (!(await withdrawDashboardRequest(ref, c.req.param('requestId'), getCurrentUserId(c)))) return c.json({ error: 'This request can no longer be withdrawn' }, 409)
+      const requestId = c.req.param('requestId')
+      if (!(await withdrawDashboardRequest(ref, requestId, getCurrentUserId(c)))) return c.json({ error: 'This request can no longer be withdrawn' }, 409)
       publishDashboardWorkChanged(ref)
+      await forgetWithdrawnRequests(ref, [requestId])
       return c.json({ status: 'withdrawn' })
     } catch (error) {
       reportDashboardWorkError(error, 'withdraw', ref)

@@ -118,7 +118,7 @@ describe('dashboard pointer sender', () => {
 
 describe('pointedAnchor', () => {
   const BASE = '/api/agents/a/artifacts/revenue/'
-  const pointed = (selector: string, url = `http://localhost:3000${BASE}q3?region=emea#top`) => ({ anchor: { selector, fx: 0.25, fy: 0.5 }, url, basePath: BASE })
+  const pointed = (selector: string, url = `http://localhost:3000${BASE}q3?region=emea#top`) => ({ anchor: { selector, fx: 0.25, fy: 0.5 }, url })
 
   it("makes an anchor of what the page said, on the dashboard's own route", () => {
     expect(pointedAnchor(pointed('#emea > span:nth-child(2)'))).toEqual({ selector: '#emea > span:nth-child(2)', fx: 0.25, fy: 0.5, route: '/q3?region=emea#top' })
@@ -132,10 +132,9 @@ describe('pointedAnchor', () => {
     expect(pointedAnchor(pointed('a[href^="https://evil.example"]'))).toBeNull()
   })
 
-  it('hands teammates no more of the frame path than the dashboard route, on a page that is not under its mount', () => {
+  it('hands teammates no more of the frame path than the dashboard route, on a page that is not under a mount', () => {
     // A frame path can hold what only this viewer may have, such as a pass in the URL.
     const elsewhere = 'http://localhost:3000/api/d/a-viewers-pass/q3'
     expect(pointedAnchor(pointed('#emea', elsewhere))?.route).toBe('/')
-    expect(pointedAnchor({ ...pointed('#emea', elsewhere), basePath: undefined })?.route).toBe('/')
   })
 })

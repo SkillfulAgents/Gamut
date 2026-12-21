@@ -105,8 +105,8 @@ export function createDashboardPointerSender(send: SendPointerReport): Dashboard
  * stored anchor's, `dashboardPointerAnchorSchema`): the page's word is checked
  * here as it will be on the server, so a page cannot make this tab post junk.
  */
-export function pointedAnchor(pointed: Pick<NonNullable<DashboardPointerMessage['at']>, 'anchor' | 'url' | 'basePath'>): DashboardPointerAnchor | null {
-  const parsed = dashboardPointerAnchorSchema.safeParse({ ...pointed.anchor, route: dashboardRoute(pointed.url, pointed.basePath) })
+export function pointedAnchor(pointed: Pick<NonNullable<DashboardPointerMessage['at']>, 'anchor' | 'url'>): DashboardPointerAnchor | null {
+  const parsed = dashboardPointerAnchorSchema.safeParse({ ...pointed.anchor, route: dashboardRoute(pointed.url) })
   return parsed.success ? parsed.data : null
 }
 

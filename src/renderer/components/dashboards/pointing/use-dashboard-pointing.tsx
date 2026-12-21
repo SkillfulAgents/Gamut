@@ -25,7 +25,7 @@ interface DashboardPointingOptions {
   openRequestId?: string
 }
 
-export interface DashboardPointing {
+interface DashboardPointing {
   /** The app has something to draw at an element, so the page is asked to say when its layout moves. */
   drawsAtAnchors: boolean
   /** The header's button for someone who cannot instruct the agent. Absent for everyone else. */
@@ -53,10 +53,13 @@ export interface DashboardPointing {
 export function useDashboardPointing({
   frameRef, frameLoads, frameReady, agentSlug, routeAgentSlug, agent, dashboardSlug, canInstruct, active, openRequestId: requestToOpen,
 }: DashboardPointingOptions): DashboardPointing {
-  const { data, isFetchedAfterMount } = useDashboardWork(agentSlug, dashboardSlug, active)
+  const { data, isFetchedAfterMount, isFetching } = useDashboardWork(agentSlug, dashboardSlug, active)
   const markSeen = useMarkDashboardWorkSeen(agentSlug, dashboardSlug)
   const requests = useDashboardRequests({
     frameRef, agentSlug, agentName: agent?.name ?? 'the agent', dashboardSlug, canInstruct, active, openRequestId: requestToOpen,
+    // The feed's hint starts a read before a notification about the same change arrives, so a
+    // list with no read on its way is the one to judge a notification's request by.
+    listed: data && isFetchedAfterMount && !isFetching ? data.work : null,
   })
   const [agentHidden, setAgentHidden] = useHideDashboardAgent()
 

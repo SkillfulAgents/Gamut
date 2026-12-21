@@ -73,6 +73,17 @@
   white-space: pre-line;
   overflow-wrap: anywhere;
 }
+/* The page a request was made on, in the Owner's card: a route can be long, and
+   the line it sits in is not for reading one. */
+.dashboard-point-page {
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+  font-size: 11px;
+}
 .dashboard-point-card > .dashboard-point-quote {
   margin-top: 0;
 }

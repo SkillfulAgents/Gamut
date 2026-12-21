@@ -2,30 +2,16 @@
  * Who is told what about a Viewer's request: the agent's Owners when it is
  * raised, the Viewer when it is decided and when the work it started ends.
  */
-import { and, eq } from 'drizzle-orm'
-import { db } from '@shared/lib/db'
-import { agentAcl, user } from '@shared/lib/db/schema'
 import { captureException } from '@shared/lib/error-reporting'
 import { notificationManager } from '@shared/lib/notifications/notification-manager'
+import { getJoinedAgentOwnerUserIds } from '@shared/lib/services/agent-owner'
 import { getAgentRecord } from '@shared/lib/services/agent-service'
+import { deleteDashboardRequestNotifications } from '@shared/lib/services/notification-service'
 import type { ClosedDashboardWork, DashboardRef } from './service'
 
+/** The agent's name, for work that closes: at a turn's end there is no route, and so no agent already read. The routes pass theirs in. */
 async function agentName(agentSlug: string): Promise<string> {
   return (await getAgentRecord(agentSlug).catch(() => null))?.name || agentSlug
-}
-
-/**
- * The people who decide a request: the agent's Owners who have joined. Someone
- * invited who has not signed in yet is left out (docs/team-directory.md). An
- * instance admin who is not a member can decide too, but is not told: they
- * have no row here.
- */
-async function ownerUserIds(agentSlug: string): Promise<string[]> {
-  const rows = await db.select({ userId: agentAcl.userId }).from(agentAcl)
-    .innerJoin(user, eq(user.id, agentAcl.userId))
-    .where(and(eq(agentAcl.agentSlug, agentSlug), eq(agentAcl.role, 'owner'), eq(user.status, 'active')))
-    .all()
-  return rows.map((row) => row.userId)
 }
 
 /**
@@ -41,31 +27,44 @@ async function bestEffort(ref: DashboardRef, tell: () => Promise<void>): Promise
   }
 }
 
-export function notifyRequestRaised(ref: DashboardRef, request: { id: string; requesterName: string; body: string }): Promise<void> {
+/**
+ * A request was raised: the people who decide it are told, the agent's Owners
+ * who have joined. An instance admin who is not a member can decide too, but
+ * is not told: they have no row among the agent's members.
+ */
+export function notifyRequestRaised(ref: DashboardRef, request: { id: string; requesterName: string; agentName: string; body: string }): Promise<void> {
   return bestEffort(ref, async () => notificationManager.triggerDashboardRequest({
     ...ref,
     requestId: request.id,
-    recipientUserIds: await ownerUserIds(ref.agentSlug),
-    title: `${request.requesterName} requested a change on one of ${await agentName(ref.agentSlug)}'s dashboards`,
+    recipientUserIds: await getJoinedAgentOwnerUserIds(ref.agentSlug),
+    title: `${request.requesterName} requested a change on one of ${request.agentName}'s dashboards`,
     body: request.body,
   }))
 }
 
 export function notifyRequestDecided(
   ref: DashboardRef,
-  request: { id: string; requesterUserId: string; deciderName: string },
+  request: { id: string; requesterUserId: string; deciderName: string; agentName: string },
   decision: { approved: true; sessionId: string } | { approved: false; reason: string | undefined },
 ): Promise<void> {
+  return bestEffort(ref, async () => notificationManager.triggerDashboardRequest({
+    ...ref,
+    requestId: request.id,
+    recipientUserIds: [request.requesterUserId],
+    ...(decision.approved
+      ? { sessionId: decision.sessionId, title: `${request.deciderName} approved your request`, body: `${request.agentName} is working on it.` }
+      : { title: `${request.deciderName} declined your request`, body: decision.reason || `Your request to ${request.agentName} was declined.` }),
+  }))
+}
+
+/**
+ * Requests that were withdrawn: what the Owners were told about them leaves
+ * their inboxes, where it would open a dashboard that no longer shows the
+ * request. A notice already on screen stays there.
+ */
+export function forgetWithdrawnRequests(ref: DashboardRef, requestIds: readonly string[]): Promise<void> {
   return bestEffort(ref, async () => {
-    const name = await agentName(ref.agentSlug)
-    await notificationManager.triggerDashboardRequest({
-      ...ref,
-      requestId: request.id,
-      recipientUserIds: [request.requesterUserId],
-      ...(decision.approved
-        ? { sessionId: decision.sessionId, title: `${request.deciderName} approved your request`, body: `${name} is working on it.` }
-        : { title: `${request.deciderName} declined your request`, body: decision.reason || `Your request to ${name} was declined.` }),
-    })
+    await deleteDashboardRequestNotifications(ref.agentSlug, requestIds)
   })
 }
 

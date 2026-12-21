@@ -108,7 +108,7 @@ test('teammates see each other’s cursors on a shared dashboard, at the same el
   const people: Person[] = []
   const refused: string[] = []
   try {
-    const sizes = [{ width: 1280, height: 800 }, { width: 1100, height: 680 }, { width: 1500, height: 900 }]
+    const sizes = [{ width: 1280, height: 800 }, { width: 1000, height: 680 }, { width: 1500, height: 900 }]
     await page.setViewportSize(sizes[0])
     for (const [index, name] of [`Maya M${stamp}`, `Sam S${stamp}`, `Nora N${stamp}`].entries()) {
       const context = index === 0 ? page.context() : await browser.newContext({ baseURL, viewport: sizes[index] })
@@ -178,14 +178,24 @@ test('teammates see each other’s cursors on a shared dashboard, at the same el
     }
     for (const opened of [page, samPage, noraPage]) {
       await expect(opened.getByTestId('presence-row-dashboard')).toBeVisible({ timeout: 15_000 })
-      await expect(opened.getByTestId('dashboard-show-menu')).toBeVisible({ timeout: 15_000 })
+      // In Sam's window, narrower than 1024 px, the eye is in the header's menu with the other buttons.
+      await expect(opened.getByTestId(opened === samPage ? 'dashboard-more-menu' : 'dashboard-show-menu')).toBeVisible({ timeout: 15_000 })
+      await expect(opened.getByTestId('dashboard-show-menu')).toHaveCount(1, { timeout: 15_000 })
     }
     await expect.poll(() => [page, samPage, noraPage].map(tab => connected.get(tab)?.size)).toEqual([1, 1, 1])
-    // In a narrow window the eye menu gives its room to the page's name; what is left can still be pressed.
+    // In a narrow window the header's buttons are in one menu. The cursors switch is there, and it works.
     await noraPage.setViewportSize({ width: 820, height: 680 })
-    await expect(noraPage.getByTestId('dashboard-show-menu')).toBeHidden()
     await noraPage.getByTestId('dashboard-request-button').click({ trial: true })
     await noraPage.getByTestId('presence-row-dashboard').click({ trial: true })
+    await noraPage.getByTestId('dashboard-more-menu').click()
+    const narrowSwitch = noraPage.getByTestId('dashboard-more-menu-content').getByTestId('dashboard-show-cursors-switch')
+    await expect(narrowSwitch).toHaveAttribute('aria-checked', 'true')
+    await narrowSwitch.click()
+    await expect(narrowSwitch).toHaveAttribute('aria-checked', 'false')
+    await narrowSwitch.click()
+    await expect(narrowSwitch).toHaveAttribute('aria-checked', 'true')
+    await noraPage.keyboard.press('Escape')
+    await expect(noraPage.getByTestId('dashboard-more-menu-content')).toHaveCount(0)
     await noraPage.setViewportSize(sizes[2])
     await expect(page.getByRole('button', { name: 'Add comment' })).toBeVisible()
 

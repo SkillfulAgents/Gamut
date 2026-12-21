@@ -71,13 +71,13 @@ function answer(source: Window | null = frame.contentWindow) {
     const box = boxOf(item.selector)
     return box ? [{ key: item.key, ...box }] : []
   })
-  fromFrame({ type: DASHBOARD_LOCATE_RESULT_TYPE, id: ask.id, url: `http://localhost:3000${BASE}${page.route}`, basePath: BASE, located }, source)
+  fromFrame({ type: DASHBOARD_LOCATE_RESULT_TYPE, id: ask.id, url: `http://localhost:3000${BASE}${page.route}`, located }, source)
 }
 /** Your own pointer, in the frame's pixels; null when it leaves. */
 function movePointer(point: { x: number; y: number } | null) {
   fromFrame({
     type: DASHBOARD_POINTER_TYPE,
-    at: point ? { anchor: { selector: '#box-0', fx: 0, fy: 0 }, url: `http://localhost:3000${BASE}`, basePath: BASE, ...point } : null,
+    at: point ? { anchor: { selector: '#box-0', fx: 0, fy: 0 }, url: `http://localhost:3000${BASE}`, ...point } : null,
   })
 }
 

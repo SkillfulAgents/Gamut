@@ -72,6 +72,11 @@ function show(work: DashboardWorkView[], props: Partial<Props> = {}) {
       openRequestId={null}
       busy={false}
       error={null}
+      leaving
+      onHold={() => {}}
+      showing={0}
+      alreadySeen={() => false}
+      onFinishedDrawn={() => {}}
       {...handlers}
       {...more}
     />
@@ -221,6 +226,29 @@ describe('a request\'s card', () => {
     await user.click(screen.getByTestId('dashboard-request-deny-btn-chevron'))
     await user.type(await screen.findByTestId('dashboard-request-deny-btn-reason-input'), 'Regions are on the next page{Enter}')
     expect(onDecide).toHaveBeenLastCalledWith('r1', { decision: 'decline', reason: 'Regions are on the next page' })
+  })
+
+  // The agent is given the page on approval, so the person approving is shown it.
+  it('shows the Owner which page of the dashboard a request is on, in full on hover, and says nothing of the first page', () => {
+    const route = `/reports/emea?${'quarter=q3&'.repeat(15)}tab=2`
+    locate({ 'anchor:r1': box({ x: 100, y: 200, width: 400, height: 100 }) }, route)
+    const { again } = show([request({ anchor: { ...ANCHOR, route } })], { canDecide: true, openRequestId: 'r1' })
+    const page = screen.getByTestId('dashboard-request-page')
+    expect(page).toHaveTextContent(route)
+    expect(page).toHaveAttribute('title', route)
+    // One line, cut by the stylesheet (`.dashboard-point-page`), never by dropping characters the agent is given.
+    expect(page).toHaveClass('dashboard-point-page')
+    expect(screen.getByTestId('dashboard-request-card')).toHaveTextContent(`On Weekly bookings · page ${route} · 2m ago · Viewer`)
+
+    // An element with no words of its own still has its page.
+    again([request({ anchor: { ...ANCHOR, route, text: '' } })])
+    expect(screen.getByTestId('dashboard-request-card')).toHaveTextContent(`page ${route} · 2m ago · Viewer`)
+    expect(screen.getByTestId('dashboard-request-card')).not.toHaveTextContent('On ')
+
+    locate({ 'anchor:r1': box({ x: 100, y: 200, width: 400, height: 100 }) })
+    again([request()])
+    expect(screen.queryByTestId('dashboard-request-page')).toBeNull()
+    expect(screen.getByTestId('dashboard-request-card')).toHaveTextContent('On Weekly bookings · 2m ago · Viewer')
   })
 
   it('holds the Owner\'s buttons while a decision is on its way, and shows why one failed', () => {
