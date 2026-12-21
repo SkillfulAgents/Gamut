@@ -512,7 +512,14 @@ try {
   })
 
   const sockets = []
-  page.on('websocket', socket => sockets.push(socket.url()))
+  // What this window said on its cursor connection, for the message of a check that fails.
+  const cursorFrames = []
+  page.on('websocket', socket => {
+    sockets.push(socket.url())
+    if (!socket.url().includes('/dashboards/revenue/cursors')) return
+    socket.on('framesent', ({ payload }) => cursorFrames.push(String(payload).slice(0, 120)))
+    socket.on('close', () => cursorFrames.push('closed'))
+  })
   await check('C8 the desktop app draws the teammate\'s cursor at the element, on a frame it cannot read', async () => {
     // The roles this window holds were fetched before the teammate joined.
     await reload(page)
@@ -545,12 +552,29 @@ try {
     await reportPresence('here')
     const notes = page.frameLocator('iframe').locator('#notes')
     const box = await notes.boundingBox()
-    await page.mouse.move(box.x + box.width / 2 - 3, box.y + box.height / 2 - 3)
-    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+    const x = box.x + box.width / 2
+    const y = box.y + box.height / 2
     const mine = (kind) => teammate.events.filter((event) => event.kind === kind && event.sender.id !== teammate.id && event.anchor?.selector === '#notes')
-    await waitFor('the teammate to hear this window\'s position', () => mine('position').length > 0, { timeoutMs: 15_000 })
+    const heard = async (what, kind, act) => {
+      try {
+        await waitFor(what, async () => {
+          await act?.()
+          return mine(kind).length > 0
+        }, { timeoutMs: 15_000, intervalMs: 500 })
+      } catch (error) {
+        const events = teammate.events.slice(-6).map((event) => [event.kind, event.sender.id === teammate.id ? 'own' : 'other', event.anchor?.selector ?? null])
+        throw new Error(`${error.message}; this window sent ${JSON.stringify(cursorFrames.slice(-6))}; the teammate heard ${JSON.stringify(events)} on a socket in state ${teammate.stream.readyState}`)
+      }
+    }
+    // Moved until it is heard, as a hand keeps moving: a move the page did not see is not said later.
+    let nudge = 0
+    await heard('the teammate to hear this window\'s position', 'position', async () => {
+      nudge = nudge === 3 ? 0 : 3
+      await page.mouse.move(x - nudge, y - nudge)
+    })
+    await page.mouse.move(x, y)
     await page.mouse.down()
-    await waitFor('the teammate to hear this window\'s look', () => mine('look').length > 0, { timeoutMs: 15_000 })
+    await heard('the teammate to hear this window\'s look', 'look')
     await page.mouse.up()
     const posts = requestLog.filter((url) => url.includes('/dashboards/revenue/pointer'))
     expectEqual(posts.length, 0, 'no HTTP fallback')

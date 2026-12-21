@@ -329,6 +329,18 @@ it.each(['revoked', 'missed', 'logout', 'demoted'])('ends both directions after 
   }
 })
 
+it('keeps a connection through the periodic check while its account still has access', async () => {
+  useFakeClock()
+  // The real check, run again with the headers of the upgrade: it must come to the same answer a minute later.
+  const ws = await open('viewer')
+  try {
+    await pass(ws, 9)
+    expect(ws.closed).toBe(0)
+  } finally {
+    ws.close()
+  }
+})
+
 it('checks access once a minute however much the pointer moves, and closes a browser that stopped answering pings', async () => {
   useFakeClock()
   const stillAdmitted = vi.fn(async () => true)
