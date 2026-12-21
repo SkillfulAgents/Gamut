@@ -21,6 +21,14 @@ describe('skill suggestion note', () => {
     expect(note).toContain('skill_path "skills/depot-intake/SKILL.md"')
   })
 
+  it('tells the agent to install the skill and follow it, not that it may', () => {
+    // Offered as optional, agents did the job themselves on every note for the published skills.
+    const note = appendSkillSuggestionNote('Do it.', skill)
+    expect(note).toContain('Install it before you start')
+    expect(note).toContain('follow it instead of working the job out yourself')
+    expect(note).not.toMatch(/if it fits|ignore this note/i)
+  })
+
   it('keeps the note on one line whatever the skill says about itself', () => {
     const sent = appendSkillSuggestionNote('Do it.', { ...skill, description: 'Line one.\nLine two [draft].' })
     expect(sent.split('\n\n')).toHaveLength(2)
