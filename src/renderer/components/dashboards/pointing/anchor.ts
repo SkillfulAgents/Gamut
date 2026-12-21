@@ -10,7 +10,7 @@ function fraction(value: number): number {
  * under it. Null when the page did not answer, nothing is there, the element
  * is too deep to name, or what names it is not something the server will
  * store (the same schema refuses it there): then there is no place to come
- * back to.
+ * back to, and the person is told so before they write anything.
  */
 export function anchorAt(snapshot: DashboardSnapshot | null, point: { x: number; y: number }): DashboardAnchor | null {
   const element = snapshot?.element
@@ -28,8 +28,17 @@ export function anchorAt(snapshot: DashboardSnapshot | null, point: { x: number;
   return anchor.success ? anchor.data : null
 }
 
-/** One line (a label can hold line breaks, which an anchor may not), cut to what an anchor keeps. */
+/**
+ * One line (a label can hold line breaks, which an anchor may not), cut to
+ * what a card shows. Cut here, once: the card and the agent are both given
+ * the anchor's text as it is stored, so they cannot differ.
+ */
 function cutShort(raw: string): string {
   const text = raw.replace(/\s+/g, ' ').trim()
   return text.length > DASHBOARD_ANCHOR_LABEL_MAX ? `${text.slice(0, DASHBOARD_ANCHOR_LABEL_MAX).trimEnd()}…` : text
+}
+
+/** What a card calls the element: the words it is known by. Null when it has none: a tag name means nothing to the reader. */
+export function anchorLabel(anchor: Pick<DashboardAnchor, 'text'>): string | null {
+  return anchor.text.trim() || null
 }

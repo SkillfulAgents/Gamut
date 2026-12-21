@@ -32,10 +32,11 @@ export function SessionLink({ routeAgentSlug, sessionId }: { routeAgentSlug: str
 }
 
 /**
- * A popover over the dashboard. Radix closes it on Escape and on a press
- * outside it in the app. A press inside the dashboard is the one Radix cannot
- * see, because the frame is another document: the page reports it, and the
- * popover closes on that too.
+ * A popover over the dashboard. Radix closes it on Escape (the topmost open
+ * popover takes the key, so one opened from a card closes before the card) and
+ * on a press outside it in the app. A press inside the dashboard is the one
+ * Radix cannot see, because the frame is another document: the page reports
+ * it, and the popover closes on that too.
  */
 export function DashboardPointPopover({ frameRef, open, onOpenChange, children }: {
   frameRef: RefObject<HTMLIFrameElement | null>
@@ -63,7 +64,7 @@ export function DashboardPointCard({ boundary, className, ...props }: PopoverCon
     <PopoverContentInPlace
       collisionBoundary={boundary}
       collisionPadding={CARD_EDGE_GAP_PX}
-      // Opening a card does not move the keyboard: it is opened to be read.
+      // Opening a card does not move the keyboard: a notification's "Open" must not land on Decline.
       onOpenAutoFocus={(event) => event.preventDefault()}
       // Coming back to the window gives the focus back to whatever had it. That is not letting go of the card.
       onFocusOutside={(event) => event.preventDefault()}

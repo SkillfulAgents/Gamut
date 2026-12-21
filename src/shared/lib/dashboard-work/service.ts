@@ -1,7 +1,7 @@
 /**
  * Work pinned to an element of a dashboard (`dashboard_work`): the place a
- * comment pointed and the agent's mark on what it changed. Every state change
- * is one statement.
+ * comment pointed, the agent's mark on what it changed, and a Viewer's request
+ * for a change (`requests.ts`). Every state change is one statement.
  *
  * A row is "at work" (`approved`) from the moment its session exists until the
  * session is no longer active. Two things close it, both through
@@ -9,14 +9,15 @@
  * reading its list, which catches a turn whose end the host never saw (a
  * restart, or a turn that ended before its row was written).
  */
-import { and, desc, eq, gt, isNull, lt, not, or, type SQL } from 'drizzle-orm'
+import { and, desc, eq, gt, isNotNull, isNull, lt, ne, not, or, type SQL } from 'drizzle-orm'
 import type { z } from 'zod'
 import { db } from '@shared/lib/db'
 import { changesOf } from '@shared/lib/db/batch'
 import { inList } from '@shared/lib/db/bound-parameters'
-import { dashboardWork, dashboardWorkSeen } from '@shared/lib/db/schema'
+import { dashboardWork, dashboardWorkSeen, type DashboardWorkRow } from '@shared/lib/db/schema'
 import { captureException } from '@shared/lib/error-reporting'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
+import { getUserSummaries } from '@shared/lib/services/user-profile-service'
 import {
   DASHBOARD_WORK_CHANGED_EVENT,
   DASHBOARD_WORK_LISTED_AFTER_CLOSE_MS,
@@ -42,13 +43,18 @@ function readStored<T>(schema: z.ZodType<T>, text: string | null, column: 'ancho
   }
 }
 
+/** Where a stored row points. */
+export function anchorOfDashboardWork(row: Pick<DashboardWorkRow, 'anchor' | 'agentSlug'>): DashboardAnchor | null {
+  return readStored(dashboardAnchorSchema, row.anchor, 'anchor', row.agentSlug)
+}
+
 /** One dashboard of one agent: every operation here is confined to it. */
 export interface DashboardRef {
   agentSlug: string
   dashboardSlug: string
 }
 
-function onDashboard({ agentSlug, dashboardSlug }: DashboardRef): SQL {
+export function onDashboard({ agentSlug, dashboardSlug }: DashboardRef): SQL {
   return and(eq(dashboardWork.agentSlug, agentSlug), eq(dashboardWork.dashboardSlug, dashboardSlug))!
 }
 
@@ -77,22 +83,30 @@ export async function recordDashboardComment(params: DashboardRef & {
     requesterUserId: params.userId,
     anchor: JSON.stringify(dashboardAnchorSchema.parse(params.anchor)),
     status: 'approved',
+    decidedByUserId: params.userId,
+    decidedAt: now,
     sessionId: params.sessionId,
     createdAt: now,
   }).onConflictDoNothing({ target: [dashboardWork.agentSlug, dashboardWork.sessionId, dashboardWork.dashboardSlug] }).run()
   return changesOf(result) === 1
 }
 
-/** A row whose work just ended, for the hint. */
+/** A row whose work just ended, for the hint and for telling the person who asked. */
 export interface ClosedDashboardWork {
+  id: string
   dashboardSlug: string
+  kind: DashboardWorkRow['kind']
+  requesterUserId: string | null
   sessionId: string | null
+  /** The agent marked a change on this row: the only sign the host has that something on the page changed. */
+  marked: boolean
 }
 
 /**
  * Close the agent's rows whose session is no longer at work: `ended` names the
  * session whose turn just ended, `stillActive` lists the sessions that are
- * active now and closes every other one.
+ * active now and closes every other one. An approval still waiting for its
+ * session (no `session_id` yet) is never closed here.
  */
 export async function closeDashboardWork(
   agentSlug: string,
@@ -103,15 +117,21 @@ export async function closeDashboardWork(
     ? eq(dashboardWork.sessionId, which.ended)
     : and(
         eq(dashboardWork.dashboardSlug, which.dashboardSlug),
+        isNotNull(dashboardWork.sessionId),
         which.stillActive.length > 0 ? not(inList(dashboardWork.sessionId, which.stillActive)) : undefined,
       )
-  return db.update(dashboardWork)
+  const closed = await db.update(dashboardWork)
     .set({ status: 'done', closedAt: new Date(now) })
     .where(and(eq(dashboardWork.agentSlug, agentSlug), eq(dashboardWork.status, 'approved'), sessions))
     .returning({
+      id: dashboardWork.id,
       dashboardSlug: dashboardWork.dashboardSlug,
+      kind: dashboardWork.kind,
+      requesterUserId: dashboardWork.requesterUserId,
       sessionId: dashboardWork.sessionId,
+      changed: dashboardWork.changed,
     })
+  return closed.map(({ changed, ...row }) => ({ ...row, marked: changed !== null }))
 }
 
 /**
@@ -139,18 +159,30 @@ export async function markDashboardChange(params: DashboardRef & { sessionId: st
   }).run()
 }
 
-/** What a dashboard's list holds: rows that are open or closed under 24 hours ago, newest first. */
-export async function listDashboardWork(ref: DashboardRef, now = Date.now()): Promise<DashboardWorkView[]> {
+/**
+ * What a dashboard's list holds for `viewer`: rows that are open or closed
+ * under 24 hours ago, newest first. A withdrawn request is gone for everyone. A declined one
+ * is between the two people: only its requester and whoever can decide see it.
+ */
+export async function listDashboardWork(ref: DashboardRef, viewer: { userId: string; canDecide: boolean }, now = Date.now()): Promise<DashboardWorkView[]> {
   const rows = await db.select().from(dashboardWork).where(and(
     onDashboard(ref),
+    ne(dashboardWork.status, 'withdrawn'),
     or(isNull(dashboardWork.closedAt), gt(dashboardWork.closedAt, new Date(now - DASHBOARD_WORK_LISTED_AFTER_CLOSE_MS))),
+    viewer.canDecide ? undefined : or(ne(dashboardWork.status, 'declined'), eq(dashboardWork.requesterUserId, viewer.userId)),
   )).orderBy(desc(dashboardWork.createdAt)).all()
 
+  const people = await getUserSummaries(rows.flatMap((row) => [row.requesterUserId, row.decidedByUserId]).filter((id): id is string => !!id))
   return rows.map((row) => ({
     id: row.id,
     kind: row.kind,
     status: row.status,
-    anchor: readStored(dashboardAnchorSchema, row.anchor, 'anchor', row.agentSlug),
+    anchor: anchorOfDashboardWork(row),
+    body: row.body,
+    requester: (row.requesterUserId && people.get(row.requesterUserId)) || null,
+    mine: row.requesterUserId === viewer.userId,
+    decidedBy: (row.decidedByUserId && people.get(row.decidedByUserId)) || null,
+    declineReason: row.declineReason,
     sessionId: row.sessionId,
     changed: readStored(dashboardChangeMarkSchema, row.changed, 'changed', row.agentSlug),
     createdAt: row.createdAt.getTime(),
@@ -158,7 +190,11 @@ export async function listDashboardWork(ref: DashboardRef, now = Date.now()): Pr
   }))
 }
 
-/** A deleted dashboard takes its rows with it: a new dashboard with the same slug must not start with the old one's marks. */
+/**
+ * A deleted dashboard takes its rows with it: nobody could decide or withdraw
+ * a request on it, it would still count toward its requester's limit, and a
+ * new dashboard with the same slug would start with the old one's pins.
+ */
 export async function deleteDashboardWorkOfDashboard(ref: DashboardRef): Promise<void> {
   await db.delete(dashboardWork).where(onDashboard(ref)).run()
   await db.delete(dashboardWorkSeen).where(and(eq(dashboardWorkSeen.agentSlug, ref.agentSlug), eq(dashboardWorkSeen.dashboardSlug, ref.dashboardSlug))).run()

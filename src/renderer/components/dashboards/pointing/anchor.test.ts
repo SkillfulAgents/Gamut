@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { DashboardSnapshot } from '@shared/lib/dashboard-inspect-schema'
-import { anchorAt } from './anchor'
+import { anchorAt, anchorLabel } from './anchor'
 
 function snapshot(element: Partial<NonNullable<DashboardSnapshot['element']>> | null): DashboardSnapshot {
   return {
@@ -38,7 +38,7 @@ describe('anchorAt', () => {
     expect(anchorAt(snapshot({ text: '', label: 'Bookings by week' }), { x: 200, y: 250 })).toMatchObject({ text: 'Bookings by week' })
     expect(anchorAt(snapshot({ text: '', context: 'Weekly bookings' }), { x: 200, y: 250 })).toMatchObject({ text: 'Weekly bookings' })
     expect(anchorAt(snapshot({ text: '' }), { x: 200, y: 250 })).toMatchObject({ text: '' })
-    // Cut to what an anchor keeps, once, where the anchor is made.
+    // Cut to what a card shows, once, where the anchor is made.
     expect(anchorAt(snapshot({ text: '', context: 'c'.repeat(600) }), { x: 200, y: 250 })?.text).toBe(`${'c'.repeat(40)}…`)
   })
 
@@ -54,5 +54,12 @@ describe('anchorAt', () => {
     expect(anchorAt(null, { x: 1, y: 1 })).toBeNull()
     expect(anchorAt(snapshot(null), { x: 1, y: 1 })).toBeNull()
     expect(anchorAt(snapshot({ selector: undefined }), { x: 1, y: 1 })).toBeNull()
+  })
+})
+
+describe('anchorLabel', () => {
+  it('is the words the element is known by, and nothing when it has none', () => {
+    expect(anchorLabel({ text: '  Weekly bookings ' })).toBe('Weekly bookings')
+    expect(anchorLabel({ text: '' })).toBeNull()
   })
 })

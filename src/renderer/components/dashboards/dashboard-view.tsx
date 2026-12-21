@@ -42,9 +42,11 @@ const OPEN_FAILURES: Partial<Record<DashboardViewState['kind'], OpenOutcome>> = 
 interface DashboardViewProps {
   agentSlug: string
   dashboardSlug: string
+  /** A change request to open on arrival: where a notification's "Open" lands. */
+  openRequestId?: string
 }
 
-export function DashboardView({ agentSlug, dashboardSlug }: DashboardViewProps) {
+export function DashboardView({ agentSlug, dashboardSlug, openRequestId }: DashboardViewProps) {
   useRenderTracker('DashboardView')
   const [dockDialogOpen, setDockDialogOpen] = useState(false)
   const [pollFast, setPollFast] = useState(false)
@@ -210,7 +212,9 @@ export function DashboardView({ agentSlug, dashboardSlug }: DashboardViewProps) 
     routeAgentSlug: agentSlug,
     agent,
     dashboardSlug,
+    canInstruct: canStart,
     active: isAgentRunning && dashboard?.status === 'running',
+    openRequestId,
   })
   const frameComments = useDashboardFrameComments(iframeRef, { comments: canStart, anchors: pointing.drawsAtAnchors }, (x, y) => setFrameMenuAt({ x, y }))
   const commentState = comment.state
@@ -376,9 +380,11 @@ export function DashboardView({ agentSlug, dashboardSlug }: DashboardViewProps) 
           ...(addsToDock() ? { onAddToDock: handleAddToDock } : {}),
           refreshState: refreshing ? 'refreshing' as const : frameLoading ? 'loading' as const : 'idle' as const,
           ...(pointing.agentOnDashboard ? { agentOnDashboard: pointing.agentOnDashboard } : {}),
+          ...(pointing.request ? { comment: { kind: 'request' as const, ...pointing.request } } : {}),
           ...(canStart
             ? {
                 comment: {
+                  kind: 'comment' as const,
                   onToggle: handleToggleComment,
                   state: commentState.phase === 'open'
                     ? (commentState.sending ? 'sending' as const : 'open' as const)
@@ -405,14 +411,17 @@ export function DashboardView({ agentSlug, dashboardSlug }: DashboardViewProps) 
     commentState,
     dashboardRunning,
     pointing.agentOnDashboard,
+    pointing.request,
   ])
 
   // A different dashboard is not the one the comment is on. A reload of this one
   // (a resolved review, a retry) keeps the comment and its typed text; only an
   // open right-click menu, placed on the old document, goes.
+  const { closeRequest } = pointing
   useEffect(() => {
     closeComment()
-  }, [iframeSrc, closeComment])
+    closeRequest()
+  }, [iframeSrc, closeComment, closeRequest])
   useEffect(() => {
     setFrameMenuAt(null)
   }, [iframeSrc, frameAttempt])

@@ -7,27 +7,31 @@ import { useMessageStream } from '@renderer/hooks/use-message-stream'
 import { useMessages } from '@renderer/hooks/use-messages'
 import { compactAgo } from '@renderer/lib/last-run'
 import type { DashboardLocateItem, DashboardLocated } from '@shared/lib/dashboard-inspect-schema'
+import type { DashboardRequestDecision } from '@shared/lib/dashboard-work/request-schema'
 import type { DashboardWorkView } from '@shared/lib/dashboard-work/schema'
 import { cn } from '@shared/lib/utils/cn'
 import { deriveTaskList } from '@shared/lib/utils/derive-task-list'
 import { useDashboardAnchorBoxes } from '../comments/dashboard-frame'
 import { AgentTag, DashboardPointCard, DashboardPointPopover, SessionLink, type PointingAgent } from './dashboard-point-card'
+import { DashboardRequestPins } from './dashboard-request-pins'
 import { dashboardWorkFinishedAt, type DashboardWorkDrawn } from './use-seen-dashboard-work'
 import './dashboard-pointing.css'
 
 /**
  * What the app draws over a dashboard at its elements: the agent where it is
- * working, and its outline on what it changed.
+ * working, its outline on what it changed, and the pins of change requests
+ * with their cards (`dashboard-request-pins.tsx`).
  *
  * The layer is the app's own, laid over the frame, and takes no click from the
  * dashboard: only its own buttons and cards take the pointer. It cannot see
  * into the frame (in the desktop app that is another origin), so every
  * position is an anchor the page's injected script locates for it. An element
  * that is scrolled out of view, is on another of the dashboard's pages, or can
- * no longer be found is simply not drawn.
+ * no longer be found is simply not drawn; a request that was opened is the
+ * exception, and its card is then docked at the frame's edge.
  */
 
-interface DashboardPointingLayerProps {
+export interface DashboardPointingLayerProps {
   frameRef: RefObject<HTMLIFrameElement | null>
   /** Changes each time the frame loads a document, so anchors are located in the new one. */
   frameLoads: number
@@ -35,10 +39,21 @@ interface DashboardPointingLayerProps {
   agentSlug: string
   routeAgentSlug: string
   agent: PointingAgent | undefined
-  /** Every row the dashboard has: the places comments point at, and the agent's marks. */
+  /** Every row the dashboard has: change requests, the places comments point at, and the agent's marks. */
   work: readonly DashboardWorkView[]
-  /** The local switch: this person does not want the agent drawn on the dashboard. */
+  /** The person may approve and decline: the agent's Owner. */
+  canDecide: boolean
+  /** The local switch: this person does not want the agent drawn on the dashboard. Requests stay. */
   agentHidden: boolean
+  openRequestId: string | null
+  /** A request's card was opened or let go of. Letting go of one that is no longer the open one changes nothing. */
+  onRequestOpenChange: (requestId: string, open: boolean) => void
+  onDecide: (requestId: string, decision: DashboardRequestDecision) => void
+  onWithdraw: (requestId: string) => void
+  /** A decision or withdrawal is on its way. */
+  busy: boolean
+  /** Why the open request's own last decision or withdrawal failed. */
+  error: string | null
   /**
    * Finished work is on its way out: it is drawn on a loaded page and nobody
    * is reading it. False holds it at full strength (a card of it is open, the
@@ -49,6 +64,11 @@ interface DashboardPointingLayerProps {
   onHold: (held: boolean) => void
   /** Changes each time finished work's few seconds start: what is easing out starts its fade again with them. */
   showing: number
+  /**
+   * Finished work this person was already shown. A done request kept in the
+   * list because its card is open is one: its outline is not drawn again.
+   */
+  alreadySeen: (row: DashboardWorkView) => boolean
   /** What finished work is drawn right now. The same object while nothing about it changed. */
   onFinishedDrawn: (drawn: DashboardWorkDrawn) => void
 }
@@ -66,12 +86,14 @@ function pointIn(located: DashboardLocated, fx: number, fy: number): { x: number
  * "Agent", and what the session says it is doing. The status opens the same
  * task list the session shows, with a link to the session.
  */
-function AgentAtWork({ agent, agentSlug, routeAgentSlug, sessionId, at }: {
+function AgentAtWork({ agent, agentSlug, routeAgentSlug, sessionId, at, besidePin }: {
   agent: PointingAgent | undefined
   agentSlug: string
   routeAgentSlug: string
   sessionId: string
   at: { x: number; y: number }
+  /** A request's pin sits at the same point: the agent stands beside it, not on it. */
+  besidePin: boolean
 }) {
   const [open, setOpen] = useState(false)
   const { isCompacting, apiRetry, isThinking } = useMessageStream(sessionId, agentSlug, ['isCompacting', 'apiRetry', 'isThinking'])
@@ -80,7 +102,7 @@ function AgentAtWork({ agent, agentSlug, routeAgentSlug, sessionId, at }: {
   const { statusText } = deriveActivityStatus({ isCompacting, apiRetry, isThinking, activeForm: activeItem?.activeForm ?? null })
   return (
     <span
-      className="dashboard-point-agent"
+      className={cn('dashboard-point-agent', besidePin && 'dashboard-point-agent-beside-pin')}
       style={{ left: at.x, top: at.y }}
       data-testid="dashboard-point-agent"
       data-session-id={sessionId}
@@ -124,6 +146,9 @@ function AgentAtWork({ agent, agentSlug, routeAgentSlug, sessionId, at }: {
     </span>
   )
 }
+
+/** The holder that is not an outline: a done request's open card. */
+const OPEN_CARD = 'open-card'
 
 /** The outline on what the agent says it changed, with its one line on a click. */
 function ChangedMark({ frameRef, boundary, agent, routeAgentSlug, row, box, leaving, open, onOpen, onHold }: {
@@ -185,6 +210,9 @@ function ChangedMark({ frameRef, boundary, agent, routeAgentSlug, row, box, leav
           <AgentTag />
         </span>
         <span className="text-xs leading-snug text-foreground/90">{changed.note}</span>
+        {row.kind === 'request' && row.requester?.name && (
+          <span className="text-[11px] text-muted-foreground">For {row.requester.name}’s request.</span>
+        )}
         {row.sessionId && <SessionLink routeAgentSlug={routeAgentSlug} sessionId={row.sessionId} />}
       </DashboardPointCard>
     </DashboardPointPopover>
@@ -192,7 +220,8 @@ function ChangedMark({ frameRef, boundary, agent, routeAgentSlug, row, box, leav
 }
 
 export function DashboardPointingLayer({
-  frameRef, frameLoads, agentSlug, routeAgentSlug, agent, work, agentHidden, leaving, onHold, showing, onFinishedDrawn,
+  frameRef, frameLoads, agentSlug, routeAgentSlug, agent, work, canDecide, agentHidden,
+  openRequestId, onRequestOpenChange, onDecide, onWithdraw, busy, error, leaving, onHold, showing, alreadySeen, onFinishedDrawn,
 }: DashboardPointingLayerProps) {
   // The layer's own element: cards stay inside it (state, not a ref, so a card open from the first render gets it).
   const [layer, setLayer] = useState<HTMLDivElement | null>(null)
@@ -204,12 +233,15 @@ export function DashboardPointingLayer({
     onHold?.(reading.current.size > 0)
   }, [onHold])
 
+  const requests = work.filter((row) => row.kind === 'request')
   const atWork = agentHidden ? [] : work.filter((row) => row.status === 'approved' && row.sessionId && row.anchor)
-  const marks = agentHidden ? [] : work.filter((row) => row.changed)
+  // A change's outline is a notice: one this person was already shown is not drawn again,
+  // even while its request stays listed for an open card.
+  const marks = agentHidden ? [] : work.filter((row) => row.changed && !alreadySeen(row))
   // Which change's card is open. Here, not in the outline: a refresh of the frame takes the
   // outline away until the new page can place it, and the card comes back with it.
   const [openMarkId, setOpenMarkId] = useState<string | null>(null)
-  // The open change is no longer one to draw (gone, or the agent hidden): its card is not
+  // The open change is no longer one to draw (seen, gone, or the agent hidden): its card is not
   // waiting to reopen if the agent marks that row again.
   const openMarkListed = openMarkId === null || marks.some((row) => row.id === openMarkId)
   useEffect(() => {
@@ -217,7 +249,7 @@ export function DashboardPointingLayer({
   }, [openMarkListed])
 
   const anchors: DashboardLocateItem[] = [
-    ...atWork.flatMap((row) => (row.anchor
+    ...work.flatMap((row) => (row.anchor && (row.kind === 'request' || atWork.includes(row))
       ? [{ key: anchorKey(row.id), selector: row.anchor.selector, fx: row.anchor.fx, fy: row.anchor.fy }]
       : [])),
     // The whole element is outlined, so where inside it the mark "is" does not matter.
@@ -232,17 +264,28 @@ export function DashboardPointingLayer({
     return pointIn(located, row.anchor.fx, row.anchor.fy)
   }
 
+  // An open request's card is always on screen, beside its pin or docked: while
+  // it is a done request's, the person is reading finished work.
+  const readingDoneCard = requests.some((request) => request.id === openRequestId && request.status === 'done')
+  useEffect(() => {
+    holdMark(OPEN_CARD, readingDoneCard)
+    return () => holdMark(OPEN_CARD, false)
+  }, [readingDoneCard, holdMark])
+
   // What finished work is drawn now: only that is being shown to the person. An outline counts
   // when some of it is inside the frame, not merely when the page can find its element.
   const frameSize = { width: frameRef.current?.clientWidth ?? 0, height: frameRef.current?.clientHeight ?? 0 }
   const onScreen = (rect: DashboardLocated['rect']) => frameSize.width === 0 || frameSize.height === 0
     || (rect.x < frameSize.width && rect.x + rect.width > 0 && rect.y < frameSize.height && rect.y + rect.height > 0)
-  const finishedOnScreen = marks.filter((row) => {
-    const located = boxes.get(markKey(row.id))
-    return row.status === 'done' && !!located && onScreen(located.rect)
-  })
+  const finishedOnScreen = [
+    ...marks.filter((row) => {
+      const located = boxes.get(markKey(row.id))
+      return row.status === 'done' && !!located && onScreen(located.rect)
+    }),
+    ...requests.filter((request) => request.status === 'done' && !!placeOf(request)),
+  ]
   const drawnThrough = Math.max(0, ...finishedOnScreen.map(dashboardWorkFinishedAt))
-  const drawnKey = finishedOnScreen.map((row) => row.id).sort().join(' ')
+  const drawnKey = [...new Set(finishedOnScreen.map((row) => row.id))].sort().join(' ')
   useEffect(() => {
     onFinishedDrawn?.({ through: drawnThrough, key: drawnKey })
   }, [drawnThrough, drawnKey, onFinishedDrawn])
@@ -280,6 +323,24 @@ export function DashboardPointingLayer({
         )
       })}
 
+      <DashboardRequestPins
+        frameRef={frameRef}
+        boundary={layer}
+        requests={requests}
+        placeOf={placeOf}
+        route={route}
+        agent={agent}
+        routeAgentSlug={routeAgentSlug}
+        canDecide={canDecide}
+        openRequestId={openRequestId}
+        onRequestOpenChange={onRequestOpenChange}
+        onDecide={onDecide}
+        onWithdraw={onWithdraw}
+        busy={busy}
+        error={error}
+        leaving={leaving}
+      />
+
       {atWork.map((row) => {
         // The element being worked on is outlined until the agent says what it changed.
         const located = boxes.get(anchorKey(row.id))
@@ -306,6 +367,7 @@ export function DashboardPointingLayer({
             routeAgentSlug={routeAgentSlug}
             sessionId={row.sessionId}
             at={at}
+            besidePin={row.kind === 'request'}
           />
         )
       })}

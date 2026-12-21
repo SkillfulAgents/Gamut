@@ -6,6 +6,7 @@ import { capturesOwnWindow } from '@renderer/lib/capabilities'
 import { uploadFileChunked } from '@renderer/lib/upload'
 import type { DashboardSnapshot } from '@shared/lib/dashboard-inspect-schema'
 import { buildDashboardCommentMessage, type CommentPin, type ScreenshotGap } from './dashboard-comment-message'
+import { DASHBOARD_COMMENT_OVERLAY_CLOSE_MS } from './dashboard-comment-overlay'
 import { inspectDashboard } from './dashboard-frame'
 import { anchorAt } from '../pointing/anchor'
 import { captureDashboardFrame, prepareScreenshot } from './dashboard-screenshot'
@@ -26,9 +27,6 @@ export type DashboardCommentState =
       /** Playing its way out. */
       closing: boolean
     }
-
-/** As long as the overlay's exit animation. */
-const CLOSE_MS = 160
 
 function clampPercent(value: number): number {
   return Math.min(100, Math.max(0, value))
@@ -102,7 +100,7 @@ export function useDashboardComment({ frameRef, agentSlug, routeAgentSlug, agent
     closeTimer.current = setTimeout(() => {
       closeTimer.current = null
       setState((current) => (current.phase === 'open' && current.closing ? { phase: 'closed' } : current))
-    }, CLOSE_MS)
+    }, DASHBOARD_COMMENT_OVERLAY_CLOSE_MS)
   }, [])
 
   const setPin = useCallback((pin: CommentPin) => {

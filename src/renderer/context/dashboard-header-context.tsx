@@ -18,8 +18,13 @@ export interface DashboardHeaderRegistration {
     onRefresh: () => void
     onAddToDock?: () => void
     refreshState: 'idle' | 'loading' | 'refreshing'
-    /** Comment mode, for people who can start sessions on the agent. */
+    /**
+     * Comment mode, for people who can start sessions on the agent. For
+     * someone who cannot (a Viewer) the same gesture raises a `request` that
+     * the agent's owner approves first.
+     */
     comment?: {
+      kind: 'comment' | 'request'
       onToggle: () => void
       /** `opening`: capturing the frame; `sending`: the comment is on its way. */
       state: 'idle' | 'opening' | 'open' | 'sending'

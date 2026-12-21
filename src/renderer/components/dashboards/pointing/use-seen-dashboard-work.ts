@@ -3,8 +3,8 @@ import type { DashboardWorkView } from '@shared/lib/dashboard-work/schema'
 
 /**
  * How long finished work stays on an open dashboard once it is drawn and
- * nobody is reading it. The outline says "this is what changed" once, then
- * leaves: it is a notice, not a part of the dashboard.
+ * nobody is reading it. The outline and the request's pin say "this is what
+ * changed" once, then leave: they are a notice, not a part of the dashboard.
  * Matches the fade in `dashboard-pointing.css` (`dashboard-point-leave`).
  */
 export const DASHBOARD_FINISHED_WORK_SHOWN_MS = 4_000

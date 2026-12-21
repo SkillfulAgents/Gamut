@@ -30,6 +30,9 @@ export interface NotificationEvent {
   recipientUserId?: string
   /** The message a mention tags, so a click lands on it. */
   messageUuid?: string
+  /** A `dashboard_request`: the dashboard and the request a click lands on. */
+  dashboardSlug?: string
+  dashboardRequestId?: string
 }
 
 /**

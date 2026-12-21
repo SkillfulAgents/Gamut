@@ -20,19 +20,15 @@ export const dashboardSlugSchema = z.string().regex(/^[a-z0-9](?:[a-z0-9-]*[a-z0
 
 const DASHBOARD_CHANGE_NOTE_MAX = 200
 
-/**
- * A row's kinds and statuses, as the table has them (`dashboardWork` in
- * `db/schema.ts`). The place a comment pointed and the agent's mark for work
- * started from chat are `approved` while their session works and `done` after.
- */
+/** A Viewer's change request, the place a comment pointed, and the agent's mark for work started from chat. */
 const DASHBOARD_WORK_KINDS = ['request', 'comment', 'mark'] as const
 const DASHBOARD_WORK_STATUSES = ['pending', 'approved', 'declined', 'withdrawn', 'done'] as const
 
 /**
- * One line of text. What describes an element arrives from a browser or from
- * the agent's container, is stored, and is shown to everyone on the agent. The
- * inspector never produces a line break (it squashes whitespace), so one is
- * refused.
+ * One line of text. What describes an element arrives from the browser of
+ * whoever pointed at it and is later written, as data, into the message that
+ * asks the agent to work there: a line break in it could pass for a line of
+ * that message. The inspector never produces one (it squashes whitespace).
  */
 function singleLine(max: number) {
   return z.string().max(max).regex(/^[^\r\n\u2028\u2029]*$/, 'must be a single line')
@@ -40,9 +36,11 @@ function singleLine(max: number) {
 
 /**
  * The only selectors the inspector's `selectorOf` writes: `body`, an id or a
- * `data-testid` of plain characters, then `tag:nth-child(n)` steps. A browser
- * posts the selector, and it is then run in the page of everyone who opens
- * the dashboard, so anything else is refused.
+ * `data-testid` of plain characters, then `tag:nth-child(n)` steps. A Viewer's
+ * browser posts the selector and the Owner's card never shows it, so anything
+ * else is refused rather than handed to the agent. Shape cannot rule out
+ * words joined by `_` or `-` in a name; it rules out prose, and the message
+ * labels what is left as data.
  */
 const INSPECTOR_NAME = '[A-Za-z_][A-Za-z0-9_-]{0,99}'
 const INSPECTOR_SELECTOR = new RegExp(`^(?:body|#${INSPECTOR_NAME}|\\[data-testid="${INSPECTOR_NAME}"\\])(?: > [A-Za-z][A-Za-z0-9._-]{0,39}:nth-child\\([0-9]{1,6}\\))*$`)
@@ -57,15 +55,17 @@ const INSPECTOR_SELECTOR = new RegExp(`^(?:body|#${INSPECTOR_NAME}|\\[data-testi
 const DASHBOARD_ROUTE_MAX = 2000
 const ROUTE = /^\/(?!api\/d\/)[\x21-\x7E]*$/
 /**
- * How much of an element's text is kept. A longer text is cut where the anchor
- * is made, with an ellipsis (`anchorAt`), which is the one character more.
+ * How much of an element's text is kept. A card shows all of it and the agent
+ * is given all of it, so the Owner approves what they saw; a longer text is
+ * cut here with an ellipsis (`anchorAt`), which is the one character more.
  */
 export const DASHBOARD_ANCHOR_LABEL_MAX = 40
 
 /**
- * Where a comment points: an anchor (`dashboard-inspect-schema.ts`), the
- * dashboard's own route it was made on, and how the element read at the
- * time, so the place can still be named once the element is gone.
+ * Where a request or comment points: an anchor (`dashboard-inspect-schema.ts`),
+ * the dashboard's own route it was made on, and how the element read at the
+ * time, which is what the agent and the card are told when the element itself
+ * can no longer be found.
  */
 export const dashboardAnchorSchema = dashboardAnchorPointSchema.extend({
   selector: z.string().max(DASHBOARD_SELECTOR_MAX).regex(INSPECTOR_SELECTOR, 'must be a selector the dashboard wrote'),
@@ -105,6 +105,15 @@ export const dashboardChangeMarkedEventSchema = z.object({
   note: z.string().trim().pipe(singleLine(DASHBOARD_CHANGE_NOTE_MAX).min(1)),
 })
 
+const personSchema = z.object({
+  id: z.string(),
+  name: z.string().optional(),
+  email: z.string().optional(),
+  image: z.string().nullable().optional(),
+  avatarOverride: z.string().nullable().optional(),
+  avatarColor: z.string().nullable().optional(),
+})
+
 /** One row as a dashboard shows it. */
 const dashboardWorkViewSchema = z.object({
   id: z.string(),
@@ -112,6 +121,14 @@ const dashboardWorkViewSchema = z.object({
   status: z.enum(DASHBOARD_WORK_STATUSES),
   /** Null for a mark: the agent names the element it changed in `changed`. */
   anchor: dashboardAnchorSchema.nullable(),
+  /** A request's words; empty for a comment and a mark. */
+  body: z.string(),
+  /** Null when nobody asked (a mark) or the person has no account (local mode, or since removed). */
+  requester: personSchema.nullable(),
+  /** The caller raised it: theirs to withdraw while it waits. */
+  mine: z.boolean(),
+  decidedBy: personSchema.nullable(),
+  declineReason: z.string().nullable(),
   sessionId: z.string().nullable(),
   changed: dashboardChangeMarkSchema.nullable(),
   /** Epoch milliseconds. */
@@ -122,6 +139,8 @@ export type DashboardWorkView = z.infer<typeof dashboardWorkViewSchema>
 
 export const dashboardWorkListSchema = z.object({
   work: z.array(dashboardWorkViewSchema),
+  /** The caller may approve and decline: the agent's Owner. */
+  canDecide: z.boolean(),
   /**
    * Epoch milliseconds: finished work that ended at or before this has already
    * been shown to the caller, on any device, and is not drawn for them again.

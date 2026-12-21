@@ -22,6 +22,11 @@ export const chatSearchSchema = z.object({
   newchat: z.string().optional(),
 })
 
+// A dashboard opened at one change request: a notification's "Open" lands on its pin.
+export const dashboardSearchSchema = z.object({
+  request: z.string().min(1).max(100).optional(),
+})
+
 // A connection-detail overlay key: `account-${id}` / `mcp-${id}` (see
 // connections/unified-rows.ts). ONE definition shared by the agent connections
 // route and the global settings connections tab, so the two can't drift.

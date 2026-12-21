@@ -37,6 +37,9 @@ export interface CreateNotificationParams {
   recipientUserId?: string
   /** The transcript message a targeted row points at. */
   messageUuid?: string
+  /** A `dashboard_request` row: the dashboard and the request it opens. */
+  dashboardSlug?: string
+  dashboardRequestId?: string
 }
 
 // ============================================================================
@@ -150,6 +153,8 @@ export async function createNotification(
     isRead: false,
     recipientUserId: params.recipientUserId ?? null,
     messageUuid: params.messageUuid ?? null,
+    dashboardSlug: params.dashboardSlug ?? null,
+    dashboardRequestId: params.dashboardRequestId ?? null,
     createdAt: new Date(),
   }
 
@@ -525,6 +530,26 @@ export async function deleteMessageNotifications(messageUuid: string): Promise<A
   if (rows.length === 0) return []
   await db.delete(notifications).where(eq(notifications.messageUuid, messageUuid))
   return rows.flatMap((row) => row.recipientUserId ? [{ ...row, recipientUserId: row.recipientUserId }] : [])
+}
+
+/**
+ * Delete the targeted rows about Viewers' dashboard requests that were
+ * withdrawn, as a mention's rows go when its message never reached the
+ * transcript: nobody can decide a withdrawn request, and its row would open a
+ * dashboard that no longer shows it. Each inbox that lost a row is told.
+ *
+ * No-op (returns 0) when the input list is empty.
+ */
+export async function deleteDashboardRequestNotifications(agentSlug: string, requestIds: readonly string[]): Promise<number> {
+  if (requestIds.length === 0) return 0
+
+  const result = await db
+    .delete(notifications)
+    .where(and(eq(notifications.agentSlug, agentSlug), inList(notifications.dashboardRequestId, requestIds)))
+    .returning(changeAudience())
+
+  publishChanges(result)
+  return result.length
 }
 
 /**

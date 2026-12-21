@@ -2,14 +2,14 @@
 const MARK_DASHBOARD_CHANGE_TOOL = 'mark_dashboard_change'
 
 /** Page text inside backticks, which it cannot close. */
-function code(value: string): string {
+export function code(value: string): string {
   return `\`${value.replace(/`/g, "'")}\``
 }
 
 /**
- * How the agent is asked to mark its change, in the message a comment sends
- * it. Conditional on purpose: an agent image older than the tool is told
- * nothing it cannot do.
+ * How the agent is asked to mark its change, in the message a comment or an
+ * approved request sends it. Conditional on purpose: an agent image older than
+ * the tool is told nothing it cannot do.
  */
 export function markChangeInstruction(dashboardSlug: string, selector: string | undefined): string {
   // A pin on the page's background is named "body" by the inspector, and the

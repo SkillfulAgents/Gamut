@@ -38,7 +38,7 @@ beforeEach(() => { mocks.actions = null })
 // are there from `lg` up, and the menu that holds them below it.
 describe('the dashboard header in a narrow window', () => {
   it('moves every button but the comment into one menu, and takes none away', async () => {
-    const given = show(actions({ comment: { onToggle: vi.fn(), state: 'idle' } }))
+    const given = show(actions({ comment: { kind: 'comment', onToggle: vi.fn(), state: 'idle' } }))
     for (const label of ['Add dashboard to Dock', 'Open dashboard in new window', 'Refresh dashboard']) {
       expect(screen.getByRole('button', { name: label }).className).toMatch(/\bhidden\b.*\blg:inline-flex\b/)
     }

@@ -147,9 +147,13 @@ function NotificationRow({
   const markRead = useMarkNotificationRead()
 
   // A chat-integration notification has no session to open — it lands on the
-  // agent home; every other notification opens its session.
+  // agent home; a change request on a dashboard opens that dashboard at the
+  // request; every other notification opens its session.
+  const dashboardRequest = notification.type === 'dashboard_request' && notification.dashboardSlug && notification.dashboardRequestId
+    ? { dashSlug: notification.dashboardSlug, request: notification.dashboardRequestId }
+    : null
   const sessionId =
-    notification.type !== 'session_chat_integration' ? notification.sessionId : null
+    notification.type !== 'session_chat_integration' && notification.type !== 'dashboard_request' ? notification.sessionId : null
 
   const handleClick = () => {
     // The <AppLink> owns the actual navigation now (real <a href> → web new-tab
@@ -204,7 +208,17 @@ function NotificationRow({
 
   // Two static AppLink targets (the union keeps `to`/`params` correlated) — the
   // session route when there's a session, else the agent home.
-  const link = sessionId ? (
+  const link = dashboardRequest ? (
+    <AppLink
+      to="/agents/$slug/dashboards/$dashSlug"
+      params={{ slug: notification.agentSlug, dashSlug: dashboardRequest.dashSlug }}
+      search={{ request: dashboardRequest.request }}
+      onClick={handleClick}
+      className={ROW_CLASS_NAME}
+    >
+      {content}
+    </AppLink>
+  ) : sessionId ? (
     <AppLink
       to="/agents/$slug/sessions/$sessionId"
       params={{ slug: notification.agentSlug, sessionId }}
