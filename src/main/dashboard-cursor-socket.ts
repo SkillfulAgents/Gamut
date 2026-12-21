@@ -25,7 +25,7 @@ import {
   type PointerServerMessage,
 } from '@shared/lib/dashboard-pointer/pointer-schema'
 
-export const CURSOR_PATH = /^\/api\/agents\/([^/]+)\/dashboards\/([^/]+)\/cursors$/
+const CURSOR_PATH = /^\/api\/agents\/([^/]+)\/dashboards\/([^/]+)\/cursors$/
 /** How often a connection pings its browser and says a resting position again. */
 const TICK_MS = 15_000
 
@@ -122,6 +122,9 @@ export async function serveCursors(ws: WebSocket, { ref, sender, stillAdmitted }
     if (ws.readyState === 1) ws.close(code)
   }
   function fail(error: unknown) {
+    // What the peer sent and `ws` refused before this handler saw it (a frame over the limit): theirs, not ours to report.
+    const code = (error as { code?: unknown } | null)?.code
+    if (typeof code === 'string' && code.startsWith('WS_ERR_')) return close(4400)
     close(1011)
     captureException(error, { tags: { service: 'dashboard-pointer', agentId: ref.agentSlug } })
   }

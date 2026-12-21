@@ -247,8 +247,8 @@ export function useDashboardFramePointerDown(
 }
 
 /** What the page says of the person's own pointer, to an app that shares cursors. */
-export interface DashboardFramePointerListeners {
-  /** Where it is now (at most ten a second), or `at: null`: it left the page. */
+interface DashboardFramePointerListeners {
+  /** Where it is now (at most five a second), or `at: null`: it left the page. */
   onPointer?: (pointer: DashboardPointerMessage) => void
   /** A press held still: a deliberate "look here". */
   onLook?: (look: DashboardLookMessage) => void

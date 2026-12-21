@@ -10,7 +10,7 @@
  * the page reflows, so the same x and y land on different content.
  *
  * Everything that crosses a boundary (the report a browser sends, the event
- * the server publishes and streams) is validated here.
+ * the server publishes and sends on) is validated here.
  */
 import { z } from 'zod'
 import { DASHBOARD_POINTER_INTERVAL_MS } from '@shared/lib/dashboard-inspect-schema'
@@ -54,6 +54,11 @@ export const DASHBOARD_POINTER_BODY_MAX_BYTES = 4 * 1024
 export const dashboardPointerAnchorSchema = dashboardAnchorSchema.pick({ selector: true, fx: true, fy: true, route: true })
 export type DashboardPointerAnchor = z.infer<typeof dashboardPointerAnchorSchema>
 
+/** The same point of the same element on the same page: a position said again, not a move. */
+export function sameDashboardPointerAnchor(a: DashboardPointerAnchor, b: DashboardPointerAnchor): boolean {
+  return a.selector === b.selector && a.fx === b.fx && a.fy === b.fy && a.route === b.route
+}
+
 /**
  * Assigned by the server per connection. A person has one arrow, at the tab
  * that last said where their pointer is; the id tells that tab's "left" from
@@ -74,7 +79,7 @@ export const dashboardPointerReportSchema = z.discriminatedUnion('kind', [
 export type DashboardPointerReport = z.infer<typeof dashboardPointerReportSchema>
 
 /** What an arrow needs of its owner. No email and no picture: neither is drawn. */
-export const dashboardPointerSenderSchema = z.object({
+const dashboardPointerSenderSchema = z.object({
   id: z.string().min(1),
   name: z.string().max(200),
   avatarColor: personColorSchema,

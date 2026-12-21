@@ -291,6 +291,21 @@ it('does not admit an invalid anchor or oversized frame', async () => {
   }
 })
 
+it('closes without a report when `ws` refuses what the peer sent, and reports a failure of its own', async () => {
+  const reporting = await import('@shared/lib/error-reporting')
+  const captured = vi.spyOn(reporting, 'captureException').mockImplementation(() => {})
+  // On Node a frame over the limit never reaches the handler: `ws` refuses it and says so with an error.
+  const theirs = await open('viewer')
+  theirs.emit('error', Object.assign(new RangeError('Max payload size exceeded'), { code: 'WS_ERR_UNSUPPORTED_MESSAGE_LENGTH' }))
+  expect(theirs.closed).toBe(4400)
+  expect(captured).not.toHaveBeenCalled()
+
+  const ours = await open('viewer')
+  ours.emit('error', new Error('write EPIPE'))
+  expect(ours.closed).toBe(1011)
+  expect(captured).toHaveBeenCalledOnce()
+})
+
 it.each(['revoked', 'missed', 'logout', 'demoted'])('ends both directions after access loss (%s)', async (reason) => {
   const { eq } = await import('drizzle-orm')
   const { agentAcl, authSession, user } = await import('@shared/lib/db/schema')

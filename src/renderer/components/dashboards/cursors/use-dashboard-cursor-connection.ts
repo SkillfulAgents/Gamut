@@ -12,7 +12,10 @@ const RETRY_MAX_MS = 30_000
  * The dashboard's cursor connection. Mounted only for the visible dashboard
  * with another account present, and for that long it keeps trying: a deploy
  * or a short outage drops every socket, and a blocked upgrade costs one
- * attempt every `RETRY_MAX_MS`. Never falls back to polling or POST.
+ * attempt every `RETRY_MAX_MS`. A close for lost access is retried too: a
+ * session that ran out closes the same way, and the next attempt may carry a
+ * new one (the desktop app's proxy renews its own). Never falls back to
+ * polling or POST.
  */
 export function useDashboardCursorConnection(
   agentSlug: string,
@@ -85,8 +88,8 @@ export function useDashboardCursorConnection(
         sender.current = null
         onReady(false)
         onBatch([])
-        // The server said no (access lost, or a frame it would not take): asking again gets the same answer.
-        if (event.code === 4403 || event.code === 4400) return
+        // The server would not take a frame this code sent: the same code would send it again.
+        if (event.code === 4400) return
         retry = setTimeout(connect, Math.min(RETRY_MAX_MS, 1000 * 2 ** failures++))
       }
     }

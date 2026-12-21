@@ -12,6 +12,7 @@ import {
   DASHBOARD_POINTER_EXPIRY_MS,
   DASHBOARD_POINTER_IDLE_MS,
   DASHBOARD_POINTER_LOOK_INTERVAL_MS,
+  sameDashboardPointerAnchor,
   type DashboardPointerAnchor,
   type DashboardPointerEvent,
   type DashboardPointerSender,
@@ -60,10 +61,6 @@ export interface DrawnCursor extends RosterCursor {
   idle: boolean
 }
 
-function sameAnchor(a: DashboardPointerAnchor, b: DashboardPointerAnchor): boolean {
-  return a.selector === b.selector && a.fx === b.fx && a.fy === b.fy && a.route === b.route
-}
-
 function isIdle(cursor: RosterCursor, now: number): boolean {
   return now - cursor.lastMovedAt >= DASHBOARD_POINTER_IDLE_MS
 }
@@ -85,7 +82,7 @@ export function applyPointerEvent(roster: CursorRoster, event: DashboardPointerE
   const known = cursors.get(key)
   // One that ran out but was not pruned yet is gone: what comes next is an arrival.
   const previous = known && !isExpired(known, now) ? known : undefined
-  const moved = !previous || !sameAnchor(previous.anchor, event.anchor)
+  const moved = !previous || !sameDashboardPointerAnchor(previous.anchor, event.anchor)
   const arrived = event.kind === 'look' || !previous || (moved && isIdle(previous, now))
   cursors.set(key, {
     key,

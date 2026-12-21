@@ -9,6 +9,7 @@ import {
   DASHBOARD_POINTER_LOOK_INTERVAL_MS,
   DASHBOARD_POINTER_SEND_INTERVAL_MS,
   dashboardPointerAnchorSchema,
+  sameDashboardPointerAnchor,
   type DashboardPointerAnchor,
   type DashboardPointerReport,
 } from '@shared/lib/dashboard-pointer/pointer-schema'
@@ -16,7 +17,7 @@ import { dashboardRoute, type DashboardPointerMessage } from '@shared/lib/dashbo
 import { useDashboardFramePointer } from '../comments/dashboard-frame'
 
 /** Hands one report to the connection. Nothing comes back: a report that is lost is replaced by the next. */
-export type SendPointerReport = (report: DashboardPointerReport) => void
+type SendPointerReport = (report: DashboardPointerReport) => void
 
 export interface DashboardPointerSender {
   /** The pointer is here now. */
@@ -26,11 +27,6 @@ export interface DashboardPointerSender {
   /** The pointer left the dashboard, or the page that said where it was is gone. */
   leave: () => void
   dispose: () => void
-}
-
-function sameAnchor(a: DashboardPointerAnchor | null, b: DashboardPointerAnchor | null): boolean {
-  if (a === null || b === null) return a === b
-  return a.selector === b.selector && a.fx === b.fx && a.fy === b.fy && a.route === b.route
 }
 
 /**
@@ -66,7 +62,7 @@ export function createDashboardPointerSender(send: SendPointerReport): Dashboard
     }
     const anchor = pending
     pending = null
-    if (sameAnchor(anchor, said)) return
+    if (said && sameDashboardPointerAnchor(anchor, said)) return
     said = anchor
     lastSentAt = Date.now()
     send({ kind: 'position', anchor })
@@ -135,7 +131,7 @@ export function useDashboardPointerSender({ frameRef, frameLoads, frameReady, se
     },
     onLook: (look) => {
       const anchor = pointedAnchor(look)
-      if (anchor && sender.current?.look(anchor)) onLook?.()
+      if (anchor && sender.current?.look(anchor)) onLook()
     },
   })
 }

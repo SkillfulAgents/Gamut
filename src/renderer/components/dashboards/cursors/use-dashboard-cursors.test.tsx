@@ -22,7 +22,6 @@ const mocks = vi.hoisted(() => ({
   self: 'me',
   presence: vi.fn(),
 
-  apiFetch: vi.fn((_path: string, _init?: RequestInit) => Promise.resolve(new Response('{}'))),
   track: vi.fn(),
 }))
 vi.mock('@renderer/context/user-context', () => ({
@@ -37,7 +36,6 @@ vi.mock('@renderer/hooks/use-presence', () => ({
 }))
 vi.mock('@renderer/context/analytics-context', () => ({ useAnalyticsTracking: () => ({ track: mocks.track }) }))
 vi.mock('@renderer/lib/env', () => ({ getApiBaseUrl: () => 'http://api.test' }))
-vi.mock('@renderer/lib/api', () => ({ apiFetch: mocks.apiFetch }))
 
 class FakeSocket {
   static opened: FakeSocket[] = []
@@ -80,7 +78,7 @@ let toFrame: Array<Record<string, unknown>>
 interface Props { frameLoads: number; frameReady: boolean; active: boolean }
 /**
  * The hook as the dashboard view uses it: its overlay is rendered, because the
- * stream, the roster and the clock live in the layer the overlay is, and what
+ * connection, the roster and the clock live in the layer the overlay is, and what
  * the view is told (`drawsAtAnchors`) comes back up from there.
  */
 async function renderCursors(initialProps: Partial<Props> = {}, start = true) {
@@ -138,7 +136,6 @@ beforeEach(() => {
   vi.stubGlobal('WebSocket', FakeSocket)
   mocks.isAuthMode = true
   mocks.memberCount = 2
-  mocks.apiFetch.mockClear()
   mocks.track.mockClear()
   window.localStorage.clear()
   frame = document.createElement('iframe')
@@ -203,12 +200,11 @@ describe('useDashboardCursors', () => {
     expect(reports()).toHaveLength(sent)
   })
 
-  it('opens no stream, asks the page for no pointer and sends nothing for an agent nobody else can open', async () => {
+  it('opens no connection, asks the page for no pointer and sends nothing for an agent nobody else can open', async () => {
     mocks.memberCount = 1
     const { result } = await renderCursors()
     pagePointer('#card')
     expect(FakeSocket.opened).toEqual([])
-    expect(mocks.apiFetch).not.toHaveBeenCalled()
     expect(result.current).toEqual({ sharesPointer: false, drawsAtAnchors: false, overlay: null })
   })
 
@@ -216,7 +212,6 @@ describe('useDashboardCursors', () => {
     const { result, rerender } = await renderCursors({ active: false })
     pagePointer('#card')
     expect(FakeSocket.opened).toEqual([])
-    expect(mocks.apiFetch).not.toHaveBeenCalled()
     expect(result.current.sharesPointer).toBe(false)
     expect(result.current.teammateCursors).toBeUndefined()
 
@@ -240,7 +235,7 @@ describe('useDashboardCursors', () => {
     expect(FakeSocket.opened).toHaveLength(2)
   })
 
-  it("follows the dashboard's stream and draws a teammate's cursor", async () => {
+  it("follows the dashboard's connection and draws a teammate's cursor", async () => {
     const { result, unmount } = await renderCursors()
     expect(FakeSocket.opened.map(source => source.url)).toEqual(['ws://api.test/api/agents/agent%20one/dashboards/sales/cursors'])
     const [source] = FakeSocket.opened
@@ -277,7 +272,7 @@ describe('useDashboardCursors', () => {
   it('sends teammates nothing the inspector would not have written: unsaid if nothing was, "left" if a position was', async () => {
     await renderCursors()
     pagePointer('div.card a[href^="https://evil.example"]')
-    expect(mocks.apiFetch).not.toHaveBeenCalled()
+    expect(reports()).toEqual([])
 
     pagePointer('#card')
     await settle()
@@ -288,7 +283,7 @@ describe('useDashboardCursors', () => {
   it('says the pointer left when the page says so, once', async () => {
     await renderCursors()
     pagePointer(null)
-    expect(mocks.apiFetch).not.toHaveBeenCalled()
+    expect(reports()).toEqual([])
     pagePointer('#card')
     await settle()
     pagePointer(null)
@@ -347,7 +342,6 @@ describe('useDashboardCursors', () => {
       expect(FakeSocket.opened).toHaveLength(attempt + 2)
     }
     expect(result.current.sharesPointer).toBe(false)
-    expect(mocks.apiFetch).not.toHaveBeenCalled()
 
     // The server is back: cursors are too, and the next drop is retried promptly again.
     await FakeSocket.opened.at(-1)!.ready()
@@ -357,13 +351,22 @@ describe('useDashboardCursors', () => {
     expect(FakeSocket.opened).toHaveLength(waits.length + 2)
   })
 
-  it('disables sharing immediately on revocation without retrying', async () => {
+  it('stops sharing at once when the server closes for lost access, and asks again: a session that ran out closes the same way', async () => {
     const { result } = await renderCursors()
     FakeSocket.opened[0].close(4403)
+    await settle()
+    expect(result.current.sharesPointer).toBe(false)
+    expect(result.current.teammateCursors).toBeUndefined()
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_000) })
+    expect(FakeSocket.opened).toHaveLength(2)
+  })
+
+  it('does not ask again after the server refused a frame it sent', async () => {
+    const { result } = await renderCursors()
+    FakeSocket.opened[0].close(4400)
     await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
     expect(FakeSocket.opened).toHaveLength(1)
     expect(result.current.sharesPointer).toBe(false)
-    expect(result.current.teammateCursors).toBeUndefined()
   })
 
   it('sends a held press as a look, and counts only the ones it sent', async () => {
@@ -407,7 +410,7 @@ describe('useDashboardCursors', () => {
     expect(result.current).toMatchObject({ drawsAtAnchors: true, teammateCursors: { hidden: false } })
   })
 
-  it('goes on following the stream while cursors are hidden, so they are there the moment they are shown', async () => {
+  it('goes on following the connection while cursors are hidden, so they are there the moment they are shown', async () => {
     const { result } = await renderCursors()
     act(() => result.current.teammateCursors!.onToggle())
     const [source] = FakeSocket.opened
@@ -423,7 +426,7 @@ describe('useDashboardCursors', () => {
     expect(screen.getByTestId('dashboard-cursor')).toBeInTheDocument()
   })
 
-  it('forgets every cursor each time the stream opens: one that left during a gap was never heard leaving', async () => {
+  it('forgets every cursor each time the connection opens: one that left during a gap was never heard leaving', async () => {
     const { result } = await renderCursors()
     const [source] = FakeSocket.opened
     source.emit(positionFrom('sam-tab-0001'))

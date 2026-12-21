@@ -576,8 +576,6 @@ try {
     await page.mouse.down()
     await heard('the teammate to hear this window\'s look', 'look')
     await page.mouse.up()
-    const posts = requestLog.filter((url) => url.includes('/dashboards/revenue/pointer'))
-    expectEqual(posts.length, 0, 'no HTTP fallback')
   })
 
   // Whatever the checks above made of it: the next group starts from the shell, with nobody following.

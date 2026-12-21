@@ -1,4 +1,4 @@
-import { DASHBOARD_POINTER_IDLE_MS, MAX_DRAWN_CURSORS, type DashboardPointerEvent } from './pointer-schema'
+import { DASHBOARD_POINTER_IDLE_MS, MAX_DRAWN_CURSORS, sameDashboardPointerAnchor, type DashboardPointerEvent } from './pointer-schema'
 
 type Slot = { event: DashboardPointerEvent; moved: number; dirty: boolean }
 
@@ -25,14 +25,7 @@ export class PointerBatch {
       this.slots.delete(oldest.event.sender.id)
     }
     const previous = old?.event.anchor
-    const next = event.anchor
-    const resting =
-      event.kind === 'position' &&
-      previous &&
-      previous.selector === next.selector &&
-      previous.route === next.route &&
-      previous.fx === next.fx &&
-      previous.fy === next.fy
+    const resting = event.kind === 'position' && previous && sameDashboardPointerAnchor(previous, event.anchor)
     this.slots.set(key, { event, moved: resting && old ? old.moved : now, dirty: true })
     if (event.kind === 'look') {
       this.looks.set(key, event)

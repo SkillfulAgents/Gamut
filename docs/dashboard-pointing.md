@@ -182,7 +182,7 @@ acknowledged, retried or stored, in either direction.
 | Who is shown | One arrow per person, at the tab that last said where their pointer is, for at most eight people. Nobody is sent their own arrow. Once full, active arrows stay; a new mover replaces one idle for 10 s; a look replaces even an active one |
 | Resting pointers | The sender's connection remembers its last position. It says it again to each newcomer and every 15 s. A receiver forgets a cursor after 50 s of silence |
 | Slow or gone browsers | The server pings every 15 s and closes a connection with no pong for 30 s. The browser closes one with no ping for 40 s |
-| Access | Checked at the upgrade, on a membership notice and every 60 s. A revocation notice closes at once |
+| Access | Checked at the upgrade, on a membership notice and every 60 s. A revocation notice closes at once. The browser asks again after any close but a refused frame (4400): a session that ran out closes like lost access, and the next attempt may carry a new one |
 
 **Access.** The upgrade bypasses Hono, so `admitCursors` applies the `AgentRead` rule itself: a
 session, then a role on the agent or a workspace admin. The same function runs again on a
@@ -207,7 +207,12 @@ its next move.
 **Known limits.** The rate limit is per connection, so a member who opens many connections has
 that allowance on each. A receiver that stops reading is closed by its missing pongs, not by
 queued bytes, which Workers do not report. Revoked access can last up to 60 s when the notice is
-lost.
+lost. An anchor's route is the dashboard's own path with its query string and hash, so what a
+dashboard keeps in its URL (a filter, a search) reaches everyone connected while the pointer
+moves; dropping it would draw arrows across differently filtered views. A connection's
+publications go out one after another with no bound on the queue, so a slow AppState on
+Cloudflare delays positions and does not drop them; that and the cost of a publication there have
+not been measured on a deployed Worker.
 
 What is drawn, and for how long: the arrow glides to each new position over one report interval (200 ms); the person's
 first name is up for 3 seconds from when the arrow is drawn for an arrival (a first position, a

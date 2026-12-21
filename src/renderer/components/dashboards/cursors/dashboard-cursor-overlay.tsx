@@ -9,7 +9,7 @@ import { CURSOR_NAME_ON_ARRIVAL_MS, cursorsToDraw, looksToDraw, type CursorRoste
 import './dashboard-cursors.css'
 
 /** How near your pointer must be to a teammate's arrow to count as resting on it, in px from the arrow's middle. */
-export const CURSOR_HOVER_RADIUS_PX = 18
+const CURSOR_HOVER_RADIUS_PX = 18
 /** Resting on an arrow this long shows its name. */
 export const CURSOR_HOVER_SHOW_MS = 150
 /** The name goes this long after you leave the arrow. */
