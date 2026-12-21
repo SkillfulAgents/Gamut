@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { dashboardManager } from '../dashboard-manager'
 import * as hostEvents from '../host-events'
 import { makeMarkDashboardChangeTool } from './mark-dashboard-change'
 
@@ -63,5 +64,40 @@ describe('mark_dashboard_change', () => {
     expect(url).toBe('http://host:47891/agent-bootstrap/agent-a/events/dashboard-change-marked')
     expect(init.headers).toMatchObject({ Authorization: 'Bearer token-1' })
     expect(JSON.parse(init.body as string)).toEqual({ dashboardSlug: 'revenue', sessionId: 'session-1', selector: '#chart', note: 'Split by region.' })
+  })
+
+  describe('a dashboard that has not been restarted since its files changed', () => {
+    const edited = (startedAt: number) => vi.spyOn(dashboardManager, 'editedSinceStart').mockReturnValue({ edited: true, startedAt })
+
+    it('is not marked, and the agent is told to restart it first', async () => {
+      const notify = vi.spyOn(hostEvents, 'notifyDashboardChangeMarked').mockResolvedValue(true)
+      edited(1_000)
+      const refused = await handlerOf(() => 's')({ dashboard: 'unrestarted', selector: '#chart', note: 'n' })
+      expect(refused.isError).toBe(true)
+      expect(refused.content[0].text).toContain('start_dashboard with slug "unrestarted"')
+      expect(notify).not.toHaveBeenCalled()
+      // Asking again without the restart gets the same answer.
+      expect((await handlerOf(() => 's')({ dashboard: 'unrestarted', selector: '#chart', note: 'n' })).isError).toBe(true)
+      expect(notify).not.toHaveBeenCalled()
+    })
+
+    // A dashboard may write files of its own (a cache, a database): it would look edited forever.
+    it('is marked after a restart even if files changed again since, so one refusal cannot become a loop', async () => {
+      const notify = vi.spyOn(hostEvents, 'notifyDashboardChangeMarked').mockResolvedValue(true)
+      edited(1_000)
+      expect((await handlerOf(() => 's')({ dashboard: 'self-writing', selector: '#chart', note: 'n' })).isError).toBe(true)
+      edited(Date.now() + 60_000)
+      const marked = await handlerOf(() => 's')({ dashboard: 'self-writing', selector: '#chart', note: 'n' })
+      expect(marked.isError).toBeUndefined()
+      expect(notify).toHaveBeenCalledTimes(1)
+    })
+
+    it('is marked at once when nothing changed since it started, or when it is not running', async () => {
+      const notify = vi.spyOn(hostEvents, 'notifyDashboardChangeMarked').mockResolvedValue(true)
+      vi.spyOn(dashboardManager, 'editedSinceStart').mockReturnValueOnce({ edited: false, startedAt: 1_000 }).mockReturnValueOnce({ edited: false, startedAt: null })
+      expect((await handlerOf(() => 's')({ dashboard: 'fresh', selector: '#chart', note: 'n' })).isError).toBeUndefined()
+      expect((await handlerOf(() => 's')({ dashboard: 'stopped', selector: '#chart', note: 'n' })).isError).toBeUndefined()
+      expect(notify).toHaveBeenCalledTimes(2)
+    })
   })
 })

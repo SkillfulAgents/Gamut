@@ -17,5 +17,7 @@ export function markChangeInstruction(dashboardSlug: string, selector: string | 
   const which = selector && selector !== 'body'
     ? `the CSS selector of the element you changed (${code(selector)} if it is still that element)`
     : 'the CSS selector of the element you changed'
-  return `- When the change is made and you have the ${MARK_DASHBOARD_CHANGE_TOOL} tool, call it with dashboard "${dashboardSlug}", ${which}, and one line saying what changed: it shows the people looking at the dashboard what you did`
+  // The restart comes first and is not conditional: without it the page the person is looking at
+  // never shows the change (seen on staging: the files were edited, the mark made, the page unchanged).
+  return `- When the change is made, restart the dashboard with start_dashboard so its page shows it. Then, if you have the ${MARK_DASHBOARD_CHANGE_TOOL} tool, call it with dashboard "${dashboardSlug}", ${which}, and one line saying what changed: it shows the people looking at the dashboard what you did`
 }

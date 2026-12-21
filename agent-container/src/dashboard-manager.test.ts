@@ -236,6 +236,7 @@ describe('DashboardManager log stream lifecycle', () => {
     waitForStartupOutcome(slug: string, timeoutMs: number): Promise<void>
     getDashboardUpstreamPathMode(slug: string): 'stripped' | 'mounted'
     captureScreenshot(slug: string): Promise<{ ok: true; path: string } | { ok: false; reason: string }>
+    editedSinceStart(slug: string): { edited: boolean; startedAt: number | null }
     listDashboards(): Array<{
       slug: string
       status: string
@@ -287,6 +288,29 @@ describe('DashboardManager log stream lifecycle', () => {
     writeInstallStamp(dir)
     return slug
   }
+
+  // A running server is not told that a file changed: until it starts again it serves the old page.
+  it('knows a dashboard whose files changed after its server started, until it is started again', async () => {
+    const slug = await scaffoldDashboard()
+    const clock = vi.spyOn(Date, 'now')
+    const startedAt = 1_800_000_000_000
+    clock.mockReturnValue(startedAt)
+    await manager.startDashboard(slug, { forceInstall: false })
+    expect(manager.getDashboardStatus(slug)).toBe('running')
+    const source = path.join(testDir, slug, 'index.js')
+    await fs.promises.writeFile(source, '// as it was when the server started')
+    await fs.promises.utimes(source, new Date(startedAt - 5_000), new Date(startedAt - 5_000))
+    expect(manager.editedSinceStart(slug)).toEqual({ edited: false, startedAt })
+
+    await fs.promises.utimes(source, new Date(startedAt + 5_000), new Date(startedAt + 5_000))
+    expect(manager.editedSinceStart(slug)).toEqual({ edited: true, startedAt })
+
+    clock.mockReturnValue(startedAt + 10_000)
+    await manager.startDashboard(slug, { forceInstall: false })
+    expect(manager.editedSinceStart(slug)).toEqual({ edited: false, startedAt: startedAt + 10_000 })
+    // Nothing is claimed about a dashboard that is not running.
+    expect(manager.editedSinceStart('not-started')).toEqual({ edited: false, startedAt: null })
+  })
 
   it('publishes a precise host event after a dashboard screenshot succeeds', async () => {
     const slug = await scaffoldDashboard()

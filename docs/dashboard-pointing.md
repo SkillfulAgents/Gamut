@@ -104,6 +104,13 @@ the agent the element's selector and asks it to call the tool (`mark-instruction
 prompt's dashboards section asks for the mark after any change to an existing dashboard, so work
 asked for in plain chat is marked too.
 
+A mark says "this changed", so the page has to show the change. A dashboard is served by its own
+running server, which is not told that a file changed, and an agent that edits and marks without
+`start_dashboard` leaves an outline on a page that still shows the old version. So the message and
+the prompt ask for the restart before the mark, and the tool refuses a mark, once, while files of
+the dashboard are newer than its server's last start (`DashboardManager.editedSinceStart`). A mark
+after a restart is always taken: a dashboard may write files of its own.
+
 The session id in the event is the container's word, so the host takes a mark only for a session
 that is at work now (409 otherwise): a made-up id adds no row, and a closed row of another
 session is not reopened. A conversation that changes a second dashboard gets a row there too,
