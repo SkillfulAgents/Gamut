@@ -220,7 +220,7 @@ The following APIs are automatically available in all dashboards (injected by th
 - **Use Bun APIs** — `Bun.serve()`, `Bun.file()`, etc. are fast and built-in
 - **Check logs on errors** — use `get_dashboard_logs` to debug crashes
 - **Restart after changes** — use `start_dashboard` after modifying source code
-- **Mark what you changed** — after editing a dashboard that already existed, call `mark_dashboard_change` with the changed element's selector (prefer an `id`) and one line saying what changed. Not for a new dashboard, and not when nothing on the page changed
+- **Mark what you changed** — after editing a dashboard that already existed and restarting it, call `mark_dashboard_change` with the changed element's selector (prefer an `id`) and one line saying what changed. Not for a new dashboard, and not when nothing on the page changed
 - **Verify interactively** — use `browser_open(..., location="container")` after every restart and exercise the changed behavior
 - **Static assets** — serve them from the same directory or use inline styles/scripts for simplicity
 
