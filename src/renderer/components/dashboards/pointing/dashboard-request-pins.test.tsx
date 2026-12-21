@@ -72,6 +72,11 @@ function show(work: DashboardWorkView[], props: Partial<Props> = {}) {
       openRequestId={null}
       busy={false}
       error={null}
+      leaving
+      onHold={() => {}}
+      showing={0}
+      alreadySeen={() => false}
+      onFinishedDrawn={() => {}}
       {...handlers}
       {...more}
     />

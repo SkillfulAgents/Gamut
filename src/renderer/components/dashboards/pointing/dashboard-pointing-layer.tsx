@@ -59,18 +59,18 @@ export interface DashboardPointingLayerProps {
    * is reading it. False holds it at full strength (a card of it is open, the
    * pointer is on its outline's tag, or the frame is loading).
    */
-  leaving?: boolean
+  leaving: boolean
   /** The person started or stopped reading finished work that is on screen. */
-  onHold?: (held: boolean) => void
+  onHold: (held: boolean) => void
   /** Changes each time finished work's few seconds start: what is easing out starts its fade again with them. */
-  showing?: number
+  showing: number
   /**
    * Finished work this person was already shown. A done request kept in the
    * list because its card is open is one: its outline is not drawn again.
    */
-  alreadySeen?: (row: DashboardWorkView) => boolean
+  alreadySeen: (row: DashboardWorkView) => boolean
   /** What finished work is drawn right now. The same object while nothing about it changed. */
-  onFinishedDrawn?: (drawn: DashboardWorkDrawn) => void
+  onFinishedDrawn: (drawn: DashboardWorkDrawn) => void
 }
 
 const anchorKey = (id: string) => `anchor:${id}`
@@ -221,7 +221,7 @@ function ChangedMark({ frameRef, boundary, agent, routeAgentSlug, row, box, leav
 
 export function DashboardPointingLayer({
   frameRef, frameLoads, agentSlug, routeAgentSlug, agent, work, canDecide, agentHidden,
-  openRequestId, onRequestOpenChange, onDecide, onWithdraw, busy, error, leaving = true, onHold, showing = 0, alreadySeen, onFinishedDrawn,
+  openRequestId, onRequestOpenChange, onDecide, onWithdraw, busy, error, leaving, onHold, showing, alreadySeen, onFinishedDrawn,
 }: DashboardPointingLayerProps) {
   // The layer's own element: cards stay inside it (state, not a ref, so a card open from the first render gets it).
   const [layer, setLayer] = useState<HTMLDivElement | null>(null)
@@ -237,7 +237,7 @@ export function DashboardPointingLayer({
   const atWork = agentHidden ? [] : work.filter((row) => row.status === 'approved' && row.sessionId && row.anchor)
   // A change's outline is a notice: one this person was already shown is not drawn again,
   // even while its request stays listed for an open card.
-  const marks = agentHidden ? [] : work.filter((row) => row.changed && !alreadySeen?.(row))
+  const marks = agentHidden ? [] : work.filter((row) => row.changed && !alreadySeen(row))
   // Which change's card is open. Here, not in the outline: a refresh of the frame takes the
   // outline away until the new page can place it, and the card comes back with it.
   const [openMarkId, setOpenMarkId] = useState<string | null>(null)

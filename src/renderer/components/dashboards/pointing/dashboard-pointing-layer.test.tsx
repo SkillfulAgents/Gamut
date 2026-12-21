@@ -73,6 +73,11 @@ function show(work: DashboardWorkView[], props: Partial<Props> = {}) {
       onWithdraw={() => {}}
       busy={false}
       error={null}
+      leaving
+      onHold={() => {}}
+      showing={0}
+      alreadySeen={() => false}
+      onFinishedDrawn={() => {}}
       {...more}
     />
   )

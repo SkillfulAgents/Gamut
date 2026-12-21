@@ -74,9 +74,9 @@ element it cannot name gets none.
 
 A route is the dashboard's own, never the frame's whole path: what comes before the dashboard's
 mount can be one viewer's credential for the frame, and a stored route is shown to everyone on
-the agent and written to the agent. `dashboardRoute` finds the mount in the URL when the page
-reports none (or one the URL is not under) and answers `/` when there is none, and the schema
-refuses a route that begins with `/api/d/`.
+the agent and written to the agent. `dashboardRoute` finds the mount in the URL itself, by the
+marker the runtime uses, and answers `/` when there is none. It never uses the mount the page
+reports: a page can report anything. The schema also refuses a route that begins with `/api/d/`.
 
 A comment's place travels with the comment: comment mode sends the anchor as `dashboardComment`
 in the body of `POST /:id/sessions`, and the row is written where the session is created, in

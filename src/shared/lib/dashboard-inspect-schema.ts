@@ -126,10 +126,10 @@ export const dashboardAnchorPointSchema = z.object({
 })
 
 /** One anchor of a locate request; `key` is the asker's own name for it. */
-export const dashboardLocateItemSchema = dashboardAnchorPointSchema.extend({ key: z.string().min(1).max(128) })
+const dashboardLocateItemSchema = dashboardAnchorPointSchema.extend({ key: z.string().min(1).max(128) })
 export type DashboardLocateItem = z.infer<typeof dashboardLocateItemSchema>
 
-export const dashboardLocatedSchema = z.object({
+const dashboardLocatedSchema = z.object({
   key: z.string().min(1).max(128),
   /** The element's box, in the frame's CSS pixels. */
   rect: z.object({ x: z.number(), y: z.number(), width: z.number(), height: z.number() }),
@@ -144,7 +144,6 @@ export const dashboardLocateResultSchema = z.object({
   id: z.string().min(1).max(128),
   /** The page the boxes are on, so an anchor of another page is not drawn on this one. */
   url: z.string().max(4000),
-  basePath: z.string().max(1000).optional(),
   located: z.array(dashboardLocatedSchema).max(DASHBOARD_LOCATE_MAX),
 })
 
@@ -167,23 +166,19 @@ const DASHBOARD_MOUNT = /\/api\/agents\/[^/]+\/artifacts\/[^/]+(?=\/|$)/
  *
  * Never more of the path than that. What comes before the mount can be one
  * viewer's credential for the frame (a pass, `/api/d/<pass>/…`), and a route is
- * stored, shown to other people and written to the agent. So when the page
- * reports no mount, or one its URL is not under, the mount is found in the URL
- * itself, and a URL with none is the root.
+ * stored, shown to other people and written to the agent. So the mount is found
+ * in the URL itself, never taken from what the page says its mount is: a page
+ * can say anything, and a prefix shorter than the real mount would leave the
+ * pass in the route. A URL with no mount is the root.
  */
-export function dashboardRoute(url: string, basePath?: string): string {
+export function dashboardRoute(url: string): string {
   let parsed: URL
   try {
     parsed = new URL(url)
   } catch {
     return '/'
   }
-  const path = parsed.pathname
-  let own = '/'
-  if (basePath && path.startsWith(basePath)) own = `/${path.slice(basePath.length)}`
-  else if (!basePath || `${path}/` !== basePath) {
-    const mount = DASHBOARD_MOUNT.exec(path)
-    if (mount) own = path.slice(mount.index + mount[0].length) || '/'
-  }
+  const mount = DASHBOARD_MOUNT.exec(parsed.pathname)
+  const own = mount ? parsed.pathname.slice(mount.index + mount[0].length) || '/' : '/'
   return `${own}${parsed.search}${parsed.hash}`
 }

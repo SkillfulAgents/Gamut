@@ -35,7 +35,7 @@ interface DashboardPointingOptions {
   openRequestId?: string
 }
 
-export interface DashboardPointing {
+interface DashboardPointing {
   /** The app has something to draw at an element, so the page is asked to say when its layout moves. */
   drawsAtAnchors: boolean
   /** The header's button for someone who cannot instruct the agent. Absent for everyone else. */

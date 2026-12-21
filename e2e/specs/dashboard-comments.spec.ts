@@ -218,6 +218,25 @@ test.describe('dashboard comments', () => {
     await page.getByTestId('dashboard-show-agent-switch').click()
     await expect(agentAtWork).toBeVisible()
     await page.keyboard.press('Escape')
+    await expect(page.getByTestId('dashboard-show-menu-content')).toHaveCount(0)
+
+    // A narrow window keeps the header's room for the page's name: the eye and the other buttons move
+    // into one menu, and the switch works from there, so what was hidden can always be shown again.
+    const wide = page.viewportSize()
+    if (!wide) throw new Error('the page has no viewport')
+    await page.setViewportSize({ width: 820, height: wide.height })
+    await expect(page.getByTestId('dashboard-show-menu')).toBeHidden()
+    await page.getByTestId('dashboard-more-menu').click()
+    const inMenu = page.getByTestId('dashboard-more-menu-content').getByTestId('dashboard-show-agent-switch')
+    await inMenu.click()
+    await expect(agentAtWork).toHaveCount(0)
+    await inMenu.click()
+    await expect(agentAtWork).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.getByTestId('dashboard-more-menu-content')).toHaveCount(0)
+    await page.setViewportSize(wide)
+    await expect(page.getByTestId('dashboard-more-menu')).toBeHidden()
+    await expect(page.getByTestId('dashboard-show-menu')).toBeVisible()
 
     // The turn ends with the change's card open: the agent leaves the element, and what it changed stays while it is read.
     await page.getByTestId('dashboard-point-changed-tag').click()

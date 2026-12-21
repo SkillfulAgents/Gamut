@@ -316,12 +316,10 @@ export function getDashboardInspectorJs(): string {
       return;
     }
     if (data.type === ${JSON.stringify(DASHBOARD_LOCATE_REQUEST_TYPE)} && typeof data.id === "string") {
-      var runtime = window.__GAMUT_DASHBOARD__;
       window.parent.postMessage({
         type: ${JSON.stringify(DASHBOARD_LOCATE_RESULT_TYPE)},
         id: data.id,
         url: cap(location.href, 3900),
-        basePath: runtime && typeof runtime.basePath === "string" ? runtime.basePath : undefined,
         located: locate(data.anchors)
       }, target(event.origin));
       return;
