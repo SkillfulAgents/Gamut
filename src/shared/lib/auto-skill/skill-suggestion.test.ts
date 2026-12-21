@@ -9,16 +9,22 @@ const fake = vi.hoisted(() => ({
   hold: null as Promise<void> | null,
   asked: [] as string[],
   listingError: null as Error | null,
+  /** How many times the agent's installable skills were read from the files. */
+  listings: 0,
+  decisionModel: true,
   reported: [] as unknown[],
 }))
 vi.mock('@shared/lib/config/settings', () => ({ getSettings: async () => ({ skillsets: fake.skillsets }) }))
 vi.mock('@shared/lib/services/skillset-service', () => ({
   getDiscoverableSkills: async () => {
+    fake.listings += 1
     if (fake.listingError) throw fake.listingError
     return fake.skills
   },
 }))
+vi.mock('@shared/lib/decision', () => ({ configuredDecisionProviderFrom: () => (fake.decisionModel ? {} : null) }))
 vi.mock('./suggest-skill', () => ({
+  SUGGEST_SKILL_MAX_SKILLS: 100,
   suggestSkill: async (message: string) => {
     fake.asked.push(message)
     if (fake.hold) await fake.hold
@@ -27,6 +33,7 @@ vi.mock('./suggest-skill', () => ({
 }))
 vi.mock('@shared/lib/error-reporting', () => ({ captureException: (error: unknown) => { fake.reported.push(error) } }))
 
+import { forgetInstallableSkills } from '@shared/lib/services/installable-skills-cache'
 import { skillSuggestionForMessage, skillSuggestionForSessionMessage, claimSkillSuggestion } from './skill-suggestion'
 
 const depot: DiscoverableSkill = {
@@ -34,7 +41,10 @@ const depot: DiscoverableSkill = {
   description: 'Prepare incoming supplier rows the way the depot files them.', version: '1.0.0', path: 'skills/depot-intake/SKILL.md',
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+  await forgetInstallableSkills('agent-a')
+  fake.listings = 0
+  fake.decisionModel = true
   fake.skillsets = [{ id: 'community' }]
   fake.skills = [depot]
   fake.suggested = depot
@@ -47,7 +57,7 @@ beforeEach(() => {
 describe('skillSuggestionForMessage', () => {
   it('asks about what the person wrote, without the blocks the app added to it', async () => {
     const sent = '\\[Dana]: Get the rows ready to file.\n\n[Attached files:]\n- /workspace/uploads/incoming.csv'
-    expect(await skillSuggestionForMessage('agent-a', sent)).toBe(depot)
+    expect(await skillSuggestionForMessage('agent-a', sent)).toEqual(depot)
     expect(fake.asked).toEqual(['Get the rows ready to file.'])
   })
 
@@ -65,6 +75,28 @@ describe('skillSuggestionForMessage', () => {
     fake.skills = []
     expect(await skillSuggestionForMessage('agent-a', 'Get the rows ready to file.')).toBeNull()
     expect(fake.asked).toEqual([])
+  })
+
+  it('reads no file when there is no decision model or no skillset to ask about', async () => {
+    fake.decisionModel = false
+    expect(await skillSuggestionForMessage('agent-a', 'Get the rows ready to file.')).toBeNull()
+    fake.decisionModel = true
+    fake.skillsets = []
+    expect(await skillSuggestionForMessage('agent-a', 'Get the rows ready to file.')).toBeNull()
+    expect(fake.listings).toBe(0)
+  })
+
+  it('lists an agent\'s installable skills once, and again after it installs one', async () => {
+    expect(await skillSuggestionForMessage('agent-a', 'Get the rows ready to file.')).toEqual(depot)
+    expect(await skillSuggestionForMessage('agent-a', 'File this morning\'s rows too.')).toEqual(depot)
+    expect(fake.listings).toBe(1)
+
+    // What an install through the host does: the skill is no longer one to suggest.
+    await forgetInstallableSkills('agent-a')
+    fake.skills = []
+    expect(await skillSuggestionForMessage('agent-a', 'And the afternoon rows.')).toBeNull()
+    expect(await skillSuggestionForMessage('agent-a', 'And the evening rows.')).toBeNull()
+    expect(fake.listings).toBe(2)
   })
 
   it('gives up on a decision that takes too long, so the message is not held back', async () => {
@@ -90,7 +122,7 @@ describe('once per session', () => {
   })
 
   it('suggests a skill on a session\'s message once, and not again later in the session', async () => {
-    expect(await skillSuggestionForSessionMessage('agent-a', 'session-9', 'Get the rows ready to file.')).toBe(depot)
+    expect(await skillSuggestionForSessionMessage('agent-a', 'session-9', 'Get the rows ready to file.')).toEqual(depot)
     expect(await skillSuggestionForSessionMessage('agent-a', 'session-9', 'File this morning\'s rows too.')).toBeNull()
     expect(fake.asked).toHaveLength(2)
   })

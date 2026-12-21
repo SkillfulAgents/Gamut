@@ -16,12 +16,14 @@
 import { z } from 'zod'
 import { appState, defineNamespace } from '@shared/lib/app-state'
 import { getSettings, type AppSettings } from '@shared/lib/config/settings'
+import { configuredDecisionProviderFrom } from '@shared/lib/decision'
 import { captureException } from '@shared/lib/error-reporting'
+import { cachedInstallableSkills, rememberInstallableSkills } from '@shared/lib/services/installable-skills-cache'
 import { getDiscoverableSkills } from '@shared/lib/services/skillset-service'
-import type { DiscoverableSkill } from '@shared/lib/types/skillset'
+import type { DiscoverableSkill, SkillsetConfig } from '@shared/lib/types/skillset'
 import { isSystemMessageText } from '@shared/lib/utils/system-message'
 import { parseUserMessageParts } from '@shared/lib/utils/user-message-parts'
-import { suggestSkill } from './suggest-skill'
+import { SUGGEST_SKILL_MAX_SKILLS, suggestSkill } from './suggest-skill'
 
 /**
  * How long a message waits for the suggestion. A decision takes a few tenths
@@ -59,10 +61,10 @@ export async function skillSuggestionForMessage(
   const suggestion = (async () => {
     const current = settings ?? await getSettings()
     const skillsets = current.skillsets ?? []
-    if (skillsets.length === 0) return null
-    // Installed skills are left out: the agent already sees those. Read from the skillsets'
-    // caches as they are; refreshing them is the search's and the background sync's job.
-    const skills = await getDiscoverableSkills(agentSlug, skillsets)
+    // Checked before anything is read: this runs on every message a person sends, and a host
+    // with no decision model or no skillset must not pay a file operation for it.
+    if (skillsets.length === 0 || !configuredDecisionProviderFrom(current)) return null
+    const skills = await installableSkills(agentSlug, skillsets)
     return skills.length > 0 ? suggestSkill(request, skills, current) : null
   })()
   try {
@@ -71,6 +73,20 @@ export async function skillSuggestionForMessage(
     captureException(error, { tags: { component: 'auto-skill', operation: 'suggest' }, level: 'warning' })
     return null
   }
+}
+
+/**
+ * The skills the agent could install, without the ones it has: the agent
+ * already sees those. Read from the skillsets' caches as they are (refreshing
+ * them is the search's and the background sync's job) and kept, so that the
+ * messages after the first read no file. An empty list is kept too.
+ */
+async function installableSkills(agentSlug: string, skillsets: SkillsetConfig[]): Promise<DiscoverableSkill[]> {
+  const kept = await cachedInstallableSkills(agentSlug)
+  if (kept) return kept
+  const skills = (await getDiscoverableSkills(agentSlug, skillsets)).slice(0, SUGGEST_SKILL_MAX_SKILLS)
+  await rememberInstallableSkills(agentSlug, skills)
+  return skills
 }
 
 /** For a message to a session that exists: as above, and each skill at most once per session. */
