@@ -99,10 +99,14 @@ describe('skillSuggestionForMessage', () => {
     expect(fake.listings).toBe(2)
   })
 
-  it('gives up on a decision that takes too long, so the message is not held back', async () => {
+  it('gives up on a decision that takes too long, so the message is not held back, and says so', async () => {
     let release = () => {}
     fake.hold = new Promise((resolve) => { release = resolve })
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {})
     expect(await skillSuggestionForMessage('agent-a', 'Get the rows ready to file.', { deadlineMs: 20 })).toBeNull()
+    // Logged, since nothing else tells a late answer from "no skill fits".
+    expect(warned).toHaveBeenCalledWith(expect.stringContaining('within 20 ms'))
+    warned.mockRestore()
     release()
   })
 

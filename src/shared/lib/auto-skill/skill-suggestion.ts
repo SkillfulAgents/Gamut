@@ -68,7 +68,11 @@ export async function skillSuggestionForMessage(
     return skills.length > 0 ? suggestSkill(request, skills, current) : null
   })()
   try {
-    return await beforeDeadline(suggestion, deadlineMs)
+    const suggested = await beforeDeadline(suggestion, deadlineMs)
+    if (suggested !== LATE) return suggested
+    // Said aloud: a late answer looks exactly like "no skill fits" to everyone downstream.
+    console.warn(`[auto-skill] No skill suggestion for ${agentSlug} within ${deadlineMs} ms: the message went without one`)
+    return null
   } catch (error) {
     captureException(error, { tags: { component: 'auto-skill', operation: 'suggest' }, level: 'warning' })
     return null
@@ -111,9 +115,11 @@ export async function claimSkillSuggestion(agentSlug: string, sessionId: string,
   return claim.inserted
 }
 
-/** The work's result, or null once `ms` have passed. The work is not cancelled, only no longer waited for. */
-function beforeDeadline<T>(work: Promise<T>, ms: number): Promise<T | null> {
+const LATE = Symbol('late')
+
+/** The work's result, or `LATE` once `ms` have passed. The work is not cancelled, only no longer waited for. */
+function beforeDeadline<T>(work: Promise<T>, ms: number): Promise<T | typeof LATE> {
   const deadline = AbortSignal.timeout(ms)
-  const late = new Promise<null>((resolve) => deadline.addEventListener('abort', () => resolve(null), { once: true }))
+  const late = new Promise<typeof LATE>((resolve) => deadline.addEventListener('abort', () => resolve(LATE), { once: true }))
   return Promise.race([work, late])
 }
