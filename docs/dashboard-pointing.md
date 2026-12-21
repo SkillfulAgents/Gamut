@@ -171,19 +171,28 @@ picks the winner, and only the winner starts the session, through the same funct
 approval cut off before its session existed (the server stopped) is returned to `pending` by
 the next read of the list, once it is older than the startup grace period.
 
-A request's anchor comes from the Viewer's browser, and the Owner's card shows only its text.
-The anchor's strict shapes matter most here: the selector and the route both reach the agent in
-backticks, labelled as data. Shape rules out prose, not words joined by `_` or `-` inside a
-name. The card and the agent are both given exactly the text the anchor keeps. The composer
-makes the anchor before anyone types, so an element it cannot name is refused at the click.
+A request's anchor comes from the Viewer's browser. The Owner's card shows its text and, when
+the request is not on the dashboard's first page, its route ("page `/reports/emea`", on one line
+and in full on hover); it never shows the selector. The anchor's strict shapes matter most
+here: the selector and the route both reach the agent in backticks, labelled as data. Shape
+rules out prose, not words joined by `_` or `-` inside a name, so a request's route is also
+held to 200 characters (`DASHBOARD_REQUEST_ROUTE_MAX`, in the body schema of `POST …/requests`;
+the anchor schema every kind of work shares keeps its own limit). The card and the agent are
+both given exactly the text the anchor keeps. The composer makes the anchor before anyone
+types, so an element it cannot name is refused at the click.
 
 One person may have 10 requests waiting on an agent at a time
 (`DASHBOARD_REQUESTS_WAITING_MAX_PER_PERSON`); the next is refused with 429 until one is decided
 or withdrawn. The count is part of the insert, so requests sent at once cannot pass it together.
+A withdrawn request's notification rows are deleted with it
+(`deleteDashboardRequestNotifications`), so the limit also bounds how many of one person's
+undecided requests sit in an Owner's inbox. It does not bound how often the Owner is told:
+raising and withdrawing in a loop still shows a notice each time.
 
 A request is from someone on the agent. When a member is removed or leaves, what they still had
-waiting stays until an Owner tries to decide it: the decision finds the requester has no role,
-withdraws what they had waiting on the agent, and answers 409. Work already approved goes on.
+waiting stays, listed as waiting, until an Owner tries to decide it: the decision (approve or
+decline alike) finds the requester has no role, withdraws what they had waiting on the agent,
+and answers 409. Work already approved goes on.
 
 ### Pins and cards
 
@@ -202,6 +211,13 @@ is open is kept above the layer, so it survives the frame's refresh when the tur
 action's refusal ("already decided") is shown on the card of the request it was for, and is not
 also a toast.
 
+The URL names a request (`?request=<id>`) only until its card is closed: closing drops it with
+a `replace`, so a second notification about the same request opens it again and a reload does
+not reopen a closed card. A notification can outlive its request (withdrawn, deleted with its
+session, or closed more than 24 hours ago). When the list this view read itself has no such
+request, with no newer read on its way, the app says "This request is no longer on the
+dashboard" once and drops it from the URL.
+
 The layer is hidden while a dashboard is captured for a comment, so a Viewer's words cannot
 reach the agent in a screenshot before the Owner approves.
 
@@ -210,7 +226,8 @@ reach the agent in a screenshot before the Owner approves.
 - The notification type `dashboard_request` (raised → the Owners who have joined; approved,
   declined, done → the requester) is a targeted row that opens the dashboard at the request
   (`?request=<id>`). Its `session_id` is the working session, or empty when there is none.
-  It is not pushed to phones and does not count toward the unread badge.
+  It is not pushed to phones and does not count toward the unread badge. The rows about a
+  request go when it is withdrawn, by its requester or because they lost their role.
 - When the work ends the requester is told it is "finished" only if the agent marked a change
   and the turn did not fail. A turn also ends on an error, a stop, or a question; then the
   notification says the agent stopped working on the request. A later turn that marks another

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import type { DashboardAnchor } from '@shared/lib/dashboard-work/schema'
 import type { CommentPin } from '../comments/dashboard-comment-message'
+import { DASHBOARD_COMMENT_OVERLAY_CLOSE_MS } from '../comments/dashboard-comment-overlay'
 import { inspectDashboard } from '../comments/dashboard-frame'
 import { anchorAt } from './anchor'
 
-export type DashboardRequestComposerState =
+type DashboardRequestComposerState =
   | { phase: 'closed' }
   | {
       phase: 'open'
@@ -17,9 +18,6 @@ export type DashboardRequestComposerState =
       closing: boolean
     }
 
-/** As long as the overlay's exit animation. */
-const CLOSE_MS = 160
-
 interface DashboardRequestComposerOptions {
   frameRef: RefObject<HTMLIFrameElement | null>
   /** Store the request. Rejects with the reason when it could not be stored. */
@@ -28,15 +26,22 @@ interface DashboardRequestComposerOptions {
   onRaised: () => void
 }
 
+const NOTHING_NAMED_HERE = 'Nothing the dashboard can name is at that spot. Click the part you want changed.'
+
 /**
  * A request for a change, from pointing at an element to the stored request:
  * the gesture is comment mode's (the same overlay), for a person who cannot
  * instruct the agent. Unlike a comment it takes no screenshot and reaches no
  * agent: it asks the page which element is under the pin, because a request is
  * kept at an element, and stores the person's words to wait for the Owner.
+ *
+ * How it opens, closes and sends is `useDashboardComment`'s, written again
+ * here on purpose (the latest-state ref, the run counter, the close timer):
+ * the two differ in every step between open and sent, a comment captures the
+ * frame and starts a session where a request names an element and stores a
+ * row, and one hook with both would branch at each of them. Only the
+ * overlay's exit time is shared.
  */
-const NOTHING_NAMED_HERE = 'Nothing the dashboard can name is at that spot. Click the part you want changed.'
-
 export function useDashboardRequestComposer({ frameRef, raise, onRaised }: DashboardRequestComposerOptions) {
   const [state, setState] = useState<DashboardRequestComposerState>({ phase: 'closed' })
   const latest = useRef(state)
@@ -62,7 +67,7 @@ export function useDashboardRequestComposer({ frameRef, raise, onRaised }: Dashb
     closeTimer.current = setTimeout(() => {
       closeTimer.current = null
       setState((current) => (current.phase === 'open' && current.closing ? { phase: 'closed' } : current))
-    }, CLOSE_MS)
+    }, DASHBOARD_COMMENT_OVERLAY_CLOSE_MS)
   }, [])
 
   /** Move the pin, and ask the page what is under it now. */

@@ -533,6 +533,26 @@ export async function deleteMessageNotifications(messageUuid: string): Promise<A
 }
 
 /**
+ * Delete the targeted rows about Viewers' dashboard requests that were
+ * withdrawn, as a mention's rows go when its message never reached the
+ * transcript: nobody can decide a withdrawn request, and its row would open a
+ * dashboard that no longer shows it. Each inbox that lost a row is told.
+ *
+ * No-op (returns 0) when the input list is empty.
+ */
+export async function deleteDashboardRequestNotifications(agentSlug: string, requestIds: readonly string[]): Promise<number> {
+  if (requestIds.length === 0) return 0
+
+  const result = await db
+    .delete(notifications)
+    .where(and(eq(notifications.agentSlug, agentSlug), inList(notifications.dashboardRequestId, requestIds)))
+    .returning(changeAudience())
+
+  publishChanges(result)
+  return result.length
+}
+
+/**
  * Delete old notifications (older than specified days)
  */
 export async function deleteOldNotifications(olderThanDays: number = 30): Promise<number> {

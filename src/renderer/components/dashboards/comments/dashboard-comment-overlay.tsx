@@ -27,6 +27,13 @@ interface DashboardCommentOverlayProps {
   }
 }
 
+/**
+ * How long the overlay takes to play its way out (`hud-fade-out` in
+ * globals.css). Whoever closes it keeps it mounted this long: the comment
+ * composer and the request composer both do.
+ */
+export const DASHBOARD_COMMENT_OVERLAY_CLOSE_MS = 160
+
 /** Where an unplaced pin waits. */
 const CENTER: CommentPin = { x: 50, y: 50 }
 /** Between the pin and the box, and between the box and the overlay's edges. */

@@ -49,8 +49,10 @@ export function registerDashboardWorkRoutes(agents: Hono): void {
           reconcile = true
         }
       }
-      if (approved.some(row => row.sessionId === null)) {
-        if (await returnStalledApprovalsToPending(ref)) publishDashboardWorkChanged(ref)
+      // An approval still starting its session is left as it is, and so is
+      // the list: only one that was returned to pending makes the list stale.
+      if (approved.some(row => row.sessionId === null) && await returnStalledApprovalsToPending(ref)) {
+        publishDashboardWorkChanged(ref)
         reconcile = true
       }
       if (reconcile) work = await read()

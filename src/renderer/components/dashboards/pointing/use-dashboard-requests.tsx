@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode, type RefObject } from 'react'
+import { useNavigate } from '@tanstack/react-router'
 import { toast } from 'sonner'
 import { useUser } from '@renderer/context/user-context'
 import type { DashboardRequestDecision } from '@shared/lib/dashboard-work/request-schema'
+import type { DashboardWorkView } from '@shared/lib/dashboard-work/schema'
 import { DashboardCommentOverlay } from '../comments/dashboard-comment-overlay'
 import type { DashboardPointingLayerProps } from './dashboard-pointing-layer'
 import { useDashboardRequestActions } from './use-dashboard-work'
@@ -17,8 +19,14 @@ interface DashboardRequestsOptions {
   canInstruct: boolean
   /** The dashboard is up and showing: there is a page to point at. */
   active: boolean
-  /** A request to open at once: a notification's "Open" lands on its pin. */
+  /** A request to open at once: a notification's "Open" lands on its pin. It is the `request` of the page's URL. */
   openRequestId?: string
+  /**
+   * What is pinned to the dashboard, once this view has read it and no newer
+   * read is on its way. Null until then: a list from before cannot say that a
+   * request is gone.
+   */
+  listed: readonly DashboardWorkView[] | null
 }
 
 export interface DashboardRequests {
@@ -41,7 +49,7 @@ export interface DashboardRequests {
  * cannot instruct the agent, which needs sign-in and a second member: a Viewer.
  */
 export function useDashboardRequests({
-  frameRef, agentSlug, agentName, dashboardSlug, canInstruct, active, openRequestId,
+  frameRef, agentSlug, agentName, dashboardSlug, canInstruct, active, openRequestId, listed,
 }: DashboardRequestsOptions): DashboardRequests {
   const { isAuthMode } = useUser()
   const mayRequest = isAuthMode && !canInstruct
@@ -50,6 +58,22 @@ export function useDashboardRequests({
   // drawn while the dashboard is not up.
   const [openId, setOpenId] = useState<string | null>(openRequestId ?? null)
   useEffect(() => { if (openRequestId) setOpenId(openRequestId) }, [openRequestId])
+  // The URL names a request only until that request has been shown or found gone. Left there, a
+  // second notification about the same request would change nothing and so open nothing, and a
+  // reload would reopen a card the person closed.
+  const navigate = useNavigate()
+  const forgetRequestInUrl = useCallback(() => {
+    void navigate({ to: '.', search: (prev: Record<string, unknown>) => ({ ...prev, request: undefined }), replace: true })
+  }, [navigate])
+  // A notification outlives its request: withdrawn, deleted with its session, or closed more
+  // than a day ago. Its "Open" then lands on a dashboard with nothing to show, so say why, once.
+  const gone = !!openRequestId && listed !== null && !listed.some((row) => row.id === openRequestId)
+  useEffect(() => {
+    if (!gone) return
+    toast('This request is no longer on the dashboard')
+    setOpenId((current) => (current === openRequestId ? null : current))
+    forgetRequestInUrl()
+  }, [gone, openRequestId, forgetRequestInUrl])
   // The last decision or withdrawal that failed, and on which request: only that request's card
   // says so, until it is opened again or the person acts again.
   const [failed, setFailed] = useState<{ requestId: string; message: string } | null>(null)
@@ -70,12 +94,15 @@ export function useDashboardRequests({
   }, [decideRequest])
   const onWithdraw = useCallback((requestId: string) => {
     setFailed(null)
+    // Their own withdrawal takes the request off the dashboard: it is not news to them that it is gone.
+    if (requestId === openRequestId) forgetRequestInUrl()
     withdrawRequest(requestId, { onError: (error) => setFailed({ requestId, message: error.message }) })
-  }, [withdrawRequest])
+  }, [withdrawRequest, openRequestId, forgetRequestInUrl])
   const onRequestOpenChange = useCallback((requestId: string, open: boolean) => {
     setFailed(null)
     setOpenId((current) => (open ? requestId : current === requestId ? null : current))
-  }, [])
+    if (!open && requestId === openRequestId) forgetRequestInUrl()
+  }, [openRequestId, forgetRequestInUrl])
   const onToggle = useCallback(() => {
     if (composerState.phase === 'closed') openComposer()
     else if (!composerState.sending) closeComposer()
