@@ -31,6 +31,7 @@ import {
   installPlatformFetchInterceptor,
 } from './platform-attribution'
 import { getPlatformAccessToken, initEnvManagedPlatformStatus } from './services/platform-auth-service'
+import { setupCursorSocket } from '../../main/dashboard-cursor-socket'
 import { setupBrowserStreamProxy } from '../../main/browser-stream-proxy'
 import { setupCloudStreamProxy } from '../../main/cloud-stream-proxy'
 import { setupArtifactStreamProxy } from '../../main/artifact-stream-proxy'
@@ -341,6 +342,7 @@ async function initializeServicesInner() {
 export function setupServerHandlers(server: ServerType): void {
   if ('requestTimeout' in server) configureUploadTimeouts(server)
   setupBrowserStreamProxy(server)
+  setupCursorSocket(server)
   setupArtifactStreamProxy(server)
   setupMeetingFramesSocket(server)
   setupLocalVoiceSocket(server)
