@@ -12,15 +12,40 @@ answer's `source` says which one answered: `decision-model` or `summarizer`.
 Summarizer probabilities are rougher, so be more careful with thresholds when
 `source` is `summarizer`.
 
-## When to Use It
+## When It Pays
 
-Decisions returns numbers and labels, not prose. Use it when a script or a
-hook needs the same small judgment many times: route each ticket, flag each
-message, score each answer. It is much faster and cheaper than generating
-text.
+It answers in about a second and returns probabilities and labels, not prose.
 
-Do not use it to extract fields, write explanations, or call tools. For a
-single judgment in conversation, just decide yourself.
+Use it in software that runs later on its own: a script, a hook, a scheduled
+job, a dashboard's data script. When each new input must be judged by what it
+means and a fixed rule cannot settle it, call the decision model from the code.
+Routing support tickets is the common case. Keyword rules written from a few
+samples match few new tickets and leave most of them unrouted.
+
+Set thresholds so most inputs get an answer:
+
+- Take the top label when its probability clearly leads, for example above
+  0.6 and at least 0.2 ahead of the next label.
+- Otherwise send the input to review.
+- Send it to review on an error or a refused answer. Never guess.
+- A threshold near 0.9 sends most inputs to review and defeats the point.
+
+It also pays in your own work:
+
+- A list of more than about 20 items judged by meaning, where no keyword
+  settles it.
+- Finding which of many folders or files could hold something in a large
+  drive, when names and grep do not settle it. Ask about one folder level at
+  a time, using names only.
+- Recurring work: when the same kind of judgment will come back, save a small
+  helper script in the workspace and reuse it next time.
+
+Skip it when:
+
+- There are only a few items. Judge them yourself.
+- A keyword or an exact string settles it.
+- You need extracted fields, an explanation, or written text.
+- It is a single judgment in conversation. Decide yourself.
 
 ## One Yes/No Question From the Shell
 

@@ -413,7 +413,7 @@ Hooks are commands that run automatically on session events, such as before a to
 
 ## Decisions
 
-When a script or hook needs the same small judgment many times (route each ticket, flag each message, score each answer), ask the app's decision model for a probability, a choice from fixed options, or a score on a scale. The app answers with the decision model the user picked in Settings, so do not ask the user for a model key. Before using this capability, read `/opt/gamut/docs/decisions.md`. For a single judgment in conversation, decide yourself instead.
+A fast decision model answers yes/no, pick-one and score questions about text. `/opt/gamut/docs/decisions.md` says when it pays and how to call it.
 
 <%#platformServices%>
 ## Built-in media generation
