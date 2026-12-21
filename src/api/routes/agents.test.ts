@@ -682,6 +682,13 @@ vi.mock('@shared/lib/services/skillset-service', () => ({
   SKILL_MAX_COMPRESSED_SIZE: 100 * 1024 * 1024,
 }))
 
+// No skill is suggested unless a test sets one.
+vi.mock('@shared/lib/auto-skill/skill-suggestion', () => ({
+  skillSuggestionForMessage: vi.fn(async () => null),
+  skillSuggestionForSessionMessage: vi.fn(async () => null),
+  claimSkillSuggestion: vi.fn(async () => true),
+}))
+
 vi.mock('@shared/lib/services/artifact-service', () => ({
   listArtifactsFromFilesystem: vi.fn(),
 }))
@@ -972,6 +979,13 @@ import { DEFAULT_PUBLIC_SKILLSET } from '@shared/lib/skillset-provider/default-p
 import type { ApiAgent } from '@shared/lib/types/api'
 import { getAgent, getAgentRecord, getAgentWithListing, getAgentWithStatus, listAgentsToList, listAgentsWithStatus, updateAgentAvatar } from '@shared/lib/services/agent-service'
 import { countMembersWithMinRole, countOtherMembers, listAgentMembers } from '@shared/lib/services/agent-members-service'
+import { claimSkillSuggestion, skillSuggestionForMessage, skillSuggestionForSessionMessage } from '@shared/lib/auto-skill/skill-suggestion'
+
+/** A skill the agent has not installed, as the skillsets list it. */
+const DEPOT_SKILL = {
+  skillsetId: 'community', skillsetName: 'Gamut Community', name: 'depot-intake',
+  description: 'Prepare incoming supplier rows the way the depot files them.', version: '1.0.0', path: 'skills/depot-intake/SKILL.md',
+}
 import { loginFillAccountSchema } from '../../../agent-container/src/login-schema'
 import { attachMount, canRemoveMount, getMounts, removeMount, resolveMountPath } from '@shared/lib/services/mount-service'
 import { notificationManager } from '@shared/lib/notifications/notification-manager'
@@ -5263,6 +5277,24 @@ describe('message author attribution — POST /:id/sessions/:sessionId/messages'
 
     const shared = await (await postJson(app, URL, { content: 'hello' })).json()
     expect(mockSendMessage).toHaveBeenLastCalledWith('sess-1', '\\[Test User]: hello', shared.uuid, sent({}, { alertDeviceId: null }))
+  })
+
+  it('points the agent at a skill worth installing, after the message, and looks for none when no turn starts', async () => {
+    mockIsAuthMode.mockReturnValue(false)
+    vi.mocked(skillSuggestionForSessionMessage).mockResolvedValueOnce(DEPOT_SKILL)
+
+    const noted = await (await postJson(app, URL, { content: 'File the rows' })).json()
+    expect(skillSuggestionForSessionMessage).toHaveBeenLastCalledWith('test-agent', 'sess-1', 'File the rows')
+    expect(mockSendMessage).toHaveBeenLastCalledWith(
+      'sess-1',
+      expect.stringMatching(/^File the rows\n\n\[Skill suggestion: [^\n]*"depot-intake"[^\n]*skill_path "skills\/depot-intake\/SKILL\.md"[^\n]*\]$/),
+      noted.uuid,
+      sent(),
+    )
+
+    vi.mocked(skillSuggestionForSessionMessage).mockClear()
+    expect((await postJson(app, URL, { content: 'a note for the next turn', shouldQuery: false })).status).toBe(201)
+    expect(skillSuggestionForSessionMessage).not.toHaveBeenCalled()
   })
 
   it('sends a meeting bot\'s request unattributed in a shared agent: its credential has no name, and the speaker is whoever in the room spoke', async () => {
@@ -11244,6 +11276,15 @@ describe('session model/effort resolution — POST /:id/sessions', () => {
       mockIsAuthMode.mockReturnValue(false)
       vi.mocked(countMembersWithMinRole).mockReset()
     }
+  })
+
+  it('a first message that asks for a skill\'s job carries the suggestion, and the session remembers it', async () => {
+    vi.mocked(skillSuggestionForMessage).mockResolvedValueOnce(DEPOT_SKILL)
+    expect((await postJson(app, SESSIONS_URL, { message: 'File the rows' })).status).toBe(201)
+    // Given the start's own read of the settings, not a second one.
+    expect(skillSuggestionForMessage).toHaveBeenCalledWith('test-agent', 'File the rows', { settings: expect.anything() })
+    expect(mockCreateSession.mock.calls[0][0].initialMessage).toMatch(/^File the rows\n\n\[Skill suggestion: [^\n]*"depot-intake"[^\n]*\]$/)
+    await vi.waitFor(() => expect(claimSkillSuggestion).toHaveBeenCalledWith('test-agent', 'session-123', DEPOT_SKILL))
   })
 
   it('falls back to agent preference defaults when the request has no model/effort', async () => {

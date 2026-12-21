@@ -5,6 +5,7 @@ import type { AgentAvatar } from '@shared/lib/types/agent-avatar'
 import { appendMentions, parseMentions, type Mention } from '@shared/lib/utils/mentions'
 import { parseComputerUseNote } from '@shared/lib/utils/computer-use-note'
 import { parseDictationNote } from '@shared/lib/utils/dictation-note'
+import { parseSkillSuggestionNote } from '@shared/lib/utils/skill-suggestion-note'
 import { CHIP_MARKER, CHIP_MARKER_STICKY, chipFromMatch, formatChipMarker, type Chip } from '@renderer/lib/chip-marker'
 import { secretChip } from './secret-chip'
 import { agentChip, mentionTrigger, userChip } from './mention-chips'
@@ -220,7 +221,7 @@ export const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g
  * block gives an agent back into its id.
  */
 export function draftFromAgentText(text: string, agentId: (slug: string) => string): string {
-  const { cleanText: sent } = parseDictationNote(parseComputerUseNote(text).cleanText)
+  const { cleanText: sent } = parseDictationNote(parseComputerUseNote(parseSkillSuggestionNote(text).cleanText).cleanText)
   const { cleanText, mentions } = parseMentions(sent)
   if (mentions.length === 0) return sent
   const markers = new Map(mentions.map((mention) => [mention.name, formatChipMarker(mention.kind === 'user'

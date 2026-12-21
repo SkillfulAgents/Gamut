@@ -16,6 +16,8 @@ import { parseMentions } from '@shared/lib/utils/mentions'
 import { parseDictationNote } from '@shared/lib/utils/dictation-note'
 import { parseDashboardCommentContext } from '@shared/lib/utils/dashboard-comment'
 import { parseComputerUseNote } from '@shared/lib/utils/computer-use-note'
+import { appendSkillSuggestionNote } from '@shared/lib/utils/skill-suggestion-note'
+import { claimSkillSuggestion, skillSuggestionForMessage, skillSuggestionForSessionMessage } from '@shared/lib/auto-skill/skill-suggestion'
 import { notifyAgentMembersChanged, changeMemberRole, removeMember, countMembersWithMinRole, countOtherMembers } from '@shared/lib/services/agent-members-service'
 import { formatSenderPrefix } from '@shared/lib/utils/sender-prefix'
 import { getUserSummaries, toUserSender, userExists, type UserSenderSource } from '@shared/lib/services/user-profile-service'
@@ -314,7 +316,7 @@ import {
 } from '@shared/lib/services/agent-template-service'
 import type { ZipSource } from '@shared/lib/utils/zip'
 import { getSkillsetProvider } from '@shared/lib/skillset-provider'
-import type { SkillsetConfig } from '@shared/lib/types/skillset'
+import type { DiscoverableSkill, SkillsetConfig } from '@shared/lib/types/skillset'
 import { RepoRelativePathSchema } from '@shared/lib/types/skillset-schema'
 import { transformMessages, type TransformedMessage, type TransformedItem } from '@shared/lib/utils/message-transform'
 import { subagentOwnEntries } from '@shared/lib/utils/fork-subagent-transcript'
@@ -2336,7 +2338,8 @@ agents.post('/:id/sessions', AgentUser(), async (c) => {
 
     // One read of the settings for this session's start: limits, custom env,
     // tab limit, models and the runtime below all come from it.
-    const launch = await resolveSessionDefaults(await getSettings(), slug)
+    const settings = await getSettings()
+    const launch = await resolveSessionDefaults(settings, slug)
     const { agentLimits, customEnvVars, maxBrowserTabs, models } = launch
 
     // Model/effort/speed preference order: explicit per-session pick > agent default > global default.
@@ -2380,16 +2383,21 @@ agents.post('/:id/sessions', AgentUser(), async (c) => {
     // as soon as create returns, and a session whose attach or registration
     // fails is revoked rather than left running unseen. The registration
     // carries the commands the container listed.
+    // A skill the agent has not installed that covers this request, pointed out in the message.
+    let suggestedSkill: DiscoverableSkill | null = null
     const { id: sessionId, initialMessageUuid, replayed } = await startWithCreationSetup(actor, {
       userId: getCurrentUserId(c),
       requestId: requestId.data,
     }, async (initialMessageUuid, receipt) => {
+      // Asked while the container starts, so it adds nothing to a cold start. Never rejects.
+      const suggestingSkill = skillSuggestionForMessage(slug, message.trim(), { settings })
       await actor.container.start()
       const availableEnvVars = await getSecretEnvVars(slug)
+      suggestedSkill = await suggestingSkill
       return actor.sessions.start({
         create: {
           availableEnvVars: availableEnvVars.length > 0 ? availableEnvVars : undefined,
-          initialMessage: await attributedForAgent(c, slug, message.trim()),
+          initialMessage: appendSkillSuggestionNote(await attributedForAgent(c, slug, message.trim()), suggestedSkill),
           initialMessageUuid,
           model: resolved.model,
           llmProviderId: resolved.llmProviderId,
@@ -2426,6 +2434,9 @@ agents.post('/:id/sessions', AgentUser(), async (c) => {
       if (!existing) return c.json({ error: 'The original session is no longer available' }, 410)
       return c.json({ ...existing, initialMessageUuid, replayed: true })
     }
+
+    // The session's id is known only now: the skill is not suggested to it a second time.
+    if (suggestedSkill) background(claimSkillSuggestion(slug, sessionId, suggestedSkill), { name: 'agents-route.claim-skill-suggestion' })
 
     // The session runs now, so a failed attribution row leaves the message
     // unattributed rather than failing a session the user can already see.
@@ -2961,11 +2972,14 @@ agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
     // from a runtime death the message is held for the recovery to send. A
     // transcript-only append (the voice-mode notices) enters the agent's
     // context to be read with its next turn, and no turn starts now.
+    // A message that starts no turn asks for no work, so no skill is looked for.
+    const suggestedSkill = shouldQuery === false ? null : await skillSuggestionForSessionMessage(agentSlug, sessionId, text)
+
     let delivery: DeliverResult
     try {
       delivery = await actor.messages.deliver({
         sessionId,
-        content: await attributedForAgent(c, agentSlug, text),
+        content: appendSkillSuggestionNote(await attributedForAgent(c, agentSlug, text), suggestedSkill),
         uuid: messageUuid,
         options: { ...runtimeOptions, ...(shouldQuery !== undefined ? { shouldQuery } : {}) },
         metadataUpdates,

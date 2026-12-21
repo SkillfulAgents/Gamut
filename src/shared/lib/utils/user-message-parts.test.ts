@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { appendAttachedFiles } from './attached-files'
 import { appendDashboardCommentContext } from './dashboard-comment'
 import { appendDictationNote } from './dictation-note'
+import { appendSkillSuggestionNote } from './skill-suggestion-note'
 import { parseUserMessageParts } from './user-message-parts'
 
 describe('parseUserMessageParts', () => {
@@ -42,6 +43,20 @@ describe('parseUserMessageParts', () => {
       mountedFolders: [{ containerPath: '/mounts/project', hostPath: '/Users/joe/project' }],
       dashboardContext: null,
       text: 'Hello',
+    })
+  })
+
+  it('lifts the host\'s skill suggestion off the end, with the blocks before it', () => {
+    const skill = { name: 'depot-intake', description: 'Prepare incoming supplier rows.', skillsetId: 'community', path: 'skills/depot-intake/SKILL.md' }
+    const sent = appendSkillSuggestionNote(appendDictationNote('\\[Dana]: File the rows\n\n[Attached files:]\n- /workspace/uploads/incoming.csv'), skill)
+    expect(parseUserMessageParts(sent)).toEqual({
+      sender: 'Dana',
+      mentions: [],
+      silent: false,
+      attachedFiles: ['/workspace/uploads/incoming.csv'],
+      mountedFolders: [],
+      dashboardContext: null,
+      text: 'File the rows',
     })
   })
 
