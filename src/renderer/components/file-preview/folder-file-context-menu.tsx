@@ -208,6 +208,7 @@ export function FolderEntryContextMenu({
 
   const handleRename = async () => {
     if (!isValidFileName(trimmedName) || trimmedName === entry.name) return
+    if (!await finishDrafts(entry.path, folder.agentSlug)) return
     setIsRenaming(true)
     try {
       const response = await apiFetch(

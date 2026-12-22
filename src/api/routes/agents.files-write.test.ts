@@ -83,3 +83,24 @@ it('reports the competing version if the stored bytes differ', async () => {
   expect(answer.status).toBe(412)
   expect(answer.headers.get('etag')).toBe((await app.request(url('test.md'))).headers.get('etag'))
 })
+
+it('returns a version that an agent write during verification makes stale', async () => {
+  const tag = (await app.request(url('test.md'))).headers.get('etag')!
+  const getDoc = files.getDoc.bind(files)
+  vi.spyOn(files, 'getDoc').mockImplementationOnce(async path => {
+    const bytes = await getDoc(path)
+    await writeFile(root + '/test.md', 'agent wrote this')
+    return bytes
+  })
+  const saved = await put('test.md', tag)
+  expect((await put('test.md', saved.headers.get('etag')!, 'next')).status).toBe(412)
+  expect(await readFile(root + '/test.md', 'utf8')).toBe('agent wrote this')
+})
+
+it('refuses the file an instructions link leads to', async () => {
+  await rm(root + '/CLAUDE.md')
+  await symlink('test.md', root + '/CLAUDE.md')
+  const read = await app.request(url('test.md'))
+  expect(read.headers.has('X-File-Editable')).toBe(false)
+  expect((await put('test.md', read.headers.get('etag')!)).status).toBe(403)
+})

@@ -7457,6 +7457,12 @@ async function workspaceFile(c: Context) {
   return { actor, filePath, resolved, stat }
 }
 
+async function isEditableMarkdown(actor: AgentOperations, resolved: string) {
+  if (!editableMarkdownPath(resolved)) return false
+  const instructions = await Promise.all(['AGENTS.md', 'CLAUDE.md'].map(name => actor.files.resolve(name).catch(() => null)))
+  return !instructions.includes(resolved)
+}
+
 const markdownBodyLimit = bodyLimit({
   maxSize: 20_000_000,
   onError: c => c.json({ error: 'File is too large' }, 413),
@@ -7469,7 +7475,7 @@ agents.put('/:id/files/*', AgentUser(), markdownBodyLimit, async c => {
     const file = await workspaceFile(c)
     if (file instanceof Response) return file
     const { actor, resolved } = file
-    if (!editableMarkdownPath(resolved)) return c.json({ error: 'File is read-only' }, 403)
+    if (!await isEditableMarkdown(actor, resolved)) return c.json({ error: 'File is read-only' }, 403)
     const bytes = Buffer.from(await c.req.arrayBuffer())
     if (bytes.toString('utf8').length > 5_000_000) return c.json({ error: 'File is too large' }, 413)
 
@@ -7479,12 +7485,12 @@ agents.put('/:id/files/*', AgentUser(), markdownBodyLimit, async c => {
       const conflict = (version: FileStat) => c.json({ error: 'File changed' }, 412, { ETag: fileETag(version) })
       if (fileETag(current) !== expected) return conflict(current)
       await actor.files.putDoc(resolved, bytes)
+      // Before the read, so a write landing after the comparison leaves this version stale.
+      const written = await actor.files.stat(resolved)
       const stored = await actor.files.getDoc(resolved)
-      const matches = stored && bytes.equals(stored)
+      if (written && stored && bytes.equals(stored)) return c.body(null, 200, { ETag: fileETag(written) })
       const latest = await actor.files.stat(resolved)
-      if (!latest) return c.json({ error: 'File not found' }, 404)
-      if (!matches) return conflict(latest)
-      return c.body(null, 200, { ETag: fileETag(latest) })
+      return latest ? conflict(latest) : c.json({ error: 'File not found' }, 404)
     })
   } catch (error) {
     if (error instanceof WorkspaceFileError) return c.json({ error: error.message }, error.status === 400 ? 403 : error.status)
@@ -7500,7 +7506,7 @@ agents.get('/:id/files/*', AgentRead(), async (c) => {
     if (file instanceof Response) return file
     const { actor, filePath, resolved, stat } = file
     const role = getAuthorizedAgentRole(c)
-    if (hasMinRole(role, 'user') && editableMarkdownPath(resolved)) c.header('X-File-Editable', '1')
+    if (hasMinRole(role, 'user') && !getMeetingParticipant(c) && await isEditableMarkdown(actor, resolved)) c.header('X-File-Editable', '1')
 
     const filename = path.basename(filePath)
     const encodedFilename = encodeURIComponent(filename)

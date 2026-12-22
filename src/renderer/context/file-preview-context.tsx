@@ -78,14 +78,14 @@ class MarkdownDraft {
     this.conflict = undefined
     this.error = undefined
     this.update()
-    void this.flush()
+    void this.flush(true)
   }
 
-  async flush() {
+  async flush(overwrite = false) {
     window.clearTimeout(this.timer)
     while (this.running) await this.running
     if (!this.pending || this.conflict || (this.error && !isRetryableRequestError(this.error))) return
-    this.running = this.save(this.pending).finally(() => {
+    this.running = this.save(this.pending, overwrite).finally(() => {
       this.running = undefined
       this.update()
       void this.client.invalidateQueries({ queryKey: revisionKey(this.apiPath) })
@@ -93,9 +93,13 @@ class MarkdownDraft {
     await this.running
   }
 
-  private async save(read: () => string) {
+  private async save(read: () => string, overwrite: boolean) {
     try {
       const text = read()
+      if (text === this.text && !overwrite && !this.error) {
+        if (read === this.pending) this.pending = undefined
+        return
+      }
       const res = await apiFetch(this.apiPath, { method: 'PUT', body: text, headers: { 'If-Match': this.etag } })
       const tag = res.headers.get('etag')
       if (res.status === 412 && tag) {
@@ -386,6 +390,7 @@ function FilePreviewState({ children, sessionId, sessionAgentSlug, commentsEnabl
           filePath: newPath,
           displayName: getDisplayName(newPath),
           version,
+          draft: undefined,
         }
       }
       if (tab.kind === 'folder' && tab.agentSlug === agentSlug && tab.selectedPath === oldPath) {
@@ -465,7 +470,7 @@ function FilePreviewState({ children, sessionId, sessionAgentSlug, commentsEnabl
         const filePath = replacePathPrefix(tab.filePath, oldPath, newPath)
         return filePath === tab.filePath
           ? tab
-          : { ...tab, filePath, displayName: getDisplayName(filePath), version }
+          : { ...tab, filePath, displayName: getDisplayName(filePath), version, draft: undefined }
       }
 
       const rootPath = replacePathPrefix(tab.rootPath, oldPath, newPath)

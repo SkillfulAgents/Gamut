@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { useEffect } from 'react'
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, expect, it, vi } from 'vitest'
 import { FilePreviewProvider, useFilePreview } from '@renderer/context/file-preview-context'
@@ -153,4 +153,61 @@ it('keeps a code block and its copy button stable while idle', async () => {
   await act(() => new Promise(resolve => setTimeout(resolve, 200)))
   expect(editor.querySelector('pre')).toBe(block)
   expect(block!.querySelector('button')).not.toBeNull()
+})
+
+it('saves to the new path after a rename', async () => {
+  const request = vi.fn(async (_url: string, init?: RequestInit) => new Response(init?.method === 'PUT' ? null : text, {
+    headers: { ETag: init?.method === 'PUT' ? '"2"' : '"1"', 'X-File-Editable': '1' },
+  }))
+  vi.stubGlobal('fetch', request)
+  function Drawer() {
+    const { openFile, openTabs, renameFilePath } = useFilePreview()
+    useEffect(() => { openFile(path, 'a') }, [openFile])
+    const tab = openTabs[0]
+    return <>
+      <button onClick={() => renameFilePath(path, '/workspace/new.md', 'a')}>Rename</button>
+      {tab?.kind === 'file' && <FileRenderer filePath={tab.filePath} fileUrl={tab.filePath + tab.version} agentSlug="a" pdfPage={1} onPdfPageChange={() => {}} />}
+    </>
+  }
+  render(<QueryClientProvider client={new QueryClient()}><FilePreviewProvider><Drawer /></FilePreviewProvider></QueryClientProvider>)
+  const before = await screen.findByRole('textbox', { name: 'Markdown editor' })
+  fireEvent.click(screen.getByText('Rename'))
+  await waitFor(() => expect(screen.getByRole('textbox', { name: 'Markdown editor' })).not.toBe(before))
+  const editor = screen.getByRole('textbox', { name: 'Markdown editor' })
+  await act(async () => {
+    editor.querySelector('p:last-child')!.firstChild!.nodeValue = 'Moved'
+    fireEvent.input(editor)
+  })
+  await waitFor(() => expect(request).toHaveBeenCalledWith('/api/agents/a/files/new.md', expect.objectContaining({ method: 'PUT' })), { timeout: 2000 })
+})
+
+it('sends nothing when typing is undone before the save', async () => {
+  const request = vi.fn(async () => new Response(text, { headers: { ETag: '"1"', 'X-File-Editable': '1' } }))
+  vi.stubGlobal('fetch', request)
+  render(<QueryClientProvider client={new QueryClient()}><FilePreviewProvider><Preview /></FilePreviewProvider></QueryClientProvider>)
+  const editor = await screen.findByRole('textbox', { name: 'Markdown editor' })
+  vi.useFakeTimers()
+  for (const value of ['Hello!', 'Hello']) {
+    await act(async () => {
+      editor.querySelector('p:last-child')!.firstChild!.nodeValue = value
+      fireEvent.input(editor)
+      await vi.advanceTimersByTimeAsync(0)
+    })
+  }
+  await act(() => vi.advanceTimersByTimeAsync(700))
+  expect(request).toHaveBeenCalledTimes(1)
+})
+
+it.each([
+  ['a file without the edit flag', 'Plain\n', {}],
+  ['a diagram', '```mermaid\nflowchart LR\n  A --> B\n```\n', { 'X-File-Editable': '1' }],
+  ['an image', '![Chart](chart.png)\n', { 'X-File-Editable': '1' }],
+])('leaves %s in the reader and saves nothing', async (_name, body, flag) => {
+  const request = vi.fn(async (_url: string, _init?: RequestInit) => new Response(body, { headers: { ETag: '"1"', ...flag } }))
+  vi.stubGlobal('fetch', request)
+  render(<QueryClientProvider client={new QueryClient()}><FilePreviewProvider><Preview /></FilePreviewProvider></QueryClientProvider>)
+  await screen.findByTestId('markdown-renderer')
+  await act(() => new Promise(resolve => setTimeout(resolve, 300)))
+  expect(screen.queryByRole('textbox', { name: 'Markdown editor' })).toBeNull()
+  expect(request.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false)
 })
