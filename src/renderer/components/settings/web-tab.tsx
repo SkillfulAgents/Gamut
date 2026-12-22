@@ -76,6 +76,14 @@ const WEB_PROVIDERS: {
     docsUrl: 'https://docs.context.dev/search/overview',
   },
   {
+    value: 'tinyfish',
+    keyHelp: 'Saving a key runs one search to verify access.',
+    supportsFetch: true,
+    label: 'TinyFish',
+    note: 'Web search with TinySearch and full page reading with TinyFetch, both from TinyFish. Works with every model. Requires a TinyFish API key. TinyFish receives search queries and any URLs you choose to read with it.',
+    docsUrl: 'https://docs.tinyfish.ai/tinysearch/api/search',
+  },
+  {
     value: 'native',
     label: 'Native',
     note: 'Uses the model provider’s native search and the agent’s built-in WebFetch. Native search support varies by model.',

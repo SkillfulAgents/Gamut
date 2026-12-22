@@ -9,6 +9,7 @@ import { YouComWebProvider } from './youcom-web-provider'
 import { KeenableWebProvider } from './keenable-web-provider'
 import { PlatformWebProvider } from './platform-web-provider'
 import { TavilyWebProvider } from './tavily-web-provider'
+import { TinyFishWebProvider } from './tinyfish-web-provider'
 import type { WebProviderId } from './types'
 
 type WebVendorId = Exclude<WebProviderId, 'native'>
@@ -22,6 +23,7 @@ const WEB_PROVIDERS: Record<WebVendorId, BaseWebProvider> = {
   tavily: new TavilyWebProvider(),
   firecrawl: new FirecrawlWebProvider(),
   keenable: new KeenableWebProvider(),
+  tinyfish: new TinyFishWebProvider(),
 }
 
 function isVendorId(id: string): id is WebVendorId {
