@@ -7426,11 +7426,14 @@ async function workspaceFile(c: Context) {
   // the URL), NOT the resolved canonical agentSlug — otherwise startsWith() fails on
   // a display-slug route and the path comes back empty (400). The resolved id is
   // only for locating the workspace dir below.
-  const urlPath = new URL(c.req.url).pathname
-  const filesPrefix = `/api/agents/${c.req.param('id')}/files/`
-  const filePath = urlPath.startsWith(filesPrefix)
-    ? decodeURIComponent(urlPath.slice(filesPrefix.length))
-    : ''
+  let filePath: string
+  try {
+    const urlPath = new URL(c.req.url).pathname
+    const filesPrefix = `/api/agents/${c.req.param('id')}/files/`
+    filePath = urlPath.startsWith(filesPrefix) ? decodeURIComponent(urlPath.slice(filesPrefix.length)) : ''
+  } catch {
+    return c.json({ error: 'Invalid path' }, 400)
+  }
 
   if (!filePath) {
     return c.json({ error: 'File path is required' }, 400)

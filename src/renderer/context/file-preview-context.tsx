@@ -425,13 +425,17 @@ function FilePreviewState({ children, sessionId, sessionAgentSlug, commentsEnabl
     return true
   }, [tray])
 
-  const closeTab = useCallback(async (tabKey: string) => {
+  const closeTab = useCallback((tabKey: string) => {
     const closed = tray.snapshot().tabs.find(tab => tab.key === tabKey)
     if (closed?.kind !== 'file' || (closed.file.kind === 'folder' && closed.file.closable === false)) return
-    if (closed.file.kind === 'file' && closed.file.draft?.dirty && !await finishDrafts(closed.file.filePath, closed.file.agentSlug)) return
+    const { file } = closed
+    if (file.kind === 'file' && file.draft?.dirty) {
+      void finishDrafts(file.filePath, file.agentSlug).then(done => { if (done) closeTab(tabKey) })
+      return
+    }
     tray.close(tabKey)
-    if (closed.file.kind === 'file') {
-      const key = getWorkspaceFileKey(closed.file.agentSlug, closed.file.filePath)
+    if (file.kind === 'file') {
+      const key = getWorkspaceFileKey(file.agentSlug, file.filePath)
       setComments(current => {
         if (!current.has(key)) return current
         const next = new Map(current)
