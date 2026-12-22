@@ -101,6 +101,7 @@ export const listModelsResultSchema = z.object({
     name: z.string(),
     provider: z.string(),
     agentDefault: z.literal(true).optional(),
+    checksModel: z.literal(true).optional(),
     models: z.array(z.object({
       id: z.string(),
       label: z.string(),

@@ -48,6 +48,18 @@ export async function resolveConnectionRuntimeInherit(
 }
 
 /**
+ * The connection an agent's named models bind to: its saved default's, or the
+ * app default's when the saved default model cannot run.
+ */
+export async function agentModelConnection(agent: Partial<AgentPreferences> | null | undefined, settings: AppSettings) {
+  const { connection } = await resolveSelectionHierarchyFrom(
+    settings,
+    await storedSelection(agent?.defaultModel, agent?.defaultLlmProviderId, settings)
+  )
+  return connection
+}
+
+/**
  * Bind a model an agent names for an automation (a catalog id or a family
  * alias such as `sonnet`) to the connection the agent runs on. The name is
  * saved as given, so a family alias keeps following the family's latest model.
@@ -63,10 +75,7 @@ export async function bindAgentModelChoice(
   if (!model) return { model }
   const current = settings ?? await getSettings()
   if (!current.llmDefault) return { model }
-  const { connection } = await resolveSelectionHierarchyFrom(
-    current,
-    await storedSelection(agent?.defaultModel, agent?.defaultLlmProviderId, current)
-  )
+  const connection = await agentModelConnection(agent, current)
   const catalog = connectionCatalogFrom(connection, current)
   const picked = resolveSelection({ llmProviderId: connection.id, model }, [{ id: connection.id, catalog }])
   if (!picked) {

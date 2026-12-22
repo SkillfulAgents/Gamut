@@ -23,7 +23,8 @@ import { EFFORT_LEVELS, SPEED_LEVELS } from '@shared/lib/container/types'
 import { agents } from '@shared/lib/agent-actor'
 import { runWithOptionalUser } from '@shared/lib/platform-attribution'
 import { connectionCatalogFrom, providerForConnection, resolveGlobalSelection, selectableConnectionRows } from '@shared/lib/llm-provider/connections'
-import { getSettings } from '@shared/lib/config/settings'
+import { effectiveModelsFrom, getSettings } from '@shared/lib/config/settings'
+import { agentModelConnection, resolveConnectionRuntimeInherit } from '@shared/lib/llm-provider/connection-runtime'
 import { readAgentPreferences } from '@shared/lib/services/agent-preferences-service'
 import { announceAgentCreated } from '@shared/lib/services/collaboration-events'
 import { listAgentMembers } from '@shared/lib/services/agent-members-service'
@@ -42,7 +43,7 @@ import {
   listVisibleAgents,
   openDeliveredFile,
 } from '@shared/lib/services/x-agent/operations'
-import { attributedUser, getLatestMessageAuthorUserId, invokeAgent } from '@shared/lib/services/x-agent/invoke'
+import { invokeAgent, listingUsers } from '@shared/lib/services/x-agent/invoke'
 
 // Typed context variables for the x-agent router. Using Hono's generic instead
 // of `as never` casts gives us type safety on c.get/c.set.
@@ -101,13 +102,21 @@ xAgent.post('/models', zValidator('json', z.object({ _callerSessionId: z.string(
   const { _callerSessionId: sessionId } = c.req.valid('json')
   const settings = await getSettings()
   const meta = sessionId ? await (await agents.require(callerSlug)).sessions.metadata(sessionId) : null
-  const triggering = isAuthMode() && sessionId ? await getLatestMessageAuthorUserId(callerSlug, sessionId) : undefined
-  const userId = await attributedUser(callerSlug, triggering, meta?.createdByUserId)
-  const accounts = await runWithOptionalUser(userId, async () => {
+  const { runsAs, viewer } = await listingUsers(callerSlug, sessionId, meta?.createdByUserId)
+  // Plans are read as an invoke from this session runs; personal accounts are the viewer's.
+  const accounts = await runWithOptionalUser(runsAs, async () => {
+    const prefs = await readAgentPreferences(callerSlug, settings)
     // The agent's own account, listed even when it is another member's, as the composer lists it.
     // Read from the stored preference, so no plan lookup can fail the listing.
-    const own = (await readAgentPreferences(callerSlug, settings)).defaultLlmProviderId ?? (await resolveGlobalSelection(undefined, settings))?.llmProviderId
-    return Promise.all((await selectableConnectionRows(userId, own ?? undefined)).map(async (row) => {
+    const own = prefs.defaultLlmProviderId ?? (await resolveGlobalSelection(undefined, settings))?.llmProviderId
+    // The plan lookups below are hints: one that fails leaves its account unlisted or unmarked.
+    // `checksModel` only marks a listed account; it makes none visible.
+    const [checksModel, session] = await Promise.all([
+      settings.llmDefault ? agentModelConnection(prefs, settings).then((row) => row.id, () => undefined) : undefined,
+      // The session's own account, as its composer lists it to a viewer, without the session owner's other accounts.
+      meta && (viewer || !isAuthMode()) ? resolveConnectionRuntimeInherit(meta, prefs, effectiveModelsFrom(settings), settings).then((runtime) => runtime.llmProviderId ?? undefined, () => undefined) : undefined,
+    ])
+    return Promise.all((await selectableConnectionRows(viewer, own ?? undefined, session)).map(async (row) => {
       const catalog = connectionCatalogFrom(row, settings)
       // The plan mark is a hint: an account whose plan cannot be read is listed without it.
       const availability = await providerForConnection(row).getModelAvailability(catalog, { settings }).catch(() => null)
@@ -117,6 +126,7 @@ xAgent.post('/models', zValidator('json', z.object({ _callerSessionId: z.string(
         name: row.name,
         provider: row.provider,
         ...(row.id === own ? { agentDefault: true } : {}),
+        ...(row.id === checksModel ? { checksModel: true } : {}),
         models: catalog.map((m) => ({
           id: m.id,
           label: m.label,

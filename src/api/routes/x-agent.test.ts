@@ -221,16 +221,19 @@ vi.mock('@shared/lib/services/agent-preferences-service', () => ({
 
 // The model check and resolve, real unless a test overrides one call: these
 // tests run without connections, where every name binds and every pick runs.
-const { mockBindAgentModelChoice, mockResolveConnectionRuntimeInherit } = vi.hoisted(() => ({
+const { mockAgentModelConnection, mockBindAgentModelChoice, mockResolveConnectionRuntimeInherit } = vi.hoisted(() => ({
+  mockAgentModelConnection: vi.fn(),
   mockBindAgentModelChoice: vi.fn(),
   mockResolveConnectionRuntimeInherit: vi.fn(),
 }))
 vi.mock('@shared/lib/llm-provider/connection-runtime', async () => {
   const actual = await vi.importActual<typeof import('@shared/lib/llm-provider/connection-runtime')>('@shared/lib/llm-provider/connection-runtime')
+  mockAgentModelConnection.mockImplementation(actual.agentModelConnection)
   mockBindAgentModelChoice.mockImplementation(actual.bindAgentModelChoice)
   mockResolveConnectionRuntimeInherit.mockImplementation(actual.resolveConnectionRuntimeInherit)
   return {
     ...actual,
+    agentModelConnection: (...args: Parameters<typeof actual.agentModelConnection>) => mockAgentModelConnection(...args),
     bindAgentModelChoice: (...args: Parameters<typeof actual.bindAgentModelChoice>) => mockBindAgentModelChoice(...args),
     resolveConnectionRuntimeInherit: (...args: Parameters<typeof actual.resolveConnectionRuntimeInherit>) => mockResolveConnectionRuntimeInherit(...args),
   }
@@ -773,9 +776,10 @@ describe('/models', () => {
     const global = vi.spyOn(connections, 'resolveGlobalSelection').mockResolvedValue({ llmProviderId: 'platform' } as never)
     const prefs = vi.spyOn(preferences, 'readAgentPreferences').mockResolvedValue({} as never)
     mockSettings.current = { app: {}, llmDefault: { llmProviderId: 'platform', model: 'sonnet' } }
+    mockAgentModelConnection.mockResolvedValueOnce({ id: 'platform' })
     try {
       const res = await authedFetch('/x-agent/models', {})
-      expect(await res.json()).toEqual({ accounts: [{ id: 'platform', name: 'Platform', provider: 'platform', agentDefault: true, models: [] }] })
+      expect(await res.json()).toEqual({ accounts: [{ id: 'platform', name: 'Platform', provider: 'platform', agentDefault: true, checksModel: true, models: [] }] })
     } finally {
       mockSettings.current = { app: {} }
       ;[rows, catalog, provider, global, prefs].forEach((spy) => spy.mockRestore())
@@ -801,11 +805,12 @@ describe('/models', () => {
     const preferences = await import('@shared/lib/services/agent-preferences-service')
     const prefs = vi.spyOn(preferences, 'readAgentPreferences').mockResolvedValue({ defaultLlmProviderId: 'chatgpt' } as never)
     await testDb.insert(schema.messageAuthor).values({ id: 'm1', sessionId: 'list-session', agentSlug: CALLER_SLUG, userId: OWNER_USER_ID, createdAt: new Date() })
+    mockAgentModelConnection.mockResolvedValueOnce({ id: 'chatgpt' })
     try {
       const res = await authedFetch('/x-agent/models', { _callerSessionId: 'list-session' })
       expect(res.status).toBe(200)
-      expect(rows).toHaveBeenCalledWith(OWNER_USER_ID, 'chatgpt')
-      expect(await res.json()).toEqual({ accounts: [{ id: 'chatgpt', name: 'ChatGPT', provider: 'codex-subscription', agentDefault: true, models: [
+      expect(rows).toHaveBeenCalledWith(OWNER_USER_ID, 'chatgpt', undefined)
+      expect(await res.json()).toEqual({ accounts: [{ id: 'chatgpt', name: 'ChatGPT', provider: 'codex-subscription', agentDefault: true, checksModel: true, models: [
         { id: 'gpt-6-astra', label: 'GPT-6 Astra', alias: 'gpt-astra' },
         { id: 'gpt-6-sol', label: 'GPT-6 Sol', unavailable: true },
       ] }, { id: 'down', name: 'Down', provider: 'codex-subscription', models: [
@@ -817,6 +822,175 @@ describe('/models', () => {
       mockSettings.current = { app: {} }
       ;[rows, catalog, provider, prefs].forEach((spy) => spy.mockRestore())
     }
+  })
+
+  it('marks the account a named model is checked against apart from the saved one', async () => {
+    const connections = await import('@shared/lib/llm-provider/connections')
+    const rows = vi.spyOn(connections, 'selectableConnectionRows').mockResolvedValue([{ id: 'chatgpt', name: 'ChatGPT', provider: 'codex-subscription' }, { id: 'platform', name: 'Platform', provider: 'platform' }] as never)
+    const catalog = vi.spyOn(connections, 'connectionCatalogFrom').mockReturnValue([] as never)
+    const provider = vi.spyOn(connections, 'providerForConnection').mockReturnValue({ getModelAvailability: async () => null } as never)
+    mockSettings.current = { app: {}, llmDefault: { llmProviderId: 'platform', model: 'sonnet' } }
+    mockReadAgentPreferences.mockResolvedValue({ defaultLlmProviderId: 'chatgpt', defaultModel: 'gpt-6-sol' })
+    // The saved default model cannot run, so named models bind to the app's default account.
+    mockAgentModelConnection.mockResolvedValueOnce({ id: 'platform' })
+    try {
+      const res = await authedFetch('/x-agent/models', {})
+      expect(mockAgentModelConnection).toHaveBeenCalledWith({ defaultLlmProviderId: 'chatgpt', defaultModel: 'gpt-6-sol' }, mockSettings.current)
+      expect(rows).toHaveBeenCalledWith(undefined, 'chatgpt', undefined)
+      expect(await res.json()).toEqual({ accounts: [
+        { id: 'chatgpt', name: 'ChatGPT', provider: 'codex-subscription', agentDefault: true, models: [] },
+        { id: 'platform', name: 'Platform', provider: 'platform', checksModel: true, models: [] },
+      ] })
+    } finally {
+      mockSettings.current = { app: {} }
+      ;[rows, catalog, provider].forEach((spy) => spy.mockRestore())
+    }
+  })
+
+  it("lists the account the session runs on, without its owner's other accounts", async () => {
+    const connections = await import('@shared/lib/llm-provider/connections')
+    const rows = vi.spyOn(connections, 'selectableConnectionRows').mockResolvedValue([])
+    mockGetSessionMetadata.mockResolvedValue({ llmProviderId: 'alice-personal', model: 'sonnet' })
+    mockResolveConnectionRuntimeInherit.mockResolvedValueOnce({ llmProviderId: 'alice-personal' })
+    try {
+      await authedFetch('/x-agent/models', { _callerSessionId: 'shared' })
+      expect(mockResolveConnectionRuntimeInherit).toHaveBeenCalledWith(expect.objectContaining({ llmProviderId: 'alice-personal' }), {}, expect.anything(), expect.anything())
+      expect(rows).toHaveBeenCalledWith(undefined, undefined, 'alice-personal')
+    } finally {
+      rows.mockRestore()
+    }
+  })
+
+  // The person whose personal accounts a session's listing shows: the rows query's first argument.
+  async function listedPerson(sessionId?: string) {
+    const connections = await import('@shared/lib/llm-provider/connections')
+    const rows = vi.spyOn(connections, 'selectableConnectionRows').mockResolvedValue([])
+    authModeEnabled = true
+    try {
+      expect((await authedFetch('/x-agent/models', { _callerSessionId: sessionId })).status).toBe(200)
+      return rows.mock.calls[0][0]
+    } finally {
+      authModeEnabled = false
+      rows.mockRestore()
+    }
+  }
+
+  it("shows a person's own accounts only while they may use this agent", async () => {
+    await testDb.insert(schema.messageAuthor).values({ id: 'm1', sessionId: 'shared', agentSlug: CALLER_SLUG, userId: OTHER_USER_ID, createdAt: new Date() })
+    expect(await listedPerson('shared')).toBeUndefined()
+    await testDb.insert(schema.agentAcl).values({ id: randomUUID(), userId: OTHER_USER_ID, agentSlug: CALLER_SLUG, role: 'user', createdAt: new Date() })
+    expect(await listedPerson('shared')).toBe(OTHER_USER_ID)
+  })
+
+  it("never shows the payer's accounts in a session an agent called, whatever their role", async () => {
+    // The payer may be an earlier person than the message (an integration's) that led to the call.
+    await testDb.insert(schema.messageAuthor).values({ id: 'm1', sessionId: 'invoked', agentSlug: CALLER_SLUG, authorAgentSlug: TARGET_SLUG, billedUserId: OWNER_USER_ID, createdAt: new Date() })
+    mockGetSessionMetadata.mockResolvedValue({ llmProviderId: 'alice-personal', createdByUserId: OWNER_USER_ID })
+    expect(await listedPerson('invoked')).toBeUndefined()
+    expect(mockResolveConnectionRuntimeInherit).not.toHaveBeenCalled()
+  })
+
+  it("lists neither a person's nor the session's account when no one with access is behind the call", async () => {
+    const connections = await import('@shared/lib/llm-provider/connections')
+    const rows = vi.spyOn(connections, 'selectableConnectionRows').mockResolvedValue([])
+    await testDb.insert(schema.messageAuthor).values({ id: 'm1', sessionId: 'continued', agentSlug: CALLER_SLUG, userId: OTHER_USER_ID, createdAt: new Date() })
+    // The session runs on another member's personal account.
+    mockGetSessionMetadata.mockResolvedValue({ llmProviderId: 'alice-personal' })
+    authModeEnabled = true
+    try {
+      await authedFetch('/x-agent/models', { _callerSessionId: 'continued' })
+      expect(rows).toHaveBeenLastCalledWith(undefined, undefined, undefined)
+      expect(mockResolveConnectionRuntimeInherit).not.toHaveBeenCalled()
+      await testDb.insert(schema.agentAcl).values({ id: randomUUID(), userId: OTHER_USER_ID, agentSlug: CALLER_SLUG, role: 'user', createdAt: new Date() })
+      mockResolveConnectionRuntimeInherit.mockResolvedValueOnce({ llmProviderId: 'alice-personal' })
+      await authedFetch('/x-agent/models', { _callerSessionId: 'continued' })
+      expect(rows).toHaveBeenLastCalledWith(OTHER_USER_ID, undefined, 'alice-personal')
+    } finally {
+      authModeEnabled = false
+      rows.mockRestore()
+    }
+  })
+
+  it('reads plans as the call runs, even when its payer may not see their own accounts here', async () => {
+    const { getRequestUserId } = await import('@shared/lib/platform-attribution/request-context')
+    await testDb.insert(schema.messageAuthor).values({ id: 'm1', sessionId: 'invoked', agentSlug: CALLER_SLUG, authorAgentSlug: TARGET_SLUG, billedUserId: OTHER_USER_ID, createdAt: new Date() })
+    mockSettings.current = { app: {}, llmDefault: { llmProviderId: 'platform', model: 'sonnet' } }
+    let planUser: string | undefined
+    mockAgentModelConnection.mockImplementationOnce(async () => {
+      planUser = getRequestUserId()
+      return { id: 'platform' }
+    })
+    try {
+      expect(await listedPerson('invoked')).toBeUndefined()
+      expect(planUser).toBe(OTHER_USER_ID)
+    } finally {
+      mockSettings.current = { app: {} }
+    }
+  })
+
+  it("shows no one's accounts for a person without access reached by fallback, an agent row with no payer, or a banned member", async () => {
+    // No author rows: the session creator, who holds no role here.
+    mockGetSessionMetadata.mockResolvedValue({ createdByUserId: OTHER_USER_ID })
+    expect(await listedPerson('old-session')).toBeUndefined()
+    mockGetSessionMetadata.mockResolvedValue(null)
+    await testDb.insert(schema.messageAuthor).values({ id: 'm1', sessionId: 'unbilled', agentSlug: CALLER_SLUG, authorAgentSlug: TARGET_SLUG, createdAt: new Date() })
+    expect(await listedPerson('unbilled')).toBeUndefined()
+    await testDb.insert(schema.messageAuthor).values({ id: 'm2', sessionId: 'banned', agentSlug: CALLER_SLUG, userId: OWNER_USER_ID, createdAt: new Date() })
+    expect(await listedPerson('banned')).toBe(OWNER_USER_ID)
+    const setOwner = (fields: Partial<typeof schema.user.$inferInsert>) => testDb.update(schema.user).set(fields).where(eq(schema.user.id, OWNER_USER_ID))
+    await setOwner({ banned: true })
+    expect(await listedPerson('banned')).toBeUndefined()
+    await setOwner({ banExpires: new Date(Date.now() + 60_000) })
+    expect(await listedPerson('banned')).toBeUndefined()
+    await setOwner({ banExpires: new Date(Date.now() - 60_000) })
+    expect(await listedPerson('banned')).toBe(OWNER_USER_ID)
+    await setOwner({ status: 'invited' })
+    expect(await listedPerson('banned')).toBeUndefined()
+  })
+
+  it('returns only the rows the person behind the session may see', async () => {
+    const now = new Date()
+    await testDb.insert(schema.llmConnections).values([
+      { id: 'shared', name: 'Shared', userId: null },
+      { id: 'owner-personal', name: 'Owner', userId: OWNER_USER_ID },
+      { id: 'other-session', name: 'Session', userId: OTHER_USER_ID },
+      { id: 'other-private', name: 'Private', userId: OTHER_USER_ID },
+    ].map((row) => ({ ...row, provider: 'generic', config: '{}', createdAt: now, updatedAt: now })))
+    mockGetSessionMetadata.mockResolvedValue({ llmProviderId: 'other-session' })
+    const resolve = mockResolveConnectionRuntimeInherit.getMockImplementation()!
+    mockResolveConnectionRuntimeInherit.mockResolvedValue({ llmProviderId: 'other-session' })
+    await testDb.insert(schema.messageAuthor).values({ id: 'm1', sessionId: 'rows', agentSlug: CALLER_SLUG, userId: OWNER_USER_ID, createdAt: new Date(1000) })
+    const listed = async () => {
+      const res = await authedFetch('/x-agent/models', { _callerSessionId: 'rows' })
+      return ((await res.json()) as { accounts: { id: string }[] }).accounts.map((account) => account.id).sort()
+    }
+    authModeEnabled = true
+    try {
+      expect(await listed()).toEqual(['other-session', 'owner-personal', 'shared'])
+      await testDb.insert(schema.messageAuthor).values({ id: 'm2', sessionId: 'rows', agentSlug: CALLER_SLUG, integrationId: 'slack-1', display: 'Slack', createdAt: new Date(2000) })
+      expect(await listed()).toEqual(['shared'])
+    } finally {
+      authModeEnabled = false
+      mockResolveConnectionRuntimeInherit.mockImplementation(resolve)
+    }
+  })
+
+  it("shows no person's accounts after an integration message, not an earlier author's", async () => {
+    await testDb.insert(schema.messageAuthor).values([
+      { id: 'm1', sessionId: 'slack', agentSlug: CALLER_SLUG, userId: OWNER_USER_ID, createdAt: new Date(1000) },
+      { id: 'm2', sessionId: 'slack', agentSlug: CALLER_SLUG, integrationId: 'slack-1', display: 'Slack', createdAt: new Date(2000) },
+    ])
+    // The session runs on a member's personal account: withheld too.
+    mockGetSessionMetadata.mockResolvedValue({ llmProviderId: 'alice-personal', createdByUserId: OWNER_USER_ID })
+    expect(await listedPerson('slack')).toBeUndefined()
+    expect(mockResolveConnectionRuntimeInherit).not.toHaveBeenCalled()
+  })
+
+  it("does not take the agent's owner for the person when no session names one", async () => {
+    expect(await listedPerson()).toBeUndefined()
+    expect(await listedPerson('unknown-session')).toBeUndefined()
+    mockGetSessionMetadata.mockResolvedValue({ createdByUserId: OWNER_USER_ID })
+    expect(await listedPerson('created')).toBe(OWNER_USER_ID)
   })
 })
 

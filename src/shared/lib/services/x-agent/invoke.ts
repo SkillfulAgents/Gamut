@@ -8,7 +8,8 @@ import type { XAgentRuntime } from '@shared/lib/proxy/x-agent-review'
 import { randomUUID } from 'crypto'
 import { and, desc, eq, isNotNull, sql } from 'drizzle-orm'
 import { db } from '@shared/lib/db'
-import { messageAuthor } from '@shared/lib/db/schema'
+import { messageAuthor, user } from '@shared/lib/db/schema'
+import { userHasMinRoleOnAgent } from '@shared/lib/services/agent-acl-role'
 import { deleteMessageAuthorBestEffort, insertMessageAuthorBestEffort } from '@shared/lib/services/message-author'
 import { userExists } from '@shared/lib/services/user-profile-service'
 import { isAuthMode } from '@shared/lib/auth/mode'
@@ -77,28 +78,34 @@ async function subscribeWithTimeout(subscribe: Promise<void>): Promise<void> {
   }
 }
 
+// An incoming agent call carries the payer forward into the next call.
+const payer = sql<string | null>`coalesce(${messageAuthor.userId}, ${messageAuthor.billedUserId})`
+
+/** A session's latest author row (its sender, when a person, and payer), or with `withPayer` its latest that names a payer. */
+function latestAuthor(agentSlug: string, sessionId: string, withPayer: boolean) {
+  return db
+    .select({ userId: payer, sender: messageAuthor.userId })
+    .from(messageAuthor)
+    .where(and(
+      eq(messageAuthor.agentSlug, agentSlug),
+      eq(messageAuthor.sessionId, sessionId),
+      ...(withPayer ? [isNotNull(payer)] : []),
+    ))
+    .orderBy(desc(messageAuthor.createdAt), desc(messageAuthor.id))
+    .limit(1)
+}
+
 /**
  * Resolve the user who sent the message currently driving an agent session.
  * In shared sessions this can differ from the session creator, so invocation
  * attribution must prefer the latest per-message author record.
  */
-export async function getLatestMessageAuthorUserId(
+async function getLatestMessageAuthorUserId(
   agentSlug: string,
   sessionId: string,
 ): Promise<string | undefined> {
   try {
-    // An incoming agent call carries the payer forward into the next call.
-    const payer = sql<string | null>`coalesce(${messageAuthor.userId}, ${messageAuthor.billedUserId})`
-    const rows = await db
-      .select({ userId: payer })
-      .from(messageAuthor)
-      .where(and(
-        eq(messageAuthor.agentSlug, agentSlug),
-        eq(messageAuthor.sessionId, sessionId),
-        isNotNull(payer),
-      ))
-      .orderBy(desc(messageAuthor.createdAt), desc(messageAuthor.id))
-      .limit(1)
+    const rows = await latestAuthor(agentSlug, sessionId, true)
     return rows[0]?.userId ?? undefined
   } catch (error) {
     // Attribution is optional. A DB/read failure must never block the invoke.
@@ -116,7 +123,7 @@ export async function getLatestMessageAuthorUserId(
  * Session creator and caller owner remain compatibility fallbacks for old
  * sessions without author rows.
  */
-export async function attributedUser(
+async function attributedUser(
   callerSlug: string,
   triggeringUserId: string | undefined,
   createdByUserId: string | null | undefined,
@@ -133,6 +140,33 @@ export async function attributedUser(
     })
     return undefined
   }
+}
+
+/**
+ * The people behind a listing from a caller session. `runsAs`: whom a call
+ * from it runs as, as for an invoke. `viewer`: whose personal accounts it may
+ * show, the latest message's person (the session's creator before any message
+ * has an author) while they may use the agent. A latest message no person sent
+ * (an integration's, or an agent's, whose payer may not have asked) has no
+ * viewer, and the agent's owner is never assumed to be one.
+ */
+export async function listingUsers(
+  callerSlug: string,
+  sessionId: string | undefined,
+  createdByUserId: string | null | undefined,
+): Promise<{ runsAs: string | undefined; viewer: string | undefined }> {
+  const [latest] = isAuthMode() && sessionId ? await latestAuthor(callerSlug, sessionId, false) : []
+  const triggering = latest && sessionId ? latest.userId ?? await getLatestMessageAuthorUserId(callerSlug, sessionId) : undefined
+  const runsAs = await attributedUser(callerSlug, triggering, createdByUserId)
+  const userId = (latest ? latest.sender : createdByUserId) ?? undefined
+  if (!userId || !isAuthMode()) return { runsAs, viewer: userId }
+  const now = Date.now()
+  const account = await db.select({ role: user.role, status: user.status, banned: user.banned, banExpires: user.banExpires })
+    .from(user).where(eq(user.id, userId)).get()
+  // An invited user has no account yet; a banned one (until a ban with an end runs out) cannot sign in.
+  const signedIn = account?.status === 'active' && !(account.banned && !(account.banExpires && account.banExpires.getTime() < now))
+  const entitled = signedIn && await userHasMinRoleOnAgent({ id: userId, isAdmin: account.role === 'admin' }, callerSlug, 'user')
+  return { runsAs, viewer: entitled ? userId : undefined }
 }
 
 async function getAgentDisplayNameBestEffort(agentSlug: string): Promise<string> {
