@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ZodError } from 'zod'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowDown, ArrowUp, ArrowLeft, ArrowLeftRight, ChevronRight, Cloud, FolderSync, Info, Laptop, SlidersHorizontal, TriangleAlert } from 'lucide-react'
+import { ArrowDown, ArrowUp, ArrowLeft, ArrowLeftRight, ChevronRight, Cloud, RefreshCw, FolderSync, Info, Laptop, SlidersHorizontal, TriangleAlert } from 'lucide-react'
 import { Alert, AlertDescription, AlertTitle } from '@renderer/components/ui/alert'
+import { FileTypeIcon } from '@renderer/components/ui/file-type-icon'
 import { Button } from '@renderer/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
@@ -13,7 +14,7 @@ import {
 import { useAnalyticsTracking } from '@renderer/context/analytics-context'
 import { useUser } from '@renderer/context/user-context'
 import { RECOVERY, syncLimits, syncExclusions, type SyncPlan } from '@shared/lib/volumes/drive-sync'
-import { SyncError, actionable, applySync, chooseDirectory, getSource, pairing, preview, resetInvalidPairing, withPairLock, type Direction, type Pairing, type Source } from './browser-folder-sync'
+import { SyncError, selectedChanges, applySync, chooseDirectory, getSource, pairing, preview, resetInvalidPairing, withPairLock, type Direction, type Pairing, type Source } from './browser-folder-sync'
 
 export function DriveSyncPanel({ id }: { id: string }) {
   const { user } = useUser()
@@ -41,7 +42,10 @@ export function DriveSyncPanel({ id }: { id: string }) {
   }} />
 }
 
-interface PendingSync { direction: Direction; pair: Pairing; plan: SyncPlan }
+const isTransfer = (row: SyncPlan[number]) => row.action === 'Upload' || row.action === 'Download'
+const visible = (row: SyncPlan[number]) => row.action !== 'Match' && row.action !== 'Forget' && row.action !== 'Unchanged'
+
+interface PendingSync { direction: Direction; pair: Pairing; changes: SyncPlan; remaining: SyncPlan }
 interface Progress { signal: AbortSignal; progress: (message: string) => void }
 
 function FolderPair({ id, source, remember }: { id: string; source: Source | null; remember: (source: Source | null) => void }) {
@@ -50,6 +54,9 @@ function FolderPair({ id, source, remember }: { id: string; source: Source | nul
   const [pair, setPair] = useState<Pairing | null>(null)
   const [invalidPair, setInvalidPair] = useState(false)
   const [busy, setBusy] = useState(!!source)
+  const [snapshot, setSnapshot] = useState<SyncPlan>()
+  const outgoing = snapshot?.filter(row => row.action === 'Upload').length
+  const incoming = snapshot?.filter(row => row.action === 'Download').length
   const [pending, setPending] = useState<PendingSync>()
   const [error, setError] = useState('')
   const [status, setStatus] = useState<ReactNode>()
@@ -58,6 +65,7 @@ function FolderPair({ id, source, remember }: { id: string; source: Source | nul
   const activeTransfer = useRef<AbortController | null>(null)
   useEffect(() => () => activeTransfer.current?.abort(), [])
   useEffect(() => {
+    setSnapshot(undefined)
     if (!source?.canUpload) {
       setPending(undefined)
       activeTransfer.current?.abort()
@@ -86,6 +94,7 @@ function FolderPair({ id, source, remember }: { id: string; source: Source | nul
 
   async function run(work: () => Promise<void>) {
     setBusy(true)
+    setSnapshot(undefined)
     setPending(undefined)
     setError('')
     setStatus('')
@@ -111,21 +120,33 @@ function FolderPair({ id, source, remember }: { id: string; source: Source | nul
       setProgress('')
     }
   })
-  const start = (direction: Direction) => transfer(async options => {
+  const start = (direction: Direction | 'Check') => transfer(async options => {
     if (!pair || !source) return
     const parsed = syncExclusions.safeParse(rules.split(',').map(value => value.trim()).filter(Boolean))
     if (!parsed.success) throw new Error('Use at most 100 exclusions of up to 256 characters each.')
     let current = pair
     if (JSON.stringify(parsed.data) !== JSON.stringify(pair.exclusions ?? [])) {
       current = { ...pair, exclusions: parsed.data, revision: crypto.randomUUID() }
-      await withPairLock(source, pair, () => pairing(source.pairKey, current))
-      setPair(current)
+      if (direction !== 'Check') {
+        await withPairLock(source, pair, () => pairing(source.pairKey, current))
+        setPair(current)
+      }
     }
     const plan = await preview(source, current, direction, options)
     options.signal.throwIfAborted()
-    const job = { direction, pair: current, plan }
-    if (plan.some(row => row.action === 'Download' || row.confirmEmpty)) setPending(job)
-    else await finish(job, options)
+    const rows = plan.filter(visible)
+    if (direction === 'Check') {
+      setSnapshot(rows)
+      if (!rows.length) setStatus('No changes to sync.')
+      return
+    }
+    const changes = selectedChanges(plan, direction)
+    const selected = new Set(changes)
+    const job = { direction, pair: current, changes, remaining: rows.filter(row => !selected.has(row)) }
+    if (changes.some(row => isTransfer(row) && (direction === 'Sync' || row.action === 'Download' || row.confirmEmpty))) {
+      setSnapshot(rows)
+      setPending(job)
+    } else await finish(job, options)
   })
   const reset = () => run(async () => {
     if (!source) return
@@ -154,24 +175,23 @@ function FolderPair({ id, source, remember }: { id: string; source: Source | nul
     setRules('')
     setStatus('Disconnected. All files were kept.')
   })
-  async function finish({ direction, pair, plan }: PendingSync, options: Progress, confirmed = false) {
+  async function finish({ direction, pair, changes, remaining }: PendingSync, options: Progress, confirmed = false) {
     if (!source) return
-    const changes = plan.filter(actionable)
-    const transfers = changes.filter(row => row.action === 'Download' || row.action === 'Upload')
-    const skipped = plan.filter(row => !actionable(row) && row.action !== 'Unchanged')
+    const transfers = changes.filter(isTransfer)
     try {
       const failures = changes.length ? await applySync(source, pair, changes, setPair, { ...options, confirmed }) : []
       const failed = new Set(failures.map(f => f.name))
       const completed = transfers.filter(row => !failed.has(row.name))
       track('drive_sync_completed', {
-        direction, completed: completed.length, failed: failures.length, skipped: skipped.length,
+        direction, completed: completed.length, failed: failures.length, skipped: remaining.filter(row => !isTransfer(row)).length,
         preCloseFailures: failures.filter(failure => failure.preClose).length,
       })
       if (failures.length) setError(`${failures.length} failed. ${failures[0].name} — ${failures[0].reason}`)
-      setStatus(<>
-        {completed.length > 0 && <p>{direction === 'Pull' ? 'Pulled' : 'Pushed'} {counted(completed.length, 'file')}.</p>}
-        {!transfers.length && !skipped.length && !failures.length && 'No changes to sync.'}
-        {skipped.length > 0 && <ChangeList rows={skipped} />}
+      // A failed transfer may already have committed. Don't guess its current state.
+      if (!failures.length) setSnapshot(remaining)
+      if (!transfers.length && !remaining.length) setStatus('No changes to sync.')
+      if (completed.length || failures.length > 1) setStatus(<>
+        {completed.length > 0 && <p>{direction === 'Pull' ? 'Pulled' : direction === 'Push' ? 'Pushed' : 'Synced'} {counted(completed.length, 'file')}.</p>}
         {failures.length > 1 && <details>
           <summary className="cursor-pointer">Show all failures</summary>
           <ul className="max-h-44 overflow-y-auto">{failures.map(f => <li key={f.name}><bdi>{f.name}</bdi> — {f.reason}</li>)}</ul>
@@ -181,11 +201,11 @@ function FolderPair({ id, source, remember }: { id: string; source: Source | nul
       if (!options.signal.aborted) setStatus('Completed changes are kept. Check for incomplete files before retrying.')
       throw cause
     } finally {
-      if (direction === 'Push' && transfers.length) await client.invalidateQueries({ queryKey: ['volume-files', id] })
+      if (transfers.some(row => row.action === 'Upload')) await client.invalidateQueries({ queryKey: ['volume-files', id] })
     }
   }
 
-  return <section className="rounded-xl border bg-background px-3 py-2 space-y-2 text-xs" aria-label="Folder sync">
+  return <section className="[container-type:inline-size] rounded-xl border bg-background px-3 py-2 space-y-1.5 text-xs" aria-label="Folder sync">
     <div className="flex flex-wrap items-center justify-between gap-1">
       <div className="flex items-center gap-1.5 text-sm font-medium">
         <FolderSync className="size-4" /> Folder sync
@@ -198,13 +218,14 @@ function FolderPair({ id, source, remember }: { id: string; source: Source | nul
           <TooltipContent collisionPadding={12} className="max-w-[min(20rem,calc(100vw-2rem))] space-y-2 py-2.5 leading-relaxed">
             {source && <p className="break-words">Google Drive · {source.folder} ({source.account})</p>}
             <p>Up to {syncLimits.files} per side, {syncLimits.fileSize} each and {syncLimits.total} total. Includes {syncLimits.depth}. Google Docs, Sheets and Slides are skipped.</p>
+            <p>Check for changes compares both folders without moving files. Counts show the last check. Every transfer starts with a fresh check.</p>
             <p>Pull updates this folder after confirmation. Files saved in the last 3 seconds are skipped. Deletions and conflicts are never applied.</p>
             <p>Previous versions are saved in {RECOVERY} up to {syncLimits.total} per pairing.</p>
             {source?.canUpload && <p>Push sends all eligible edits to Drive immediately. Check for secrets. Binary files are not scanned.</p>}
           </TooltipContent>
         </Tooltip>
       </div>
-      <div className="flex items-center gap-1">
+      <div className="flex items-center gap-0.5">
         {source && pair && <Popover>
           <PopoverTrigger asChild>
             <Button size="xs" variant="ghost" className="size-7 p-0 text-muted-foreground" aria-label="Folder sync settings" disabled={busy}><SlidersHorizontal /></Button>
@@ -218,9 +239,9 @@ function FolderPair({ id, source, remember }: { id: string; source: Source | nul
             </div>
             <label className="block font-medium">Exclude files and folders
               <input className="my-1 w-full rounded border bg-background p-2 font-normal" value={rules} placeholder="personal, src/tmp, *.log"
-                disabled={busy} onChange={event => { setRules(event.target.value); setStatus(''); setError('') }} />
+                disabled={busy} onChange={event => { setRules(event.target.value); setSnapshot(undefined); setStatus(''); setError('') }} />
             </label>
-            <p className="text-muted-foreground">Separate names, paths or extensions with commas. Saved when you push or pull.</p>
+            <p className="text-muted-foreground">Separate names, paths or extensions with commas. Saved on Push, Pull or Sync all.</p>
             <Button variant="outline" size="xs" disabled={busy} onClick={disconnect}>Disconnect folder</Button>
           </PopoverContent>
         </Popover>}
@@ -228,12 +249,15 @@ function FolderPair({ id, source, remember }: { id: string; source: Source | nul
           : !pair ? <Button variant="soft" size="xs" disabled={busy} onClick={connect}>Sync with this computer</Button>
           : controller ? <Button variant="soft" size="xs" onClick={() => controller.abort()}>Cancel</Button>
           : <>
-            {source?.canUpload && <Button size="xs" variant="outline" disabled={busy} onClick={() => start('Push')}>
-              <ArrowUp className="size-3.5" />Push
-            </Button>}
-            <Button size="xs" variant="soft" disabled={busy} onClick={() => start('Pull')}>
-              <ArrowDown className="size-3.5" />Pull
-            </Button>
+            <Tooltip delayDuration={150}>
+              <TooltipTrigger asChild>
+                <Button size="xs" variant="ghost" className="size-7 p-0 text-muted-foreground" aria-label="Check for changes"
+                  disabled={busy} onClick={() => start('Check')}><RefreshCw /></Button>
+              </TooltipTrigger>
+              <TooltipContent>Check for changes without transferring files</TooltipContent>
+            </Tooltip>
+            {source?.canUpload && <TransferButton direction="Push" count={outgoing} disabled={busy} start={start} />}
+            <TransferButton direction="Pull" count={incoming} disabled={busy} start={start} />
           </>}
       </div>
     </div>
@@ -248,24 +272,46 @@ function FolderPair({ id, source, remember }: { id: string; source: Source | nul
     {controller && <p role="status" className="break-all text-muted-foreground">{progress || 'Preparing…'}</p>}
     {error && <p role="alert" className="text-destructive break-words">{error}</p>}
     {status && <div role="status" className="break-words text-muted-foreground">{status}</div>}
+    {snapshot && snapshot.length > 0 && <ChangeList rows={snapshot}
+      syncAll={source?.canUpload && outgoing && incoming ? () => start('Sync') : undefined} />}
   </section>
 }
 
+function TransferButton({ direction, count, disabled, start }: {
+  direction: 'Push' | 'Pull'; count?: number; disabled: boolean; start: (direction: Direction) => void
+}) {
+  const Icon = direction === 'Push' ? ArrowUp : ArrowDown
+  return <Button size="xs" variant={direction === 'Push' ? 'outline' : 'soft'} className="ml-1 px-2"
+    aria-label={direction} aria-description={count === undefined ? undefined : `${count} files at last check`}
+    title={direction === 'Push' ? 'Push local changes to Drive' : 'Pull changes from Drive'}
+    disabled={disabled} onClick={() => start(direction)}>
+    <Icon /><span className="[@container(max-width:349px)]:hidden">{direction}</span>
+    {count !== undefined && <span className="tabular-nums text-muted-foreground">{count}</span>}
+  </Button>
+}
+
 function SyncConfirmation({ job, confirm, cancel }: { job: PendingSync; confirm: () => void; cancel: () => void }) {
-  const { direction, plan, pair } = job
-  const pulling = direction === 'Pull'
-  const transfers = plan.filter(row => row.action === (pulling ? 'Download' : 'Upload'))
+  const { direction, pair } = job
+  const transfers = job.changes.filter(isTransfer)
+  const downloads = transfers.filter(row => row.action === 'Download').length
+  const uploads = transfers.length - downloads
+  const pulling = downloads > 0
+  const syncing = direction === 'Sync'
   const updates = transfers.filter(row => row.file && row.hash).length
   const empty = transfers.filter(row => row.confirmEmpty)
   const changes = [counted(updates, 'update'), counted(transfers.length - updates, 'new file')].filter(Boolean).join(' and ')
   return <AlertDialog open onOpenChange={open => { if (!open) cancel() }}>
     <AlertDialogContent className="max-h-[90vh] overflow-y-auto">
       <AlertDialogHeader>
-        <AlertDialogTitle>{pulling ? 'Pull changes from Google Drive?' : 'Push empty files to Google Drive?'}</AlertDialogTitle>
+        <AlertDialogTitle>{syncing ? 'Sync with Google Drive?' : pulling ? 'Pull changes from Google Drive?' : 'Push empty files to Google Drive?'}</AlertDialogTitle>
         <AlertDialogDescription asChild>
           <div className="space-y-3">
             <p>
-              {changes} in <bdi>{pulling ? pair.directory.name : 'Google Drive'}</bdi>.
+              {syncing ? <>
+                {uploads > 0 && `Push ${counted(uploads, 'file')} to Google Drive. `}
+                {pulling && <>Pull {counted(downloads, 'file')} into <bdi>{pair.directory.name}</bdi>.</>}
+              </>
+                : <>{changes} in <bdi>{pulling ? pair.directory.name : 'Google Drive'}</bdi>.</>}
               {updates > 0 && ' Previous versions will be backed up automatically.'}
             </p>
             {pulling && <Alert role="note"
@@ -283,7 +329,7 @@ function SyncConfirmation({ job, confirm, cancel }: { job: PendingSync; confirm:
         The following files will be empty after this change.
         <ul className="max-h-32 overflow-y-auto">{empty.map(row => <li className="break-all" key={row.name}><bdi>{row.name}</bdi></li>)}</ul>
       </div>}
-      <ChangeList rows={plan.filter(row => row.action !== 'Unchanged' && row.action !== 'Match' && row.action !== 'Forget')} />
+      <ChangeList rows={[...transfers, ...job.remaining.filter(row => !isTransfer(row))]} confirmation />
       <AlertDialogFooter>
         <AlertDialogCancel>Cancel</AlertDialogCancel>
         <AlertDialogAction onClick={confirm}>{direction} {counted(transfers.length, 'file')}</AlertDialogAction>
@@ -292,51 +338,85 @@ function SyncConfirmation({ job, confirm, cancel }: { job: PendingSync; confirm:
   </AlertDialog>
 }
 
-function ChangeList({ rows }: { rows: SyncPlan }) {
+function counted(count: number, singular: string, plural = singular + 's') {
+  return count && `${count} ${count === 1 ? singular : plural}`
+}
+
+function ChangeList({ rows, syncAll, confirmation }: { rows: SyncPlan; syncAll?: () => void; confirmation?: boolean }) {
   const [expanded, setExpanded] = useState(false)
-  const groups = Map.groupBy(rows, row => row.action)
-  const count = (action: SyncPlan[number]['action']) => groups.get(action)?.length ?? 0
-  const oversized = rows.filter(row => row.oversizedBytes).length
+  const uploads = rows.filter(row => row.action === 'Upload')
+  const downloads = rows.filter(row => row.action === 'Download')
+  const blocked = rows.filter(row => !isTransfer(row))
+  const count = (action: SyncPlan[number]['action']) => blocked.filter(row => row.action === action).length
+  const oversized = blocked.filter(row => row.oversizedBytes).length
   const skipped = count('Skipped') - oversized
   const summary = [
-    count('Recently saved') && `${count('Recently saved')} recently saved`,
-    count('Drive only') && `${count('Drive only')} on Drive`,
-    counted(count('Download'), 'download'),
-    counted(count('Upload'), 'upload'),
+    ...(confirmation ? [counted(uploads.length, 'upload'), counted(downloads.length, 'download')]
+      : [counted(uploads.length + downloads.length, 'change')]),
     counted(count('Conflict'), 'conflict'),
     count('Missing') && `${count('Missing')} missing`,
     count('Local only') && `${count('Local only')} local only`,
+    count('Recently saved') && `${count('Recently saved')} recently saved`,
     skipped && `${skipped} skipped`,
     oversized && `${oversized} over ${syncLimits.fileSize}`,
   ].filter(Boolean).join(' · ')
 
-  return <div className="text-xs">
-    <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}
-      className="flex min-h-7 items-center gap-1 rounded text-left font-medium hover:text-muted-foreground focus-visible:ring-1 focus-visible:ring-ring">
-      <ChevronRight className={`size-3.5 shrink-0 text-muted-foreground transition-transform ${expanded ? 'rotate-90' : ''}`} />
-      <span><span className="sr-only">Sync changes · </span>{summary}</span>
-    </button>
-    <div hidden={!expanded}>
-      <ul className="mt-1 max-h-44 overflow-y-auto divide-y">
-        {rows.map(row => <li key={row.name} className="py-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <bdi className="break-all">{row.name}</bdi>
-            <span className="flex items-center gap-1 shrink-0 text-muted-foreground">
-              {row.action === 'Download' && <ArrowDown className="size-3" />}
-              {row.action === 'Upload' && <ArrowUp className="size-3" />}
-              {row.action}{row.oversizedBytes && ` · over ${syncLimits.fileSize}`}
-            </span>
-          </div>
-          {row.oversizedBytes && <p className="text-muted-foreground">{row.oversizedBytes.toLocaleString('en-US')} bytes</p>}
-        </li>)}
-      </ul>
-      {count('Recently saved') > 0 && <p>Wait a few seconds and pull again.</p>}
-      {skipped > 0 && <p className="text-muted-foreground">Check skipped files for duplicate names, renames, unsupported formats or possible secrets.</p>}
-      {(count('Missing') > 0 || count('Conflict') > 0) && <p className="text-muted-foreground">Resolve conflicts and missing files manually. Both versions are preserved.</p>}
+  return <div className="min-w-0 text-xs">
+    <div className="flex items-center gap-2">
+      <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}
+        className="flex min-h-6 min-w-0 flex-1 items-center gap-1 rounded text-left font-medium text-muted-foreground hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring">
+        <ChevronRight className={`size-3.5 shrink-0 transition-transform ${expanded ? 'rotate-90' : ''}`} />
+        <span><span className="sr-only">Sync changes · </span>{summary}</span>
+      </button>
+      {syncAll && <Button size="xs" variant="link" className="h-6 px-1 text-xs" onClick={syncAll}>Sync all</Button>}
     </div>
+    {expanded && <ul className="mt-1 max-h-64 overflow-y-auto overscroll-contain border-t pt-1">
+      <ChangeGroup title="Outgoing" rows={uploads} icon={ArrowUp} />
+      <ChangeGroup title="Incoming" rows={downloads} icon={ArrowDown} />
+      <ChangeGroup title="Needs attention" rows={blocked} icon={TriangleAlert}>
+        {count('Recently saved') > 0 && <li className="pt-1 text-muted-foreground">Wait a few seconds and pull again.</li>}
+        {skipped > 0 && <li className="pt-1 text-muted-foreground">Check skipped files for duplicate names, renames, unsupported formats or possible secrets.</li>}
+        {(count('Missing') > 0 || count('Conflict') > 0) && <li className="pt-1 text-muted-foreground">Resolve conflicts and missing files manually.</li>}
+      </ChangeGroup>
+    </ul>}
   </div>
 }
 
-function counted(count: number, singular: string, plural = singular + 's') {
-  return count && `${count} ${count === 1 ? singular : plural}`
+function ChangeGroup({ title, rows, icon: Icon, children }: { title: string; rows: SyncPlan; icon: typeof ArrowUp; children?: ReactNode }) {
+  const [open, setOpen] = useState(true)
+  if (!rows.length) return null
+  return <>
+    <li>
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
+        className="flex h-7 w-full items-center gap-1.5 rounded px-1 text-left font-medium hover:bg-muted focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring">
+        <ChevronRight className={`size-3 text-muted-foreground ${open ? 'rotate-90' : ''}`} />
+        <Icon className="size-3.5 text-muted-foreground" />{title}
+        <span className="ml-auto rounded-full bg-muted px-1.5 text-[11px] tabular-nums">{rows.length}</span>
+      </button>
+    </li>
+    {open && rows.map(row => <ChangeRow key={row.name} row={row} />)}
+    {open && children}
+  </>
+}
+
+function ChangeRow({ row }: { row: SyncPlan[number] }) {
+  const { name, action, oversizedBytes } = row
+  const split = name.lastIndexOf('/')
+  const label = name.slice(split + 1)
+  const folder = name.slice(0, Math.max(0, split))
+  const edited = !!row.hash && !!row.file
+  const transfer = isTransfer(row)
+  const status = oversizedBytes ? `Over ${syncLimits.fileSize}` : !transfer ? action : edited ? 'Modified' : 'Added'
+  return <li title={name} className="rounded pl-5 pr-1.5 hover:bg-muted/60">
+    <div className="flex h-6 min-w-0 items-center gap-1.5">
+      <FileTypeIcon filename={label} className="text-muted-foreground" />
+      <bdi className="truncate">{label}</bdi>
+      {folder && <bdi className="min-w-0 max-w-[45%] shrink-[3] truncate text-muted-foreground">{folder}</bdi>}
+      <span title={status} className={`ml-auto shrink-0 text-[11px] font-medium ${!transfer
+        ? 'text-amber-700 dark:text-amber-400' : edited ? 'text-blue-600 dark:text-blue-400' : 'text-emerald-700 dark:text-emerald-400'}`}>
+        {transfer ? <><span aria-hidden="true">{edited ? 'M' : 'A'}</span><span className="sr-only">{status}</span></> : status}
+      </span>
+    </div>
+    {oversizedBytes && <div className="pl-5 text-muted-foreground">{oversizedBytes.toLocaleString('en-US')} bytes</div>}
+  </li>
 }

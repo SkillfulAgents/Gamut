@@ -12,7 +12,7 @@ function action(local?: string, file?: SyncFile, base?: SyncFile, upload = true)
 describe('preview manual Drive sync', () => {
   it('pulls a new external file, updates the original after an edit and settles', () => {
     expect(action(undefined, remote, undefined, false)).toBe('Download')
-    expect(action(undefined, remote, undefined, true)).toBe('Drive only')
+    expect(action(undefined, remote, undefined, true)).toBe('Download')
     expect(action(edit, remote, remote)).toBe('Upload')
     expect(action(change.hash, change, change)).toBe('Unchanged')
     expect(action(remote.hash, change, remote, false)).toBe('Download')
@@ -44,7 +44,7 @@ describe('preview manual Drive sync', () => {
 
 it('pulls inbound revisions when the project has not changed', () => {
   expect(action(remote.hash, change, remote, false)).toBe('Download')
-  expect(action(remote.hash, change, remote, true)).toBe('Drive only')
+  expect(action(remote.hash, change, remote, true)).toBe('Download')
   expect(action(undefined, change, undefined, false)).toBe('Download')
   expect(action(undefined, change, remote)).toBe('Missing')
 })
@@ -120,4 +120,11 @@ it('adopts identical replacements and matching moves, forgetting paths absent on
   expect(planSync([{ name: moved, hash: remote.hash }], [{ name: moved, file: remote }], base, true)
     .map(row => row.action)).toEqual(['Forget', 'Match'])
   expect(planSync([], [{ name: 'moved' }], [{ name: moved, file: remote }], true)[1].action).toBe('Skipped')
+})
+
+it('reports both directions from one listing without counting unsafe or read-only uploads', () => {
+  const local = [{ name: 'a.txt', hash: edit }, { name: 'c.txt', hash: edit }]
+  const drive = [{ name: 'b.txt', file: remote }, { name: 'c.txt', file: { ...change, id: 'other' } }]
+  expect(planSync(local, drive, [], true).map(row => row.action)).toEqual(['Upload', 'Download', 'Conflict'])
+  expect(planSync(local, drive, [], false).map(row => row.action)).toEqual(['Local only', 'Download', 'Conflict'])
 })

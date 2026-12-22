@@ -156,6 +156,11 @@ test('download-only accounts and empty replacements use a single explicit pull d
   await local(drive.remote)
   await click('Pull')
   await expect(panel).toContainText('No changes to sync')
+  await local('Local edit')
+  await click('Check for changes')
+  await expect(panel).toContainText('1 local only')
+  await expect(panel.getByRole('button', { name: 'Sync all' })).toHaveCount(0)
+  await local(drive.remote)
   await settle(page)
   drive.version++
   drive.remote = ''
@@ -173,7 +178,7 @@ test('Push never pulls and empty pushes require confirmation', async ({ page }) 
   drive.exists = true
   drive.remote = 'Original'
   await click('Push')
-  await expect(panel).toContainText('1 on Drive')
+  await expect(panel.getByRole('button', { name: 'Pull', exact: true })).toContainText('1')
   await expect(local()).rejects.toThrow()
   await click('Pull')
   await confirm()
@@ -328,9 +333,14 @@ test('persists exclusions, protects text credentials and transfers nested binary
   await click('Folder sync settings')
   await page.getByRole('textbox', { name: 'Exclude files and folders' }).fill('*.log')
   await page.keyboard.press('Escape')
+  await click('Check for changes')
+  await expect(panel.getByRole('button', { name: 'Push', exact: true })).toContainText('1')
+  await expect(panel).toContainText('1 skipped')
+  expect(uploaded).toEqual([])
   await click('Push')
   await expect(panel).toContainText('Pushed 1')
-  await expect(panel).toContainText('Project/api.ts')
+  await panel.getByRole('button', { name: /Sync changes/ }).click()
+  await expect(panel.getByTitle('Project/api.ts')).toBeVisible()
   await expect(panel).not.toContainText('debug.log')
   expect(uploaded).toEqual(['Project/Movie (图).mp4'])
   await page.reload()
@@ -609,5 +619,132 @@ test('forgetting a path missing on both sides survives reload and allows reusing
   drive.remote = 'Unrelated new project'
   await click('Pull')
   await expect(dialog).toContainText('1 new file')
+  expect(drive.uploads).toBe(0)
+})
+
+test('checking once shows both directions without transferring, then Push and Pull stay independent', async ({ page }) => {
+  const { panel, click, drive, local, dialog, confirm } = await setup(page)
+  drive.exists = true
+  drive.remote = 'From Drive'
+  await page.evaluate(async () => {
+    const root = await (await navigator.storage.getDirectory()).getDirectoryHandle('Laptop')
+    const dir = await root.getDirectoryHandle('Project', { create: true })
+    const writer = await (await dir.getFileHandle('Plan.md', { create: true })).createWritable()
+    await writer.write('Local draft')
+    await writer.close()
+  })
+  const uploads: string[] = []
+  let scans = 0
+  await page.route('**/api/volume-definitions/demo/sync', route => {
+    const header = route.request().headers()['x-gamut-sync']
+    if (!header) {
+      if (route.request().postDataJSON()?.action === 'scan') scans++
+      return route.fallback()
+    }
+    const { name, hash, size } = uploadMetadata(header)
+    uploads.push(name)
+    return route.fulfill({ json: { id: 'plan', size, hash, version: '1' } })
+  })
+  await click('Check for changes')
+  await expect(panel.getByRole('button', { name: 'Push', exact: true })).toContainText('1')
+  await expect(panel.getByRole('button', { name: 'Pull', exact: true })).toContainText('1')
+  expect(scans).toBe(1)
+  await expect(dialog).toBeHidden()
+  await expect(local()).rejects.toThrow()
+  expect(uploads).toEqual([])
+  await expect(panel.getByRole('list')).toBeHidden()
+  await panel.getByRole('button', { name: /Sync changes/ }).click()
+  await expect(panel.getByTitle('Project/Plan.md')).toContainText('Added')
+  await panel.getByRole('button', { name: /Outgoing/ }).click()
+  await expect(panel.getByTitle('Project/Plan.md')).toBeHidden()
+  await expect(panel.getByRole('list')).toContainText('Brief.txt')
+  await expect(panel.getByRole('button', { name: 'Sync all' })).toBeVisible()
+  await click('Pull')
+  await expect(dialog).not.toContainText('Plan.md')
+  await confirm()
+  await expect(panel).toContainText('Pulled 1')
+  expect(uploads).toEqual([])
+  expect(await local()).toBe('From Drive')
+  await expect(panel.getByRole('button', { name: 'Push', exact: true })).toContainText('1')
+  await click('Push')
+  await expect(panel).toContainText('Pushed 1')
+  expect(uploads).toEqual(['Project/Plan.md'])
+  expect(scans).toBe(3)
+})
+
+test('Sync all confirms once and backs up mixed replacements on their respective sides', async ({ page }) => {
+  const { panel, click, drive, local, dialog } = await setup(page)
+  drive.exists = true
+  drive.remote = 'Old brief'
+  await local(drive.remote)
+  const write = (text: string) => page.evaluate(async text => {
+    const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('Laptop')
+    const file = await dir.getFileHandle('Plan.md', { create: true })
+    const stream = await file.createWritable()
+    await stream.write(text)
+    await stream.close()
+  }, text)
+  await write('Old plan')
+  const entry = (name: string, id: string, text: string) => ({
+    name, file: { id, version: '1', size: text.length, hash: createHash('sha256').update(text).digest('hex') },
+  })
+  let plan = 'Old plan'
+  await page.route('**/api/volume-definitions/demo/sync', route => {
+    const header = route.request().headers()['x-gamut-sync']
+    if (header) {
+      expect(uploadMetadata(header).name).toBe('Plan.md')
+      plan = route.request().postDataBuffer()!.toString()
+      return route.fulfill({ json: entry('Plan.md', 'plan', plan).file })
+    }
+    const input = route.request().postDataJSON()
+    if (input.action === 'scan') return route.fulfill({ json: [entry('Brief.txt', 'original', drive.remote), entry('Plan.md', 'plan', plan)] })
+    if (input.name === 'Plan.md') return route.fulfill({ body: plan, contentType: 'application/octet-stream' })
+    return route.fallback()
+  })
+  await click('Pull')
+  await expect(panel).toContainText('No changes to sync')
+  await write('Edited plan')
+  drive.remote = 'Edited brief'
+  await settle(page)
+  await click('Check for changes')
+  await click('Sync all')
+  await expect(dialog.getByRole('note')).toContainText('Save and close')
+  await expect(dialog).toContainText('Push 1 file to Google Drive.')
+  await expect(dialog).toContainText('Pull 1 file into Laptop.')
+  await expect(dialog).toContainText('1 upload')
+  await expect(dialog).toContainText('1 download')
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  expect(plan).toBe('Old plan')
+  expect(await local()).toBe('Old brief')
+  await click('Sync all')
+  await dialog.getByRole('button', { name: 'Sync 2 files' }).click()
+  await expect(panel).toContainText('Synced 2 files')
+  expect(await local()).toBe('Edited brief')
+  expect(plan).toBe('Edited plan')
+  const copies = await backups(page)
+  expect(Object.entries(copies)).toEqual(expect.arrayContaining([
+    [expect.stringMatching(/Local\/.*\/Brief.txt$/), 'Old brief'],
+    [expect.stringMatching(/Drive\/.*\/Plan.md$/), 'Old plan'],
+  ]))
+})
+
+test('a local edit after checking turns a pending pull into a conflict', async ({ page }) => {
+  const { panel, click, drive, local, dialog } = await setup(page)
+  drive.exists = true
+  drive.remote = 'Draft'
+  await local(drive.remote)
+  await click('Push')
+  await expect(panel).toContainText('No changes to sync')
+  await settle(page)
+  drive.remote = 'Agent edit'
+  drive.version++
+  await click('Check for changes')
+  await expect(panel.getByRole('button', { name: 'Pull', exact: true })).toContainText('1')
+  await local('Local edit')
+  await click('Pull')
+  await expect(panel).toContainText('1 conflict')
+  await expect(dialog).toBeHidden()
+  expect(await local()).toBe('Local edit')
+  expect(drive.remote).toBe('Agent edit')
   expect(drive.uploads).toBe(0)
 })

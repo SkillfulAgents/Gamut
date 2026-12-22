@@ -68,16 +68,16 @@ export type SyncRequest = z.infer<typeof syncRequest> | z.infer<typeof syncUploa
 export interface LocalEntry { name: string; hash?: string; size?: number; recent?: boolean; oversizedBytes?: number }
 export interface Baseline { name: string; file: SyncFile }
 
-function decide(local: string | undefined, remote: SyncFile | undefined, base: SyncFile | undefined, upload: boolean) {
+function decide(local: string | undefined, remote: SyncFile | undefined, base: SyncFile | undefined, canUpload: boolean) {
   if (base && (!local || !remote)) return 'Missing'
   if (local && local === remote?.hash) return base?.hash === local && base.id === remote.id ? 'Unchanged' : 'Match'
   if (base && remote?.id !== base.id) return 'Conflict'
   if (local && remote && local !== base?.hash && remote.hash !== base?.hash) return 'Conflict'
-  if (!local || local === base?.hash) return upload ? 'Drive only' : 'Download'
-  return upload ? 'Upload' : 'Local only'
+  if (!local || local === base?.hash) return 'Download'
+  return canUpload ? 'Upload' : 'Local only'
 }
 
-export function planSync(local: LocalEntry[], remote: z.infer<typeof syncListing>, baseline: Baseline[], upload: boolean) {
+export function planSync(local: LocalEntry[], remote: z.infer<typeof syncListing>, baseline: Baseline[], canUpload: boolean) {
   const here = Map.groupBy(local, entry => entry.name)
   const there = Map.groupBy(remote, entry => entry.name)
   const previous = new Map(baseline.map(item => [item.name, item.file]))
@@ -122,7 +122,7 @@ export function planSync(local: LocalEntry[], remote: z.infer<typeof syncListing
       (hash && !file && !base && missingHashes.has(hash)) ||
       (file && paths.has(file.id) && paths.get(file.id) !== name) ||
       parts.some((_, i) => ambiguous.has(parts.slice(0, i + 1).join('/')))
-    const decision = unsafe ? 'Skipped' : retired.has(name) ? 'Forget' : decide(hash, file, base, upload)
+    const decision = unsafe ? 'Skipped' : retired.has(name) ? 'Forget' : decide(hash, file, base, canUpload)
     const action = decision === 'Download' && left[0]?.recent ? 'Recently saved' : decision
     const confirmEmpty = (action === 'Upload' && hash === EMPTY_HASH && !!file) ||
       (action === 'Download' && file?.hash === EMPTY_HASH && !!hash)

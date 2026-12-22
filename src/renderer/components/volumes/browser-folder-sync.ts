@@ -11,7 +11,7 @@ import {
 const binary = new Set(binaryExtensions)
 
 interface Directory extends FileSystemDirectoryHandle {
-  requestPermission(options: { mode: 'readwrite' }): Promise<PermissionState>
+  requestPermission(options: { mode: 'read' | 'readwrite' }): Promise<PermissionState>
 }
 
 const pairingSchema = z.strictObject({
@@ -147,13 +147,21 @@ async function assertAbsent(root: FileSystemDirectoryHandle, name: string) {
 // A quiet period catches recent saves, not open editors or pending writes.
 const recentlySaved = (file: File) => Date.now() - file.lastModified < 3000
 
-export type Direction = 'Push' | 'Pull'
+export type Direction = 'Push' | 'Pull' | 'Sync'
 
-export async function preview(source: Source, pair: Pairing, direction: Direction, operation: Operation = {}) {
-  const upload = direction === 'Push'
-  if (upload && !source.canUpload) throw new Error('This connection is download only.')
+// Scan once for both counts. Only pass the requested subset to applySync.
+export function selectedChanges(plan: SyncPlan, direction: Direction) {
+  return plan.filter(row => {
+    if (row.action === 'Upload') return direction !== 'Pull'
+    if (row.action === 'Download') return direction !== 'Push'
+    return row.action === 'Match' || row.action === 'Forget'
+  })
+}
+
+export async function preview(source: Source, pair: Pairing, direction: Direction | 'Check', operation: Operation = {}) {
+  if ((direction === 'Push' || direction === 'Sync') && !source.canUpload) throw new Error('This connection is download only.')
   const { signal, progress } = operation
-  if (await pair.directory.requestPermission({ mode: 'readwrite' }) !== 'granted') throw new Error('Allow access to the local folder to sync.')
+  if (await pair.directory.requestPermission({ mode: direction === 'Check' ? 'read' : 'readwrite' }) !== 'granted') throw new Error('Allow access to the local folder to sync.')
   const rules = pair.exclusions ?? []
   progress?.('Listing Google Drive…')
   const remote = syncListing.parse(await request(source.url, { key: source.key, action: 'scan', exclusions: rules }, signal))
@@ -177,7 +185,7 @@ export async function preview(source: Source, pair: Pairing, direction: Directio
     if (total > SYNC_TOTAL) throw exceeds(syncLimits.total)
     const original = tracked.get(name)?.file
     const current = byName.get(name)
-    const candidate = upload && data && data.hash !== current?.hash &&
+    const candidate = source.canUpload && data && data.hash !== current?.hash &&
       (original ? current?.id === original.id && current.hash === original.hash : !byName.has(name))
     const extension = name.split('.').at(-1)!.toLowerCase()
     const skip = candidate && !(name.includes('.') && binary.has(extension)) && sensitive(data.bytes)
@@ -198,21 +206,26 @@ export async function preview(source: Source, pair: Pairing, direction: Directio
   }
   await visit(pair.directory, '', 0)
   signal?.throwIfAborted()
-  const plan = planSync(local, remote, baseline, upload)
-  const transfers = plan.filter(row => row.action === (upload ? 'Upload' : 'Download'))
-  const creates = transfers.filter(row => upload ? !row.file : !row.hash)
-  if ((upload ? remote.length : local.length) + creates.length > SYNC_LIMIT) {
-    throw new Error(`These changes would exceed ${syncLimits.files}. Exclude more files.`)
+  const plan = planSync(local, remote, baseline, source.canUpload)
+  if (direction === 'Check') return plan
+  const selected = selectedChanges(plan, direction)
+  checkPairCapacity(pair, selected)
+  for (const action of ['Upload', 'Download'] as const) {
+    const upload = action === 'Upload'
+    const transfers = selected.filter(row => row.action === action)
+    const creates = transfers.filter(row => upload ? !row.file : !row.hash)
+    if ((upload ? remote.length : local.length) + creates.length > SYNC_LIMIT) {
+      throw new Error(`These changes would exceed ${syncLimits.files}. Exclude more files.`)
+    }
+    // A shrinking replacement can fail independently. Never count on it to free space.
+    const growth = transfers.reduce((sum, row) => {
+      const delta = (row.localSize ?? 0) - (row.file?.size ?? 0)
+      return sum + Math.max(0, upload ? delta : -delta)
+    }, 0)
+    if ((upload ? remoteBytes : total) + growth > SYNC_TOTAL) {
+      throw new Error(`These changes would exceed ${syncLimits.total}. Exclude more files.`)
+    }
   }
-  // A shrinking replacement can fail independently. Never count on it to free space.
-  const growth = transfers.reduce((sum, row) => {
-    const delta = (row.localSize ?? 0) - (row.file?.size ?? 0)
-    return sum + Math.max(0, upload ? delta : -delta)
-  }, 0)
-  if ((upload ? remoteBytes : total) + growth > SYNC_TOTAL) {
-    throw new Error(`These changes would exceed ${syncLimits.total}. Exclude more files.`)
-  }
-  checkPairCapacity(pair, plan)
   return plan
 }
 
@@ -285,7 +298,7 @@ async function newBatch(root: FileSystemDirectoryHandle) {
 }
 
 // A fresh batch preserves earlier backups if a replacement fails or the user retries.
-async function recoveryStore(pair: Pairing, side: 'Drive' | 'Local') {
+async function recoveryStore(pair: Pairing, changes: SyncPlan) {
   const root = await pair.directory.getDirectoryHandle(RECOVERY, { create: true })
   const folder = await root.getDirectoryHandle(pair.recoveryId, { create: true })
   let used = 0
@@ -297,8 +310,16 @@ async function recoveryStore(pair: Pairing, side: 'Drive' | 'Local') {
     }
   }
   await measure(folder, 0)
-  const batch = await newBatch(await folder.getDirectoryHandle(side, { create: true }))
-  return async (name: string, bytes: ArrayBuffer, digest: string, signal?: AbortSignal) => {
+  // Mixed transfers share one quota, but keep each original on its own side.
+  const batches = new Map<string, FileSystemDirectoryHandle>()
+  for (const row of changes) {
+    if (!row.hash || !row.file || (row.action !== 'Upload' && row.action !== 'Download')) continue
+    const side = row.action === 'Upload' ? 'Drive' : 'Local'
+    if (!batches.has(side)) batches.set(side, await newBatch(await folder.getDirectoryHandle(side, { create: true })))
+  }
+  return async (side: 'Drive' | 'Local', name: string, bytes: ArrayBuffer, digest: string, signal?: AbortSignal) => {
+    const batch = batches.get(side)
+    if (!batch) throw stale()
     if (used + bytes.byteLength > SYNC_TOTAL) throw new Error(`Recovery would exceed ${syncLimits.total}. Move older backups out of Gamut recovery and retry.`)
     // Reserve before awaiting the other concurrent transfer.
     used += bytes.byteLength
@@ -325,7 +346,7 @@ async function transfer(source: Source, pair: Pairing, item: SyncPlan[number],
     const bytes = await fetchBytes(source, name, expected, signal)
     if (local) {
       if (!backup) throw stale()
-      await backup(name, local.bytes, local.hash, signal)
+      await backup('Local', name, local.bytes, local.hash, signal)
     }
     await writeLocal(directory, name, bytes, expected.hash, local?.hash, signal)
     return expected
@@ -335,7 +356,7 @@ async function transfer(source: Source, pair: Pairing, item: SyncPlan[number],
   if (expected) {
     if (!backup) throw stale()
     const bytes = await fetchBytes(source, name, expected, signal)
-    await backup(name, bytes, expected.hash, signal)
+    await backup('Drive', name, bytes, expected.hash, signal)
     await checkedLocal(directory, name, local.hash)
   }
   signal?.throwIfAborted()
@@ -345,7 +366,7 @@ async function transfer(source: Source, pair: Pairing, item: SyncPlan[number],
   return stored
 }
 
-export function actionable(item: SyncPlan[number]) {
+function actionable(item: SyncPlan[number]) {
   return ['Upload', 'Download', 'Match', 'Forget'].includes(item.action)
 }
 
@@ -368,7 +389,7 @@ export async function applySync(source: Source, pair: Pairing, plan: SyncPlan, s
     for (const row of plan) if (row.action === 'Forget') baseline.delete(row.name)
     const changes = plan.filter(row => actionable(row) && row.action !== 'Forget')
     const replacing = changes.some(row => row.action !== 'Match' && row.hash && row.file)
-    const backup = replacing ? await recoveryStore(pair, changes.some(row => row.action === 'Download') ? 'Local' : 'Drive') : undefined
+    const backup = replacing ? await recoveryStore(pair, changes) : undefined
     const failures: { name: string; reason: string; preClose: boolean }[] = []
     // Wait for both in-flight requests even on failure. Checkpoint successes
     // serially so an interrupted sibling cannot lose a verified result.
