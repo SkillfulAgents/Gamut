@@ -114,7 +114,7 @@ app.use('*', cors({
   // not-ready marker (relayed by cloud-proxy.ts) is only readable if exposed here.
   // So is a workspace file's ETag, which an open preview polls for changes.
   // And the MCP endpoint's OAuth challenge, which browser-based MCP clients read cross-origin.
-  exposeHeaders: [WORKSPACE_UNAVAILABLE_HEADER, 'ETag', 'WWW-Authenticate'],
+  exposeHeaders: [WORKSPACE_UNAVAILABLE_HEADER, 'ETag', 'X-File-Editable', 'WWW-Authenticate'],
 }))
 
 // Uncacheable unless a route opts in — see the middleware for why an absent

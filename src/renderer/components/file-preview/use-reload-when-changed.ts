@@ -7,7 +7,7 @@ import { describeWorkspaceFile, type WorkspaceFile } from '@renderer/lib/workspa
 /** How often the open file is checked. Each check is one HEAD, which stats the file and opens nothing. */
 export const CHANGE_CHECK_INTERVAL_MS = 2_000
 
-const revisionKey = (apiPath: string | null) => ['file-revision', apiPath]
+export const revisionKey = (apiPath: string | null) => ['file-revision', apiPath]
 
 /**
  * Reloads the drawer's open file when it changes, whoever changed it: the
@@ -20,7 +20,7 @@ const revisionKey = (apiPath: string | null) => ['file-revision', apiPath]
 export function useReloadWhenChanged(file: WorkspaceFile | null): void {
   const { reloadIfChanged } = useFilePreview()
   const apiPath = file?.reloadsInPlace ? file.apiPath : null
-  const { data: revision } = useQuery({
+  const { data: revision, dataUpdatedAt } = useQuery({
     queryKey: revisionKey(apiPath),
     queryFn: async () => {
       const res = await apiFetch(apiPath as string, { method: 'HEAD' })
@@ -35,7 +35,7 @@ export function useReloadWhenChanged(file: WorkspaceFile | null): void {
   const agentSlug = file?.agentSlug
   useEffect(() => {
     if (apiPath && path && agentSlug && revision) reloadIfChanged(path, agentSlug, revision)
-  }, [apiPath, path, agentSlug, revision, reloadIfChanged])
+  }, [apiPath, path, agentSlug, revision, dataUpdatedAt, reloadIfChanged])
 }
 
 /**

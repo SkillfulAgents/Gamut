@@ -185,6 +185,11 @@ describe('cloud proxy forwarding', () => {
     expect(forwardedInit().headers.get('authorization')).toBe('Bearer deployment-token')
   })
 
+  it('forwards the version a file save depends on', async () => {
+    await call('/api/agents/a/files/report.md', { method: 'PUT', headers: { 'if-match': '"123"' } })
+    expect(forwardedInit().headers.get('if-match')).toBe('"123"')
+  })
+
   it('forwards the headers a stream resume and a range request depend on', async () => {
     await call('/api/agents/x/files/clip.mp4', {
       headers: { 'last-event-id': '42', range: 'bytes=0-1023', accept: 'video/mp4' },

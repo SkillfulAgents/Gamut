@@ -15,6 +15,7 @@ export interface TextAnchor {
 export interface TextSurface {
   /** Blocks inside it carry `data-comment-lines="start-end"`. */
   blocks: RefObject<HTMLElement | null>
+  overlay?: boolean
 }
 
 const MARK = '[data-comment-lines]'
@@ -121,7 +122,12 @@ export const textKind: AnchorKindSpec<TextAnchor, TextSurface> = {
   },
   locate: (surface, { lines }) => {
     const first = lines && blocksOf(surface, lines)[0]
-    return first ? [{ host: first, x: 100, y: 0 }] : []
+    if (!first) return []
+    const host = surface.blocks.current
+    if (!surface.overlay || !host) return [{ host: first, x: 100, y: 0 }]
+    const rect = first.getBoundingClientRect()
+    const root = host.getBoundingClientRect()
+    return [{ host, x: 100 * (rect.right - root.left) / (root.width || 1), y: 100 * (rect.top - root.top) / (root.height || 1) }]
   },
   Marker: TextMarker,
 }

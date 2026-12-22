@@ -1,7 +1,7 @@
 import { SessionTrayProvider, useRequiredTray, useTrayState } from './session-tray-context'
 import { getPreviewTabKey, getWorkspaceFileKey } from '@renderer/lib/preview-tab-key'
 export { getPreviewTabKey, getWorkspaceFileKey } from '@renderer/lib/preview-tab-key'
-import { createContext, useContext, useCallback, useEffect, useMemo, type ReactNode } from 'react'
+import { createContext, useContext, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { z } from 'zod'
 import { getPathName, toWorkspaceAbsolutePath } from '@shared/lib/utils/workspace-path'
 import { useRouteLocation } from '@renderer/router/use-route-location'
@@ -9,7 +9,14 @@ import { nextFileVersion, type PreviewFileTab, type PreviewFolderTab } from '@re
 import type { CommentAnchor } from '@renderer/components/file-preview/comments/kinds'
 import { RELOADING_EVENT } from '@renderer/lib/lazy-with-reload'
 import { useSessionTurn } from '@renderer/lib/session-turns'
-import { reconcileEdits, type FileEdits } from '@renderer/components/file-preview/file-edits'
+import { useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { useBlocker } from '@tanstack/react-router'
+import { apiFetch } from '@renderer/lib/api'
+import { isRetryableRequestError, readHttpError } from '@renderer/lib/http-error'
+import { getAgentFileApiPath } from '@renderer/lib/workspace-file-url'
+import { revisionKey } from '@renderer/components/file-preview/use-reload-when-changed'
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@renderer/components/ui/alert-dialog'
+import { savedEdits, reconcileEdits, type FileEdits } from '@renderer/components/file-preview/file-edits'
 import { AgentFileOpenerContext, type AgentFileOpener } from './agent-file-opener-context'
 
 /**
@@ -22,11 +29,133 @@ import { AgentFileOpenerContext, type AgentFileOpener } from './agent-file-opene
 const previewSourceSchema = z.object({ inlineUrl: z.string(), downloadUrl: z.string().optional() })
 export type PreviewSource = z.infer<typeof previewSourceSchema>
 
+class MarkdownDraft {
+  private timer?: number
+  private running?: Promise<void>
+  private pending?: () => string
+  error?: Error
+  conflict?: string
+  readonly initialTag: string
+
+  constructor(public text: string, public etag: string, private apiPath: string, private url: string,
+    private client: QueryClient, private update: (action?: 'saved' | 'reload') => void) {
+    this.initialTag = etag
+  }
+
+  get dirty() { return !!(this.pending || this.running || this.error || this.conflict) }
+
+  change(read: () => string) {
+    const notify = !this.pending
+    let cached: string | undefined
+    this.pending = () => cached ??= read()
+    window.clearTimeout(this.timer)
+    if (!this.conflict && (!this.error || isRetryableRequestError(this.error))) {
+      this.timer = window.setTimeout(() => void this.flush(), 600)
+    }
+    if (notify) this.update()
+  }
+
+  external(revision: string) {
+    if (this.running || this.conflict || revision === this.etag) return false
+    this.conflict = revision
+    window.clearTimeout(this.timer)
+    return true
+  }
+
+  discard() {
+    window.clearTimeout(this.timer)
+    this.pending = undefined
+    this.conflict = undefined
+    this.error = undefined
+    this.update('reload')
+  }
+
+  keepMine() {
+    if (!this.conflict || this.running) return
+    this.etag = this.conflict
+    this.conflict = undefined
+    this.error = undefined
+    this.update()
+    void this.flush()
+  }
+
+  async flush() {
+    window.clearTimeout(this.timer)
+    while (this.running) await this.running
+    if (!this.pending || this.conflict || (this.error && !isRetryableRequestError(this.error))) return
+    this.running = this.save(this.pending).finally(() => {
+      this.running = undefined
+      this.update()
+      void this.client.invalidateQueries({ queryKey: revisionKey(this.apiPath) })
+    })
+    await this.running
+  }
+
+  private async save(read: () => string) {
+    try {
+      const text = read()
+      const res = await apiFetch(this.apiPath, { method: 'PUT', body: text, headers: { 'If-Match': this.etag } })
+      const tag = res.headers.get('etag')
+      if (res.status === 412 && tag) {
+        this.conflict = tag
+        return
+      }
+      if (!res.ok) throw await readHttpError(res, 'Failed to save the file')
+      if (!tag) throw new Error('Missing file version')
+      this.text = text
+      this.etag = tag
+      this.error = undefined
+      if (read === this.pending) this.pending = undefined
+      const queryKey = ['file-content', this.url]
+      await this.client.cancelQueries({ queryKey })
+      this.client.setQueryData(queryKey, { text, etag: tag, editable: true, truncated: false })
+      this.client.setQueryData(revisionKey(this.apiPath), tag)
+      this.update('saved')
+    } catch (error) {
+      this.error = error instanceof Error ? error : new Error('Failed to save the file')
+    }
+  }
+
+  resume() { return this.pending?.() ?? this.text }
+}
+
+export function useMarkdownDraft(filePath: string, agentSlug: string, url: string, text: string, etag: string, existing?: MarkdownDraft) {
+  const tray = useRequiredTray()
+  const client = useQueryClient()
+  const [draft] = useState(() => {
+    if (existing) return existing
+    const created = new MarkdownDraft(text, etag, getAgentFileApiPath(agentSlug, filePath), url, client, action => {
+      tray.mapFiles(tab => {
+        if (tab.kind !== 'file' || tab.filePath !== filePath || tab.agentSlug !== agentSlug) return tab
+        if (action === 'reload') return { ...tab, draft: undefined, revision: undefined, version: nextFileVersion() }
+        const edits = action === 'saved' && tab.edits ? savedEdits(created.text) : tab.edits
+        return { ...tab, draft: created, revision: created.etag, edits }
+      })
+    })
+    return created
+  })
+  useEffect(() => {
+    tray.mapFiles(tab => tab.kind === 'file' && tab.filePath === filePath && tab.agentSlug === agentSlug && !tab.draft?.dirty
+      ? { ...tab, draft, revision: draft.etag } : tab)
+    return () => {
+      draft.resume()
+      void draft.flush()
+    }
+  }, [draft, tray, filePath, agentSlug])
+  return draft
+}
+
+function DraftBlocker({ finish }: { finish: () => Promise<boolean> }) {
+  useBlocker({ shouldBlockFn: async () => !await finish(), enableBeforeUnload: true })
+  return null
+}
+
 export interface FileTab extends PreviewFileTab {
   agentSlug: string
   source?: PreviewSource
   /** The file's ETag when this tab last loaded it, once the drawer has asked. */
   revision?: string
+  draft?: MarkdownDraft
   /** What changed in it since the last turn that changed it, for markdown tabs in a session. */
   edits?: FileEdits
 }
@@ -70,6 +199,7 @@ interface FilePreviewContextType {
   removeFilePath: (filePath: string, agentSlug: string) => void
   renameDirectoryPath: (oldPath: string, newPath: string, agentSlug: string) => void
   removeDirectoryPath: (directoryPath: string, agentSlug: string) => void
+  finishDrafts: (path?: string, agentSlug?: string) => Promise<boolean>
   closeTab: (tabKey: string) => void
   setActiveTab: (index: number) => void
   setPdfPage: (filePath: string, agentSlug: string, page: number) => void
@@ -190,7 +320,7 @@ function FilePreviewState({ children, sessionId, sessionAgentSlug, commentsEnabl
     openTab({
       kind: 'file', filePath: path, agentSlug, displayName: getDisplayName(path),
       description, version, pdfPage: 1, source,
-    }, existing => ({ ...existing, version, source }))
+    }, existing => existing.kind === 'file' && existing.draft?.dirty ? existing : { ...existing, version, source, draft: undefined })
   }, [openTab])
 
   // A stale tab reloads itself when a view's files are gone after an upgrade. The file it
@@ -275,9 +405,27 @@ function FilePreviewState({ children, sessionId, sessionAgentSlug, commentsEnabl
     })
   }, [mapFiles, setComments])
 
-  const closeTab = useCallback((tabKey: string) => {
+  const [confirmDiscard, setConfirmDiscard] = useState<((answer: boolean) => void) | null>(null)
+  const finishDrafts = useCallback(async (path?: string, agentSlug?: string) => {
+    const drafts = tray.snapshot().tabs.flatMap(tab => {
+      if (tab.kind !== 'file' || tab.file.kind !== 'file' || !tab.file.draft?.dirty) return []
+      if (path && (tab.file.agentSlug !== agentSlug || !isPathAtOrBelow(previewPath(path), tab.file.filePath))) return []
+      return [tab.file.draft]
+    })
+    await Promise.all(drafts.map(async draft => {
+      do { await draft.flush() } while (draft.dirty && !draft.error && !draft.conflict)
+    }))
+    const unsaved = drafts.filter(draft => draft.dirty)
+    if (!unsaved.length) return true
+    if (!await new Promise<boolean>(resolve => setConfirmDiscard(() => resolve))) return false
+    unsaved.forEach(draft => draft.discard())
+    return true
+  }, [tray])
+
+  const closeTab = useCallback(async (tabKey: string) => {
     const closed = tray.snapshot().tabs.find(tab => tab.key === tabKey)
     if (closed?.kind !== 'file' || (closed.file.kind === 'folder' && closed.file.closable === false)) return
+    if (closed.file.kind === 'file' && closed.file.draft?.dirty && !await finishDrafts(closed.file.filePath, closed.file.agentSlug)) return
     tray.close(tabKey)
     if (closed.file.kind === 'file') {
       const key = getWorkspaceFileKey(closed.file.agentSlug, closed.file.filePath)
@@ -288,7 +436,7 @@ function FilePreviewState({ children, sessionId, sessionAgentSlug, commentsEnabl
         return next
       })
     }
-  }, [tray, setComments])
+  }, [tray, setComments, finishDrafts])
 
   const removeFilePath = useCallback((name: string, agentSlug: string) => {
     const filePath = previewPath(name)
@@ -395,7 +543,8 @@ function FilePreviewState({ children, sessionId, sessionAgentSlug, commentsEnabl
     const version = nextFileVersion()
     mapFiles(tab => {
       if (tab.kind !== 'file' || tab.agentSlug !== agentSlug || tab.filePath !== path || tab.revision === revision) return tab
-      return tab.revision === undefined ? { ...tab, revision } : { ...tab, revision, version }
+      if (tab.draft?.dirty) return tab.draft.external(revision) ? { ...tab } : tab
+      return tab.revision === undefined ? { ...tab, revision } : { ...tab, revision, version, draft: undefined }
     })
   }, [mapFiles])
 
@@ -482,6 +631,7 @@ function FilePreviewState({ children, sessionId, sessionAgentSlug, commentsEnabl
     removeFilePath,
     renameDirectoryPath,
     removeDirectoryPath,
+    finishDrafts,
     closeTab,
     setActiveTab,
     setPdfPage,
@@ -494,7 +644,7 @@ function FilePreviewState({ children, sessionId, sessionAgentSlug, commentsEnabl
     addComment,
     removeComment,
     clearComments,
-  }), [openTabs, activeTabIndex, comments, isOpen, commentsEnabled, openFile, openFolder, toggleFolder, setFolderQuery, selectFolderEntry, renameFilePath, removeFilePath, renameDirectoryPath, removeDirectoryPath, closeTab, setActiveTab, setPdfPage, reloadIfChanged, setShowEdits, editsFor, recordShownText, close, commentsFor, addComment, removeComment, clearComments])
+  }), [openTabs, activeTabIndex, comments, isOpen, commentsEnabled, openFile, openFolder, toggleFolder, setFolderQuery, selectFolderEntry, renameFilePath, removeFilePath, renameDirectoryPath, removeDirectoryPath, finishDrafts, closeTab, setActiveTab, setPdfPage, reloadIfChanged, setShowEdits, editsFor, recordShownText, close, commentsFor, addComment, removeComment, clearComments])
 
   const opener = useMemo<AgentFileOpener>(() => ({ openFile, openFolder }), [openFile, openFolder])
 
@@ -502,6 +652,23 @@ function FilePreviewState({ children, sessionId, sessionAgentSlug, commentsEnabl
     <FilePreviewContext.Provider value={value}>
       <AgentFileOpenerContext.Provider value={opener}>
         {children}
+        {openTabs.some(tab => tab.kind === 'file' && tab.draft?.dirty) && <DraftBlocker finish={finishDrafts} />}
+        {confirmDiscard && (
+          <AlertDialog open onOpenChange={open => {
+            if (!open) { confirmDiscard(false); setConfirmDiscard(null) }
+          }}>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>Discard unsaved changes?</AlertDialogTitle>
+                <AlertDialogDescription>Some Markdown changes could not be saved.</AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Keep editing</AlertDialogCancel>
+                <AlertDialogAction onClick={() => confirmDiscard(true)}>Discard</AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
+        )}
       </AgentFileOpenerContext.Provider>
     </FilePreviewContext.Provider>
   )

@@ -23,6 +23,8 @@ import { searchInviteCandidates } from '@shared/lib/team-directory/invite-candid
 import { DirectoryInviteError, inviteDirectoryPerson, notifyInvitedUser } from '@shared/lib/team-directory/invited-users'
 import { directoryRefSchema } from '@shared/lib/team-directory/candidate-schema'
 import { getAgentsWaitingOnSessions, getSessionRosters } from '@shared/lib/services/session-participants-service'
+import { serializeByKey } from '@shared/lib/utils/keyed-queue'
+import { editableMarkdownPath } from '@shared/lib/utils/editable-markdown-path'
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { streamSSE } from 'hono/streaming'
@@ -7414,39 +7416,87 @@ async function renderHeicPreview(actor: AgentOperations, resolvedPath: string, s
 /** The Sec-Fetch-Dest values whose inline workspace file the browser may keep and revalidate. */
 const REVALIDATED_FETCH_DESTS: ReadonlySet<string> = new Set(['video', 'audio'])
 
+function fileETag(stat: FileStat) {
+  return `"${stat.mtimeMs}-${stat.size}${stat.birthtimeMs ? `-${stat.birthtimeMs}` : ''}"`
+}
+
+async function workspaceFile(c: Context) {
+  // Extract file path from URL - wildcard param can be unreliable in sub-routers.
+  // The prefix must use the RAW :id route param (the display slug as it appears in
+  // the URL), NOT the resolved canonical agentSlug — otherwise startsWith() fails on
+  // a display-slug route and the path comes back empty (400). The resolved id is
+  // only for locating the workspace dir below.
+  let filePath: string
+  try {
+    const urlPath = new URL(c.req.url).pathname
+    const filesPrefix = `/api/agents/${c.req.param('id')}/files/`
+    filePath = urlPath.startsWith(filesPrefix) ? decodeURIComponent(urlPath.slice(filesPrefix.length)) : ''
+  } catch {
+    return c.json({ error: 'Invalid path' }, 400)
+  }
+
+  if (!filePath) {
+    return c.json({ error: 'File path is required' }, 400)
+  }
+
+  // Security: lexical containment is the actor's; a path that would leave
+  // the workspace fails as a WorkspaceFileError, answered as 400 in the
+  // catch below. The file is then served by its real location, as it
+  // always was: a link is followed only while it stays inside the
+  // workspace, and one that leaves it is the same 400.
+  const workspacePath = normalizeWorkspacePath(filePath)
+  // Members see secret names on the Secrets page; only an owner reads the values.
+  if (isSecretsDocumentPath(workspacePath) && getAuthorizedAgentRole(c) !== 'owner') return c.json({ error: SECRETS_FILE_OWNER_ONLY }, 403)
+  const actor = getResolvedAgent(c)
+  const resolved = await actor.files.resolve(workspacePath)
+  const stat = resolved === null ? null : await actor.files.stat(resolved)
+  if (resolved === null || !stat || stat.kind !== 'file') {
+    return c.json({ error: 'File not found' }, 404)
+  }
+
+  return { actor, filePath, resolved, stat }
+}
+
+agents.put('/:id/files/*', AgentUser(), async c => {
+  const expected = c.req.header('If-Match')
+  if (!expected) return c.json({ error: 'If-Match is required' }, 428)
+  try {
+    const file = await workspaceFile(c)
+    if (file instanceof Response) return file
+    const { actor, resolved, stat } = file
+    if (!editableMarkdownPath(resolved, stat.kind)) return c.json({ error: 'File is read-only' }, 403)
+    const bytes = Buffer.from(await c.req.arrayBuffer())
+    if (bytes.toString('utf8').length > 5_000_000) return c.json({ error: 'File is too large' }, 413)
+
+    return await serializeByKey(`markdown:${getAgentId(c)}:${resolved.toLowerCase()}`, async () => {
+      const current = await actor.files.stat(resolved)
+      if (current?.kind !== 'file') return c.json({ error: 'File not found' }, 404)
+      const conflict = (version: FileStat) => c.json({ error: 'File changed' }, 412, { ETag: fileETag(version) })
+      if (fileETag(current) !== expected) return conflict(current)
+      await actor.files.putDoc(resolved, bytes)
+      const written = await actor.files.stat(resolved)
+      if (!written) return c.json({ error: 'File not found' }, 404)
+      const stored = written.size === bytes.length && await actor.files.getDoc(resolved)
+      const latest = await actor.files.stat(resolved)
+      if (!latest) return c.json({ error: 'File not found' }, 404)
+      if (!stored || !bytes.equals(stored) || fileETag(latest) !== fileETag(written)) return conflict(latest)
+      return c.body(null, 200, { ETag: fileETag(latest) })
+    })
+  } catch (error) {
+    if (error instanceof WorkspaceFileError) return c.json({ error: error.message }, error.status === 400 ? 403 : error.status)
+    throw error
+  }
+})
+
 // GET /api/agents/:id/files/* - Download a file from the agent workspace
 agents.get('/:id/files/*', AgentRead(), async (c) => {
   try {
     const agentSlug = getAgentId(c)
-    // Extract file path from URL - wildcard param can be unreliable in sub-routers.
-    // The prefix must use the RAW :id route param (the display slug as it appears in
-    // the URL), NOT the resolved canonical agentSlug — otherwise startsWith() fails on
-    // a display-slug route and the path comes back empty (400). The resolved id is
-    // only for locating the workspace dir below.
-    const urlPath = new URL(c.req.url).pathname
-    const filesPrefix = `/api/agents/${c.req.param('id')}/files/`
-    const filePath = urlPath.startsWith(filesPrefix)
-      ? decodeURIComponent(urlPath.slice(filesPrefix.length))
-      : ''
-
-    if (!filePath) {
-      return c.json({ error: 'File path is required' }, 400)
-    }
-
-    // Security: lexical containment is the actor's; a path that would leave
-    // the workspace fails as a WorkspaceFileError, answered as 400 in the
-    // catch below. The file is then served by its real location, as it
-    // always was: a link is followed only while it stays inside the
-    // workspace, and one that leaves it is the same 400.
-    const workspacePath = normalizeWorkspacePath(filePath)
-    // Members see secret names on the Secrets page; only an owner reads the values.
-    if (isSecretsDocumentPath(workspacePath) && getAuthorizedAgentRole(c) !== 'owner') return c.json({ error: SECRETS_FILE_OWNER_ONLY }, 403)
-    const actor = getResolvedAgent(c)
-    const resolved = await actor.files.resolve(workspacePath)
-    const stat = resolved === null ? null : await actor.files.stat(resolved)
-    if (resolved === null || !stat || stat.kind !== 'file') {
-      return c.json({ error: 'File not found' }, 404)
-    }
+    const file = await workspaceFile(c)
+    if (file instanceof Response) return file
+    const { actor, filePath, resolved, stat } = file
+    const role = getAuthorizedAgentRole(c)
+    if ((role === 'user' || role === 'owner') && editableMarkdownPath(resolved, stat.kind)) c.header('X-File-Editable', '1')
 
     const filename = path.basename(filePath)
     const encodedFilename = encodeURIComponent(filename)
@@ -7492,7 +7542,7 @@ agents.get('/:id/files/*', AgentRead(), async (c) => {
     // sends as If-Range, and what an open preview compares, from a HEAD, to
     // learn the file changed. The birth time tells a file moved into place
     // from the one it replaced when both have the same size and mtime.
-    const etag = `"${stat.mtimeMs}-${stat.size}${stat.birthtimeMs ? `-${stat.birthtimeMs}` : ''}"`
+    const etag = fileETag(stat)
     c.header('ETag', etag)
     // Before anything is opened.
     if (revalidated && ifNoneMatchMatches(c.req.header('if-none-match'), etag)) {

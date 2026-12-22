@@ -54,6 +54,29 @@ function highlightBlocks(tree: Root): Element[] {
   return blocks
 }
 
+export function markEditedBlocks<T extends Pick<Element, 'position' | 'properties'>>(blocks: T[], lines: EditedLines) {
+  const removals = [...lines.removedBefore].sort((a, b) => a - b)
+  let next = 0
+  let last: T | null = null
+  for (const block of blocks) {
+    const start = block.position?.start.line ?? 0
+    const end = block.position?.end.line ?? 0
+    let edit: BlockEdit | null = null
+    for (; next < removals.length && removals[next] <= end; next++) {
+      if (removals[next] > start) edit = 'changed'
+      else edit ??= 'removed-above'
+    }
+    for (let line = start; line <= end && edit !== 'changed'; line++) {
+      if (lines.changed.has(line)) edit = 'changed'
+    }
+    if (edit) block.properties.dataEdit = edit
+    last = block
+  }
+  if (next < removals.length && last && last.properties.dataEdit !== 'changed') {
+    last.properties.dataEdit = 'removed-below'
+  }
+}
+
 /**
  * Tags each block whose source lines changed with `data-edit="changed"`, and
  * the block next to a deleted run with `removed-above` or `removed-below`.
@@ -62,26 +85,7 @@ function highlightBlocks(tree: Root): Element[] {
  */
 export function rehypeEditHighlight(lines: EditedLines) {
   return (tree: Root) => {
-    const removals = [...lines.removedBefore].sort((a, b) => a - b)
-    let next = 0
-    let last: Element | null = null
-    for (const block of highlightBlocks(tree)) {
-      const start = block.position?.start.line ?? 0
-      const end = block.position?.end.line ?? 0
-      let edit: BlockEdit | null = null
-      for (; next < removals.length && removals[next] <= end; next++) {
-        if (removals[next] > start) edit = 'changed'
-        else edit ??= 'removed-above'
-      }
-      for (let line = start; line <= end && edit !== 'changed'; line++) {
-        if (lines.changed.has(line)) edit = 'changed'
-      }
-      if (edit) block.properties.dataEdit = edit
-      last = block
-    }
-    if (next < removals.length && last && last.properties.dataEdit !== 'changed') {
-      last.properties.dataEdit = 'removed-below'
-    }
+    markEditedBlocks(highlightBlocks(tree), lines)
     tree.children = tree.children.map(node => (
       node.type === 'element' && WRAPPED.has(node.tagName) && node.properties.dataEdit
         ? {

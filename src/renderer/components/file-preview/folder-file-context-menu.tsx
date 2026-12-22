@@ -104,6 +104,7 @@ export function FolderEntryContextMenu({
     removeFilePath,
     renameDirectoryPath,
     removeDirectoryPath,
+    finishDrafts,
   } = useFilePreview()
   const { canAdminAgent } = useUser()
   const queryClient = useQueryClient()
@@ -250,6 +251,7 @@ export function FolderEntryContextMenu({
   }
 
   const handleDelete = async () => {
+    if (!await finishDrafts(entry.path, folder.agentSlug)) return
     setIsDeleting(true)
     try {
       const response = await apiFetch(
