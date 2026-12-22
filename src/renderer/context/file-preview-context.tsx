@@ -29,6 +29,8 @@ import { AgentFileOpenerContext, type AgentFileOpener } from './agent-file-opene
 const previewSourceSchema = z.object({ inlineUrl: z.string(), downloadUrl: z.string().optional() })
 export type PreviewSource = z.infer<typeof previewSourceSchema>
 
+const SAVE_DELAY_MS = 600
+
 class MarkdownDraft {
   private timer?: number
   private running?: Promise<void>
@@ -50,7 +52,7 @@ class MarkdownDraft {
     this.pending = () => cached ??= read()
     window.clearTimeout(this.timer)
     if (!this.conflict && (!this.error || isRetryableRequestError(this.error))) {
-      this.timer = window.setTimeout(() => void this.flush(), 600)
+      this.timer = window.setTimeout(() => void this.flush(), SAVE_DELAY_MS)
     }
     if (notify) this.update()
   }
@@ -405,20 +407,21 @@ function FilePreviewState({ children, sessionId, sessionAgentSlug, commentsEnabl
     })
   }, [mapFiles, setComments])
 
-  const [confirmDiscard, setConfirmDiscard] = useState<((answer: boolean) => void) | null>(null)
+  const [confirmDiscard, setConfirmDiscard] = useState<{ target: string; resolve: (answer: boolean) => void } | null>(null)
   const finishDrafts = useCallback(async (path?: string, agentSlug?: string) => {
     const drafts = tray.snapshot().tabs.flatMap(tab => {
       if (tab.kind !== 'file' || tab.file.kind !== 'file' || !tab.file.draft?.dirty) return []
       if (path && (tab.file.agentSlug !== agentSlug || !isPathAtOrBelow(previewPath(path), tab.file.filePath))) return []
-      return [tab.file.draft]
+      return [{ draft: tab.file.draft, displayName: tab.file.displayName }]
     })
-    await Promise.all(drafts.map(async draft => {
+    await Promise.all(drafts.map(async ({ draft }) => {
       do { await draft.flush() } while (draft.dirty && !draft.error && !draft.conflict)
     }))
-    const unsaved = drafts.filter(draft => draft.dirty)
+    const unsaved = drafts.filter(({ draft }) => draft.dirty)
     if (!unsaved.length) return true
-    if (!await new Promise<boolean>(resolve => setConfirmDiscard(() => resolve))) return false
-    unsaved.forEach(draft => draft.discard())
+    const target = unsaved.length === 1 ? unsaved[0].displayName : `${unsaved.length} files`
+    if (!await new Promise<boolean>(resolve => setConfirmDiscard({ target, resolve }))) return false
+    unsaved.forEach(({ draft }) => draft.discard())
     return true
   }, [tray])
 
@@ -655,16 +658,16 @@ function FilePreviewState({ children, sessionId, sessionAgentSlug, commentsEnabl
         {openTabs.some(tab => tab.kind === 'file' && tab.draft?.dirty) && <DraftBlocker finish={finishDrafts} />}
         {confirmDiscard && (
           <AlertDialog open onOpenChange={open => {
-            if (!open) { confirmDiscard(false); setConfirmDiscard(null) }
+            if (!open) { confirmDiscard.resolve(false); setConfirmDiscard(null) }
           }}>
             <AlertDialogContent>
               <AlertDialogHeader>
                 <AlertDialogTitle>Discard unsaved changes?</AlertDialogTitle>
-                <AlertDialogDescription>Some Markdown changes could not be saved.</AlertDialogDescription>
+                <AlertDialogDescription>Your changes to {confirmDiscard.target} have not been saved.</AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
                 <AlertDialogCancel>Keep editing</AlertDialogCancel>
-                <AlertDialogAction onClick={() => confirmDiscard(true)}>Discard</AlertDialogAction>
+                <AlertDialogAction onClick={() => confirmDiscard.resolve(true)}>Discard changes</AlertDialogAction>
               </AlertDialogFooter>
             </AlertDialogContent>
           </AlertDialog>

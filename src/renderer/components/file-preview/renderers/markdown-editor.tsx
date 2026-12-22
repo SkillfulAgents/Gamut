@@ -15,15 +15,10 @@ import type { Node as ProseNode } from '@milkdown/prose/model'
 import type { Nodes } from 'mdast'
 import type { Properties } from 'hast'
 import { useFilePreview, useMarkdownDraft, type FileTab } from '@renderer/context/file-preview-context'
-import { useRequiredTray } from '@renderer/context/session-tray-context'
-import { getWorkspaceFileKey } from '@renderer/lib/preview-tab-key'
 import { CODE_BLOCK_CLASS } from '@renderer/components/messages/agent-markdown'
 import { CodeCopyButton } from '@renderer/components/messages/code-copy-button'
-import { MarkdownLink } from '@renderer/components/ui/markdown'
+import { Markdown } from '@renderer/components/ui/markdown'
 import { Button } from '@renderer/components/ui/button'
-import { resolveAgentFilePath } from '@renderer/lib/workspace-file-url'
-import { safeHref } from '@renderer/lib/markdown-url-transform'
-import { isFolderPath } from '@shared/lib/utils/workspace-path'
 import { frontmatterBlock, splitFrontmatter } from '@renderer/lib/markdown-frontmatter'
 import { markdownParser, spliceChangedBlocks } from '@renderer/lib/markdown-splice'
 import { visibleBefore } from '../file-edits'
@@ -91,12 +86,12 @@ type Props = MarkdownRendererProps & { url: string; etag: string; existing?: Fil
 
 export default function MarkdownEditor(props: Props) {
   const { filePath, agentSlug, data, url, etag, existing } = props
-  const { openFile, openFolder, editsFor } = useFilePreview()
-  const tray = useRequiredTray()
+  const { editsFor } = useFilePreview()
   const draft = useMarkdownDraft(filePath, agentSlug, url, data.text, etag, existing)
   const [source] = useState(() => draft.resume())
   const root = useRef<HTMLDivElement>(null)
-  const link = useRef<HTMLSpanElement>(null)
+  const link = useRef<HTMLDivElement>(null)
+  const folder = filePath.slice(0, filePath.lastIndexOf('/'))
   const [href, setHref] = useState('')
   const [view, setView] = useState<EditorView>()
   const edits = editsFor(filePath, agentSlug)
@@ -121,11 +116,8 @@ export default function MarkdownEditor(props: Props) {
             const dom = document.createElement('span')
             dom.onclick = event => {
               if (!event.metaKey && !event.ctrlKey) return
-              const target = mark.attrs.href
-              const path = resolveAgentFilePath(target, filePath.slice(0, filePath.lastIndexOf('/')))
-              if (path) return (isFolderPath(path) ? openFolder : openFile)(path, agentSlug)
-              flushSync(() => setHref(safeHref(target)))
-              link.current?.querySelector('a')?.click()
+              flushSync(() => setHref(mark.attrs.href))
+              link.current?.querySelector<HTMLElement>('a, [role="button"]')?.click()
             }
             dom.className = 'text-blue-500 underline'
             return { dom, contentDOM: dom }
@@ -169,42 +161,13 @@ export default function MarkdownEditor(props: Props) {
       host.remove()
       void creation.then(() => editor.destroy())
     }
-  }, [draft, source, agentSlug, filePath, openFile, openFolder])
+  }, [draft, source])
 
   useEffect(() => {
     if (!view) return
     const body = splitFrontmatter(draft.dirty ? draft.resume() : data.text).body
-    const old = marksKey.getState(view.state)?.find() ?? []
     draw(view, body, before)
-    if (!old.length || !tray.snapshot().comments.size) return
-    const key = getWorkspaceFileKey(agentSlug, filePath)
-    const fresh = marksKey.getState(view.state)?.find() ?? []
-    const byPosition = new Map(fresh.map(mark => [mark.from, mark.spec.lines]))
-    const moved = new Map<number, number>()
-    for (const mark of old) {
-      const dest = byPosition.get(mark.from)
-      if (!mark.spec.lines || !dest) continue
-      const [start, end] = mark.spec.lines.split('-').map(Number)
-      const [first, last] = dest.split('-').map(Number)
-      moved.set(start, first)
-      moved.set(end, last)
-    }
-    tray.setComments(comments => {
-      const current = comments.get(key)
-      if (!current) return comments
-      const next = current.map(comment => {
-        const { anchor } = comment
-        if (anchor.kind !== 'text' || !anchor.lines) return comment
-        const { start, end } = anchor.lines
-        const first = moved.get(start)
-        const last = moved.get(end)
-        if (!first || !last || (first === start && last === end)) return comment
-        return { ...comment, anchor: { ...anchor, lines: { start: first, end: last } } }
-      })
-      if (next.every((comment, i) => comment === current[i])) return comments
-      return new Map(comments).set(key, next)
-    })
-  }, [view, draft, data.text, before, tray, filePath, agentSlug])
+  }, [view, draft, data.text, before])
 
   const editor = (
     <>
@@ -215,7 +178,9 @@ export default function MarkdownEditor(props: Props) {
           {draft.conflict !== 'missing' && <Button size="sm" onClick={() => draft.keepMine()}>Keep mine</Button>}
         </div>
       ) : draft.error && <p role="alert" className="text-sm text-destructive">{draft.error.message}</p>}
-      <span hidden ref={link}><MarkdownLink href={href} /></span>
+      <div hidden ref={link}>
+        {href && <Markdown agentSlug={agentSlug} folder={folder}>{`[](<${href.replace(/[\\<>&]/g, '\\$&')}>)`}</Markdown>}
+      </div>
       <div ref={root} hidden={!view} className={EDITOR_CLASSES} />
     </>
   )

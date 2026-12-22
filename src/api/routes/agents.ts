@@ -55,7 +55,7 @@ import { mediaResponse, messagesListRequest, pagedMessagesResponse } from '../me
 import { readLimitedJsonBody } from '../lib/read-limited-json-body'
 import { waitForClientGone } from '../lib/wait-for-client-gone'
 import { UploadFormError, readUploadForm, type UploadForm } from '../lib/upload-form'
-import { Authenticated, AgentRead, AgentUser, AgentAdmin, IsAdmin, ResolveAgent, getAgentId, getResolvedAgent, getAuthorizedAgentRole, getMeetingParticipant, getRequestDeviceId, canUseAgent, getReadableAgentIds } from '../middleware/auth'
+import { Authenticated, AgentRead, AgentUser, AgentAdmin, IsAdmin, ResolveAgent, getAgentId, getResolvedAgent, getAuthorizedAgentRole, hasMinRole, getMeetingParticipant, getRequestDeviceId, canUseAgent, getReadableAgentIds } from '../middleware/auth'
 import {
   listAgentsToList,
   getAgentWithListing,
@@ -7426,14 +7426,11 @@ async function workspaceFile(c: Context) {
   // the URL), NOT the resolved canonical agentSlug — otherwise startsWith() fails on
   // a display-slug route and the path comes back empty (400). The resolved id is
   // only for locating the workspace dir below.
-  let filePath: string
-  try {
-    const urlPath = new URL(c.req.url).pathname
-    const filesPrefix = `/api/agents/${c.req.param('id')}/files/`
-    filePath = urlPath.startsWith(filesPrefix) ? decodeURIComponent(urlPath.slice(filesPrefix.length)) : ''
-  } catch {
-    return c.json({ error: 'Invalid path' }, 400)
-  }
+  const urlPath = new URL(c.req.url).pathname
+  const filesPrefix = `/api/agents/${c.req.param('id')}/files/`
+  const filePath = urlPath.startsWith(filesPrefix)
+    ? decodeURIComponent(urlPath.slice(filesPrefix.length))
+    : ''
 
   if (!filePath) {
     return c.json({ error: 'File path is required' }, 400)
@@ -7457,14 +7454,19 @@ async function workspaceFile(c: Context) {
   return { actor, filePath, resolved, stat }
 }
 
-agents.put('/:id/files/*', AgentUser(), async c => {
+const markdownBodyLimit = bodyLimit({
+  maxSize: 20_000_000,
+  onError: c => c.json({ error: 'File is too large' }, 413),
+})
+
+agents.put('/:id/files/*', AgentUser(), markdownBodyLimit, async c => {
   const expected = c.req.header('If-Match')
   if (!expected) return c.json({ error: 'If-Match is required' }, 428)
   try {
     const file = await workspaceFile(c)
     if (file instanceof Response) return file
-    const { actor, resolved, stat } = file
-    if (!editableMarkdownPath(resolved, stat.kind)) return c.json({ error: 'File is read-only' }, 403)
+    const { actor, resolved } = file
+    if (!editableMarkdownPath(resolved)) return c.json({ error: 'File is read-only' }, 403)
     const bytes = Buffer.from(await c.req.arrayBuffer())
     if (bytes.toString('utf8').length > 5_000_000) return c.json({ error: 'File is too large' }, 413)
 
@@ -7474,12 +7476,11 @@ agents.put('/:id/files/*', AgentUser(), async c => {
       const conflict = (version: FileStat) => c.json({ error: 'File changed' }, 412, { ETag: fileETag(version) })
       if (fileETag(current) !== expected) return conflict(current)
       await actor.files.putDoc(resolved, bytes)
-      const written = await actor.files.stat(resolved)
-      if (!written) return c.json({ error: 'File not found' }, 404)
-      const stored = written.size === bytes.length && await actor.files.getDoc(resolved)
+      const stored = await actor.files.getDoc(resolved)
+      const matches = stored && bytes.equals(stored)
       const latest = await actor.files.stat(resolved)
       if (!latest) return c.json({ error: 'File not found' }, 404)
-      if (!stored || !bytes.equals(stored) || fileETag(latest) !== fileETag(written)) return conflict(latest)
+      if (!matches) return conflict(latest)
       return c.body(null, 200, { ETag: fileETag(latest) })
     })
   } catch (error) {
@@ -7496,7 +7497,7 @@ agents.get('/:id/files/*', AgentRead(), async (c) => {
     if (file instanceof Response) return file
     const { actor, filePath, resolved, stat } = file
     const role = getAuthorizedAgentRole(c)
-    if ((role === 'user' || role === 'owner') && editableMarkdownPath(resolved, stat.kind)) c.header('X-File-Editable', '1')
+    if (hasMinRole(role, 'user') && editableMarkdownPath(resolved)) c.header('X-File-Editable', '1')
 
     const filename = path.basename(filePath)
     const encodedFilename = encodeURIComponent(filename)
