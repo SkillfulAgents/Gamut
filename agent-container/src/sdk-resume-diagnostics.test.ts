@@ -68,9 +68,8 @@ it('resumes genuine SDK foreign-ID history without sending that ID to Anthropic 
   expect(before.length).toBeGreaterThan(0);
   expect(before[0].requestId).toBe('req-router');
   direct = true;
-  // Prove the mock endpoint catches the actual SDK bug before applying the fix.
-  await expect(turn()).rejects.toThrow();
-  expect(requests.at(-1)?.diagnostics?.previous_message_id).toBe('gen-router');
+  // CLI 2.1.354 stopped sending a foreign id as previous_message_id; older CLIs
+  // sent 'gen-router' here and the first-party API rejected the turn.
   prepareResumeDiagnostics(sessionId!, configDir);
   await turn();
   expect(requests.at(-1)?.diagnostics).toEqual({ previous_message_id: null });

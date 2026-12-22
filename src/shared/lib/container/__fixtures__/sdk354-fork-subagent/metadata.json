@@ -1,0 +1,31 @@
+{
+  "sessionId": "9dbedd7a-531c-4519-aca7-af6feb7c77ae",
+  "agentSlug": "probe",
+  "sdkVersion": "0.3.354",
+  "cliVersion": "2.1.354",
+  "capturedAt": "2026-12-22",
+  "model": "claude-haiku-4-5-20251001",
+  "startActive": true,
+  "subagents": [
+    {
+      "parentToolId": "toolu_01Q5su8DtZbGoDgoWnUNrbi7",
+      "taskId": "ac57a971e33fcb09f",
+      "agentId": "ac57a971e33fcb09f",
+      "subagentType": "fork",
+      "description": "fork probe"
+    }
+  ],
+  "source": "capture-fixtures.mjs (.claude/skills/update-claude-deps): direct Agent SDK query() with streaming input, CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS=1, includePartialMessages, perTaskStopAffordance; host capture wrapper (t = ms since start, message.content = SDK frame)",
+  "description": "Real capture (SDK 0.3.354 / CLI 2.1.354). The lead runs a Bash step, then launches a fork (Agent subagent_type \"fork\", CLI 2.1.302+) that runs its own Bash; the lead turn ends while it runs, then the completion wake turn. Snapshots the transcripts: the fork's opens with the parent's launching entry and its directive.",
+  "backgroundTasks": [
+    {
+      "taskId": "ac57a971e33fcb09f",
+      "taskType": "local_agent",
+      "startedT": 2680,
+      "prematureIdleT": null,
+      "realCompletionT": 5145
+    }
+  ],
+  "settledT": 7411,
+  "totalEntries": 95
+}
