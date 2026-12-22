@@ -169,15 +169,21 @@ test.describe('Message queueing while agent is working', () => {
     // ?limit= query string (Playwright globs match the full URL) without
     // matching …/queued-messages/* (the literal /messages can't match /queued-).
     let holdTranscript = true
-    let pickupRefetchSeen = false
+    let transcriptUrl: string | undefined
     await page.route('**/sessions/*/messages*', async (route) => {
       if (route.request().method() !== 'GET') return route.continue()
-      pickupRefetchSeen = true
+      transcriptUrl = route.request().url()
       while (holdTranscript) await new Promise((r) => setTimeout(r, 100))
       await route.continue()
     })
 
-    await expect.poll(() => pickupRefetchSeen, { timeout: 5000 }).toBe(true)
+    // A refresh can race ahead of pickup. Read the transcript independently
+    // while the page is held, and wait for the mock's acknowledgment.
+    await expect.poll(async () => {
+      if (!transcriptUrl) return ''
+      const response = await page.request.get(transcriptUrl)
+      return response.text()
+    }, { timeout: 5000 }).toContain('Adjusting based on: cancel me too late')
 
     // Cancel loses the race (cancelled: false): the ghost flips to the
     // picked-up state and its Cancel affordance disappears.
