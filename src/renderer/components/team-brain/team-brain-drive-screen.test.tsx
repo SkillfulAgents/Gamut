@@ -15,7 +15,7 @@ vi.mock('@renderer/lib/api', () => ({
   },
 }))
 import { TeamBrainDriveScreen } from './team-brain-drive-screen'
-import { VolumeDetailsFields, VolumeHostedSetupContext } from '@renderer/components/volumes/volume-setup-layout'
+import { VolumeDetailsFields, VolumeHostedSetupContext, VolumeSetupFolderContext, type VolumeSetupFolderMode } from '@renderer/components/volumes/volume-setup-layout'
 import { Dialog, DialogContent } from '@renderer/components/ui/dialog'
 
 const drive = (n: number, name = `Drive ${n}`) => ({ id: `vol_00000000-0000-0000-0000-00000000000${n}`, name })
@@ -28,9 +28,11 @@ function wrap(children: ReactNode) {
     <Dialog open><DialogContent aria-describedby={undefined}>{children}</DialogContent></Dialog>
   </QueryClientProvider>
 }
-function show(onSubmit = vi.fn(async () => {})) {
-  render(wrap(<TeamBrainDriveScreen initialConfig={undefined} initialDetails={details} onSubmit={onSubmit} onBack={vi.fn()} onCancel={vi.fn()}
-    isSaving={false} error={null} clearError={vi.fn()} attachToAgent />))
+function show(onSubmit = vi.fn(async () => {}), mode: VolumeSetupFolderMode | null = null) {
+  render(wrap(<VolumeSetupFolderContext.Provider value={mode}>
+    <TeamBrainDriveScreen initialConfig={undefined} initialDetails={details} onSubmit={onSubmit} onBack={vi.fn()} onCancel={vi.fn()}
+      isSaving={false} error={null} clearError={vi.fn()} attachToAgent />
+  </VolumeSetupFolderContext.Provider>))
   return onSubmit
 }
 
@@ -146,5 +148,37 @@ describe('A drive set-up hosted by Team Brain', () => {
     general.unmount()
     fields(true)
     expect(within(document.body).queryByLabelText('Name')).toBeNull()
+  })
+})
+
+describe('Team Brain Gamut drive screen, after set-up’s first question', () => {
+  it('after "create a new Team Brain" opens on the new drive, with the org’s drives still below it', async () => {
+    state.drives = [drive(1)]
+    const onSubmit = show(undefined, 'new')
+    expect(await screen.findByLabelText('New drive name')).toHaveValue('Team Brain')
+    expect(screen.getByRole('heading', { name: 'Create a Gamut drive' })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'Drive 1' })).toHaveAttribute('aria-checked', 'false')
+    await userEvent.click(screen.getByRole('button', { name: 'Create drive' }))
+    expect(onSubmit).toHaveBeenCalledWith({ create: 'Team Brain' }, details)
+  })
+
+  it('after "the company already keeps it somewhere" lists the org’s drives alone, none chosen', async () => {
+    state.drives = [drive(1), drive(2)]
+    const onSubmit = show(undefined, 'existing')
+    expect(await screen.findByRole('radio', { name: 'Drive 1' })).toHaveAttribute('aria-checked', 'false')
+    expect(screen.getByRole('heading', { name: 'Choose a Gamut drive' })).toBeInTheDocument()
+    expect(screen.queryByLabelText('New drive name')).toBeNull()
+    expect(screen.queryByText('Or use an existing drive')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Use drive' })).toBeDisabled()
+    await userEvent.click(screen.getByRole('radio', { name: 'Drive 2' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Use drive' }))
+    expect(onSubmit).toHaveBeenCalledWith({ volumeId: drive(2).id }, details)
+  })
+
+  it('still offers a new drive to an org with none, the only way on', async () => {
+    const onSubmit = show(undefined, 'existing')
+    expect(await screen.findByLabelText('New drive name')).toHaveValue('Team Brain')
+    await userEvent.click(screen.getByRole('button', { name: 'Create drive' }))
+    expect(onSubmit).toHaveBeenCalledWith({ create: 'Team Brain' }, details)
   })
 })
