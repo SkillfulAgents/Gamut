@@ -42,12 +42,13 @@ name. A workflow is addressed by its qualified name:
 ## Vendored from the CLI
 
 `workflows/deep-research.js` and `skills/workflow-authoring/SKILL.md` are
-extracted from the Claude Code CLI binary. We disable the bundled set
+captured from the Claude Code CLI. We disable the bundled set
 (developer-workflow skills that fire on their own and compete with our
 guidance) and keep only what we want. Keep these files identical to upstream
 except for the `patches` listed per entry in the extractor's `VENDORED` table
 (today: the usage hint in deep-research says `gamut:deep-research`, because a
-plugin workflow is addressed by its qualified name). The extractor applies the
+plugin workflow is addressed by its qualified name, and workflow-authoring
+states the agent() concurrency cap as a rule, not the capturing machine's number). The extractor applies the
 same patches to the upstream text before diffing, so the drift check stays a
 plain diff. On every `@anthropic-ai/claude-agent-sdk` bump:
 
