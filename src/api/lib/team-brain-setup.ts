@@ -10,6 +10,7 @@
  * page behind another window's change is refused instead of overwriting it.
  */
 import { randomUUID } from 'crypto'
+import { isCloudProxyEnabled } from '@shared/lib/services/cloud-proxy-enabled'
 import { getSettings, updateSettings } from '@shared/lib/config/settings'
 import {
   readyTeamBrain,
@@ -83,6 +84,7 @@ export async function claimSetup(): Promise<TeamBrainSetupView> {
     agents: {},
   }
   const { before, written } = await updateSettings((draft, current) => {
+    if (current.cloudTeamBrain && isCloudProxyEnabled()) throw new TeamBrainSetupError(409, 'ready', 'Disconnect the cloud Team Brain before setting one up here')
     if (current.teamBrain) return false
     draft.teamBrain = fresh
   })

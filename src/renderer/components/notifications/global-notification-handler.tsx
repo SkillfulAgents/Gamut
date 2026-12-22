@@ -389,6 +389,7 @@ export function GlobalNotificationHandler() {
             // A platform notification INSERT arrived over Realtime — refresh
             // the proxy-live inbox + badge (there is no local copy to update).
             queryClient.invalidateQueries({ queryKey: ['platform-notifications'] })
+            queryClient.invalidateQueries({ queryKey: ['cloud-brain-connection'] })
             break
           }
 
@@ -708,6 +709,7 @@ export function GlobalNotificationHandler() {
           case 'volume_access_changed':
           case 'volume_attention_changed':
             if (data.type === 'volume_access_changed' || data.accessChanged === true) {
+              queryClient.invalidateQueries({ queryKey: ['cloud-brain-connection'] })
               queryClient.invalidateQueries({ queryKey: ['volume-owner-candidates'] })
               queryClient.invalidateQueries({ queryKey: ['volume-files'] })
             }

@@ -1,7 +1,16 @@
+import { and, eq } from 'drizzle-orm'
+import { db } from '@shared/lib/db'
+import { agentConnectedAccounts, connectedAccounts } from '@shared/lib/db/schema'
+import { getTeamBrain } from '@shared/lib/config/settings'
+import { sharedBrainSchema } from '@shared/lib/config/cloud-team-brain-schema'
+import { getMounts } from '@shared/lib/services/mount-service'
+import { isPublicVolume } from '@shared/lib/services/volume-service'
+import { listPendingScheduledTasks } from '@shared/lib/services/scheduled-task-service'
+import { storedPlatformVolumeConfigSchema } from '@shared/lib/volumes/volume-config-schema'
 import { Hono } from 'hono'
 import { z } from 'zod'
-import { TEAM_BRAIN_LOCATION_IDS, teamBrainChoicesSchema } from '@shared/lib/config/team-brain-schema'
-import { Authenticated, IsAdmin } from '../middleware/auth'
+import { BRAIN_UPKEEP_NAME, TEAM_BRAIN_LOCATION_IDS, teamBrainChoicesSchema } from '@shared/lib/config/team-brain-schema'
+import { Authenticated, IsAdmin, getReadableAgentIds } from '../middleware/auth'
 import { claimSetup, dropSetup, markReady, readSetupView, saveSetup, TeamBrainSetupError } from '../lib/team-brain-setup'
 
 const setupIdSchema = z.string().min(1)
@@ -21,7 +30,35 @@ const setupIdBodySchema = z.object({ setupId: setupIdSchema }).strict()
 // Admins set up Team Brain, as they make drives global. The set-up itself runs through the app's own routes; these
 // hold its claim (see team-brain-setup.ts).
 const routes = new Hono()
-routes.use('*', Authenticated(), IsAdmin())
+routes.use('*', Authenticated())
+
+// A member can discover only a ready brain they can open. A missing endpoint (older deployment) is distinct
+// from this endpoint successfully answering that the workspace has no brain.
+routes.get('/share', async (c) => {
+  const brain = await getTeamBrain()
+  if (!brain) return c.json({ state: 'no-brain' })
+  if (!(await getReadableAgentIds(c, [brain.agentSlug])).has(brain.agentSlug) || !(await isPublicVolume(brain.volumeId))) {
+    return c.json({ error: 'Forbidden' }, 403)
+  }
+  const volume = (await getMounts(brain.agentSlug)).find(mount => mount.volumeId === brain.volumeId)
+  if (!volume) return c.json({ error: 'Drive unavailable' }, 403)
+  if (volume.type !== 'platform') return c.json({ state: 'unsupported' })
+  const { volumeId: platformId } = storedPlatformVolumeConfigSchema.parse(volume.config)
+  const [tasks, accounts] = await Promise.all([
+    listPendingScheduledTasks(brain.agentSlug),
+    db.selectDistinct({ toolkit: connectedAccounts.toolkitSlug }).from(agentConnectedAccounts)
+      .innerJoin(connectedAccounts, eq(connectedAccounts.id, agentConnectedAccounts.connectedAccountId))
+      .where(and(eq(agentConnectedAccounts.agentSlug, brain.agentSlug), eq(connectedAccounts.status, 'active'))).all(),
+  ])
+  const upkeep = tasks.find(task => task.name === BRAIN_UPKEEP_NAME)
+  return c.json({ state: 'found', brain: sharedBrainSchema.parse({
+    platformId, name: volume.volumeName, sources: accounts.map(a => a.toolkit),
+    cron: upkeep?.scheduleExpression ?? null, paused: upkeep?.status === 'paused',
+    lastRunAt: upkeep?.lastExecutedAt?.toISOString() ?? null,
+  }) })
+})
+
+routes.use('*', IsAdmin())
 routes.onError((error, c) => {
   if (error instanceof TeamBrainSetupError) return c.json({ error: error.message, reason: error.reason }, error.status)
   // A visibility change can win the race between setup's check and its settings write.

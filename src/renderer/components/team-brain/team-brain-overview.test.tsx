@@ -18,6 +18,7 @@ const { app, openExternalUrl, screenSize } = vi.hoisted(() => ({
       { slug: 'planner', displaySlug: 'planner', name: 'Planner', status: 'stopped', avatar: null },
     ],
     deleteAgent: vi.fn(),
+    changeCloud: vi.fn(),
     /** Team Brain's drive: still making its first copy, or not read yet; and whether the drive list's last poll failed. */
     mount: 'ready' as 'ready' | 'copying' | 'loading',
     pollFailed: false,
@@ -25,6 +26,11 @@ const { app, openExternalUrl, screenSize } = vi.hoisted(() => ({
     read: { drive: undefined as string | undefined, syncs: undefined as string | undefined },
   },
 }))
+vi.mock('@renderer/hooks/use-cloud-team-brain', () => ({
+  useChangeCloudBrain: () => ({ mutate: app.changeCloud, isPending: false }),
+  useCloudTeamBrain: () => ({ state: 'no-brain' }),
+}))
+vi.mock('@renderer/hooks/use-target-switch', () => ({ useTargetSwitch: () => ({ switching: false }) }))
 vi.mock('@renderer/hooks/use-agents', () => ({
   useListedAgents: () => ({ data: app.agents }),
   useDeleteAgent: () => ({ mutate: app.deleteAgent, isPending: false }),
@@ -216,6 +222,34 @@ afterEach(() => {
 })
 
 describe('TeamBrainOverview', () => {
+  it('reads the connected drive without agent tools and edits only the local reader grant', async () => {
+    const cloud = {
+      id: 'cloud-brain-example', previewId: 'preview', revision: 2, everyAgent: false, agents: ['writer'],
+      brain: { name: 'Wiki', deploymentUrl: 'https://team.example', platformId: 'drive', orgId: 'org', memberId: 'member',
+        cron: null, sources: ['slack'], paused: false, lastRunAt: null },
+    }
+    render(<TeamBrainOverview cloud={cloud} />)
+    expect(app.read).toEqual({ drive: 'preview', syncs: 'preview' })
+    expect(screen.queryByTestId('team-brain-composer')).toBeNull()
+    expect(screen.queryByTestId('team-brain-recent-sessions')).toBeNull()
+    expect(screen.queryByTestId(/^team-brain-sync-session-/)).toBeNull()
+    await userEvent.click(screen.getByTestId('team-brain-sync-page-Customers/Acme Corp.md'))
+    expect(screen.getByTestId('drawer-tabs')).toHaveTextContent('(own source)')
+    expect(screen.getByTestId('drawer-tabs')).not.toHaveAttribute('data-comments')
+    await userEvent.click(screen.getByTestId('team-brain-menu'))
+    expect(screen.getByText(/no longer lists this drive/)).toBeInTheDocument()
+    await userEvent.click(screen.getByTestId('team-brain-agents-toggle'))
+    expect(screen.getByTestId('team-brain-agent-writer')).toBeChecked()
+    await userEvent.click(screen.getByTestId('team-brain-agent-planner'))
+    expect(app.changeCloud).toHaveBeenCalledWith({
+      action: 'update', id: cloud.id, revision: 2, readers: { everyAgent: false, agents: ['writer', 'planner'] },
+    })
+    await userEvent.click(screen.getByTestId('team-brain-disconnect'))
+    await userEvent.click(screen.getByTestId('team-brain-disconnect-confirm'))
+    expect(app.changeCloud).toHaveBeenLastCalledWith({ action: 'disconnect', id: cloud.id, revision: 2 })
+    expect(app.deleteAgent).not.toHaveBeenCalled()
+  })
+
   it('shows the drive as a radial tree, and a page on its rim opens in the drawer', async () => {
     // jsdom lays nothing out; give the tree a card-sized box to fit and zoom in.
     const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(900)

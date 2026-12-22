@@ -6,12 +6,19 @@ import { Button } from '@renderer/components/ui/button'
 import { fetchVolumeFolder, type FolderEntriesResponse } from '@renderer/hooks/use-folder-entries'
 import { getApiBaseUrl } from '@renderer/lib/env'
 
+/** The drawer and the drive browser both pass these URLs directly to file renderers and downloads. */
+export function volumeFileUrls(volumeId: string, path: string, version?: string) {
+  const query = new URLSearchParams({ path })
+  if (version !== undefined) query.set('v', version)
+  const downloadUrl = `${getApiBaseUrl()}/api/volume-definitions/${encodeURIComponent(volumeId)}/file?${query}`
+  return { inlineUrl: `${downloadUrl}&inline=true`, downloadUrl }
+}
+
 /** A separate browser scope prevents tab state leaking between volume definitions. */
 export function VolumeFileBrowser({ volumeId, copying = false }: { volumeId: string; copying?: boolean }) {
   const client = useQueryClient()
   // Bumped by Refresh: every open file's URL changes, so each renderer reloads.
   const [refreshed, setRefreshed] = useState(0)
-  const base = `/api/volume-definitions/${encodeURIComponent(volumeId)}`
   const source: FileSource = {
     useEntries(path, enabled) {
       return useQuery<FolderEntriesResponse>({
@@ -22,8 +29,7 @@ export function VolumeFileBrowser({ volumeId, copying = false }: { volumeId: str
     },
     useFile(path, version) {
       if (path === null) return null
-      const fileUrl = `${getApiBaseUrl()}${base}/file?${new URLSearchParams({ path, v: `${version}-${refreshed}` })}`
-      return { inlineUrl: `${fileUrl}&inline=true`, downloadUrl: fileUrl }
+      return volumeFileUrls(volumeId, path, `${version}-${refreshed}`)
     },
   }
 

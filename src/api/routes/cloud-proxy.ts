@@ -1,6 +1,6 @@
 import { Hono } from 'hono'
 import { getConnInfo } from '@hono/node-server/conninfo'
-import { isAuthMode } from '@shared/lib/auth/mode'
+export { isCloudProxyEnabled } from '@shared/lib/services/cloud-proxy-enabled'
 import { isCloudProxyKey } from '@shared/lib/services/cloud-proxy-key'
 import {
   refreshCloudProxyTarget,
@@ -32,18 +32,6 @@ import {
  * `cloud-proxy-key.ts` for why the secret is in the path.
  */
 export const CLOUD_PROXY_PREFIX = '/cloud'
-
-/**
- * Whether this process may run the proxy at all.
- *
- * Electron main only, and never in an auth-mode deployment: a deployment
- * proxying to a deployment is either a loop or a confused deputy with an
- * org-wide credential attached. Same reasoning as the discovery feature's
- * Electron-only gate (`docs/cloud-workspace.md`).
- */
-export function isCloudProxyEnabled(): boolean {
-  return process.type === 'browser' && !isAuthMode()
-}
 
 const LOOPBACK_ADDRESSES = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
 const LOOPBACK_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1', '[::1]'])

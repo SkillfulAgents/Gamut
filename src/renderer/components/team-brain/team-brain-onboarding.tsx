@@ -1,3 +1,7 @@
+import type { DesktopBrain } from '@shared/lib/config/cloud-team-brain-schema'
+import { offersCloudTeamBrain, useChangeCloudBrain, useCloudTeamBrain } from '@renderer/hooks/use-cloud-team-brain'
+import { HowStep, ReadersStep, type TeamBrainPath } from './team-brain-connect'
+import { PRIMARY, SECONDARY, StepPanel } from './team-brain-modal'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { Brain, Folder, Loader2, X } from 'lucide-react'
 import { useAgents } from '@renderer/hooks/use-agents'
@@ -11,9 +15,9 @@ import { volumeDetailsSchema, type VolumeDetails } from '@renderer/components/vo
 import { DEFAULT_PUBLIC_SKILLSET } from '@shared/lib/skillset-provider/default-public-skillset'
 import { cn } from '@shared/lib/utils/cn'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@renderer/components/ui/dialog'
-import { usesTeamBrain, useTeamBrain } from '@renderer/lib/team-brain/team-brain-store'
+import { usesTeamBrain, useTeamBrain, type WindowStep } from '@renderer/lib/team-brain/team-brain-store'
 import type { TeamBrainSourceId } from '@renderer/lib/team-brain/team-brain-schema'
-import { TEAM_BRAIN_STEPS, type TeamBrainLocationId, type TeamBrainStep } from '@shared/lib/config/team-brain-schema'
+import { TEAM_BRAIN_STEPS, type TeamBrainLocationId } from '@shared/lib/config/team-brain-schema'
 import { TeamBrainSourceIcon } from './team-brain-source-icon'
 import { LocationChoices, ScheduleChoices } from './team-brain-choices'
 import { RECOMMENDED_LOCATION, teamBrainLocation } from './team-brain-locations'
@@ -21,7 +25,9 @@ import { AgentAccessList, EveryAgentRow } from './team-brain-agent-access'
 import { TeamBrainDriveScreen } from './team-brain-drive-screen'
 
 /** The rail's names for each step. */
-const STEP_LABELS: Record<TeamBrainStep, string> = {
+const STEP_LABELS: Record<WindowStep, string> = {
+  how: 'Choose how',
+  readers: 'Choose its agents',
   location: 'Choose where it lives',
   agents: 'Choose its agents',
   schedule: 'Set a schedule',
@@ -29,19 +35,14 @@ const STEP_LABELS: Record<TeamBrainStep, string> = {
 }
 
 /** How a "Next: …" button names the step it goes to. */
-const NEXT_LABELS: Record<TeamBrainStep, string> = {
+const NEXT_LABELS: Record<WindowStep, string> = {
+  how: 'Choose how',
+  readers: 'Agents',
   location: 'Location',
   agents: 'Agents',
   schedule: 'Schedule',
   intake: 'Context ingestion',
 }
-
-// The look of Figma's Dev Mode welcome modal (UI Inspo, node 57:3), in this
-// app's tokens: brand blue where Figma uses its green.
-const BUTTON_BASE =
-  'inline-flex h-7 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-md px-3 text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50'
-const PRIMARY = cn(BUTTON_BASE, 'bg-brand font-medium text-white hover:bg-brand/90')
-const SECONDARY = cn(BUTTON_BASE, 'border bg-background hover:bg-muted')
 
 /**
  * Set-up as one mid-size modal, laid out like Figma's Dev Mode welcome: a
@@ -57,7 +58,22 @@ const SECONDARY = cn(BUTTON_BASE, 'border bg-background hover:bg-muted')
 export function TeamBrainOnboarding({ open, setup }: { open: boolean; setup: TeamBrainSetupActions }) {
   const tb = useTeamBrain()
   const waiting = driveWait(usePreparedDriveHealth(setup.prepared))
-  const steps = TEAM_BRAIN_STEPS
+  const desktop = offersCloudTeamBrain()
+  const [chosen, choose] = useState<TeamBrainPath | null>(null)
+  const [selected, select] = useState<DesktopBrain | null>(null)
+  const lookup = useCloudTeamBrain(open && desktop && tb.state.step === 'how')
+  const connect = useChangeCloudBrain()
+  const { reset } = connect
+  useEffect(() => {
+    if (!open) { choose(null); select(null); reset() }
+  }, [open, reset])
+  // A remount can retain the window step but lose the choice it referred to. Recheck before granting access.
+  useEffect(() => {
+    if (open && tb.state.step === 'readers' && !selected) tb.goToStep('how')
+  }, [open, tb, selected])
+  const path = chosen === 'here' ? 'here' : lookup.state === 'found' ? 'cloud' : null
+  const cloud = tb.state.step === 'readers' || (tb.state.step === 'how' && path === 'cloud')
+  const steps: readonly WindowStep[] = !desktop ? TEAM_BRAIN_STEPS : cloud ? ['how', 'readers'] : ['how', ...TEAM_BRAIN_STEPS]
   const index = Math.max(steps.indexOf(tb.state.step), 0)
   const step = steps[index]
   // Which way the last step change went, so the panel comes in from that side. None when the dialog opens.
@@ -65,15 +81,23 @@ export function TeamBrainOnboarding({ open, setup }: { open: boolean; setup: Tea
   if (!open) moved.current = { index, direction: null }
   else if (moved.current.index !== index) moved.current = { index, direction: index > moved.current.index ? 'forward' : 'back' }
   const direction = moved.current.direction
+  const previous = steps[index - 1]
+  const next = steps[index + 1]
   const nav: StepNav = {
-    back: index > 0 ? () => tb.goToStep(steps[index - 1]) : undefined,
-    nextLabel: steps[index + 1] ? `Next: ${NEXT_LABELS[steps[index + 1]]}` : '',
-    next: () => steps[index + 1] && setup.goForward(steps[index + 1]),
+    // Once a drive has been claimed, only the existing explicit Discard flow may remove it.
+    back: previous && !(previous === 'how' && setup.setup) ? () => tb.goToStep(previous) : undefined,
+    nextLabel: next ? `Next: ${NEXT_LABELS[next]}` : '',
+    next: () => {
+      if (next === 'readers' && lookup.state === 'found') {
+        select(lookup.brain)
+        tb.goToStep('readers')
+      } else if (next && next !== 'readers' && next !== 'how') setup.goForward(next)
+    },
   }
 
   return (
     <>
-      <Dialog open={open} onOpenChange={(next) => { if (!next) tb.close() }}>
+      <Dialog open={open} onOpenChange={(next) => { if (!next && !connect.isPending) tb.close() }}>
         <DialogContent
           hideClose
           className="flex h-[min(600px,calc(100vh-2rem))] w-[min(900px,calc(100vw-2rem))] max-w-none gap-0 overflow-hidden border-0 p-0 shadow-2xl sm:rounded-2xl"
@@ -118,6 +142,7 @@ export function TeamBrainOnboarding({ open, setup }: { open: boolean; setup: Tea
             <button
               type="button"
               onClick={tb.close}
+              disabled={connect.isPending}
               className="absolute right-3 top-3 z-10 grid size-8 place-items-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
               aria-label="Close set-up"
               data-testid="team-brain-cancel"
@@ -125,6 +150,16 @@ export function TeamBrainOnboarding({ open, setup }: { open: boolean; setup: Tea
               <X className="size-4" aria-hidden="true" />
             </button>
             <div key={step} className={cn('flex min-h-0 flex-1 flex-col', direction && SLIDE_IN[direction])}>
+              {step === 'how' && <HowStep lookup={lookup} path={path} onChoose={choose} onLeave={tb.close} next={{ label: nav.nextLabel, onClick: nav.next }} />}
+              {step === 'readers' && selected && (
+                <ReadersStep
+                  brain={selected}
+                  onBack={() => { reset(); tb.goToStep('how') }}
+                  connecting={connect.isPending}
+                  error={connect.error}
+                  onConnect={readers => connect.mutate({ action: 'connect', brain: selected, readers })}
+                />
+              )}
               {step === 'location' && <LocationStep setup={setup} nav={nav} />}
               {step === 'agents' && <AgentsStep setup={setup} nav={nav} />}
               {step === 'schedule' && <SyncStep setup={setup} nav={nav} />}
@@ -137,9 +172,6 @@ export function TeamBrainOnboarding({ open, setup }: { open: boolean; setup: Tea
     </>
   )
 }
-
-/** A held Enter repeats keydown, and a button clicks on each: one press moves one step. */
-const ignoreRepeat = (event: { key: string; repeat: boolean; preventDefault: () => void }) => { if (event.repeat && event.key === 'Enter') event.preventDefault() }
 
 /** Forward comes in from the right, where Next is; back from the left. Team Brain's easing (team-brain.css). */
 const SLIDE = 'animate-in fade-in duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] fill-mode-both motion-reduce:animate-none'
@@ -154,65 +186,6 @@ interface StepNav {
   back?: () => void
   nextLabel: string
   next: () => void
-}
-
-/**
- * The right panel for one step: title and subtitle, the step's content
- * centred in the space beneath them (scrolling when it's long), and the ruled
- * footer with its buttons.
- */
-function StepPanel({
-  title,
-  subtitle,
-  children,
-  back,
-  next,
-}: {
-  title: string
-  subtitle: ReactNode
-  children: ReactNode
-  back?: () => void
-  next?: { label: string; onClick: () => void; disabled?: boolean; testId?: string }
-}) {
-  const nextRef = useRef<HTMLButtonElement>(null)
-  const arrived = useRef(false)
-  const nextDisabled = next?.disabled
-  // Each step starts on Next, over the dialog's own pick (Close). Next that comes on later (a drive done copying)
-  // takes focus only if nothing else holds it, so someone who moved to a toggle or Close keeps it.
-  useEffect(() => {
-    const first = !arrived.current
-    const timer = setTimeout(() => {
-      // Set inside the timer: a cleanup before it runs (StrictMode, a quick change) runs the arrival again.
-      arrived.current = true
-      const active = document.activeElement
-      const nowhere = !active || active === document.body || active.getAttribute('role') === 'dialog'
-      if (!nextDisabled && (first || nowhere)) nextRef.current?.focus()
-    })
-    return () => clearTimeout(timer)
-  }, [nextDisabled])
-
-  return (
-    <>
-      <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-6 pb-8 pt-11 sm:px-[52px]">
-        <h2 className="pr-8 text-[18px] font-medium tracking-[-0.005em]">{title}</h2>
-        <p className="mt-2 text-[13px] text-muted-foreground">{subtitle}</p>
-        {/* Short content sits midway down the space left under the subtitle; long content just scrolls. */}
-        <div className="my-auto pt-7">{children}</div>
-      </div>
-      <footer className="flex h-[60px] shrink-0 items-center justify-end gap-2 border-t px-[18px]">
-        {back && (
-          <button type="button" className={SECONDARY} onClick={back} data-testid="team-brain-back">
-            Back
-          </button>
-        )}
-        {next && (
-          <button ref={nextRef} type="button" className={PRIMARY} onClick={next.onClick} onKeyDown={ignoreRepeat} disabled={next.disabled} data-testid={next.testId ?? 'team-brain-next'}>
-            {next.label}
-          </button>
-        )}
-      </footer>
-    </>
-  )
 }
 
 /** Team Brain's own Gamut drive screen, and its drive named by the host. */
@@ -316,6 +289,7 @@ function LocationStep({ setup, nav }: { setup: TeamBrainSetupActions; nav: StepN
   return (
     <div key="choices" className={cn('flex min-h-0 flex-1 flex-col', backFromDrive.current && SLIDE_IN.back)}>
     <StepPanel
+      back={nav.back}
       title="Choose where Team Brain knowledge is stored"
       subtitle="Every agent you connect to Team Brain will read and add to the knowledge in this storage. It is possible to migrate later if needed."
       next={{

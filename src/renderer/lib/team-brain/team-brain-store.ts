@@ -8,10 +8,13 @@ import type { TeamBrainChoices, TeamBrainStep } from '@shared/lib/config/team-br
  * read one value without a provider.
  */
 
+// Desktop-only steps are never saved in the server's local set-up claim.
+export type WindowStep = TeamBrainStep | 'how' | 'readers'
+
 /** `off` (the page) → `onboarding` (the set-up window open) → `launching` (after Start chat). */
 export interface TeamBrainWindowState {
   status: 'off' | 'onboarding' | 'launching'
-  step: TeamBrainStep
+  step: WindowStep
   /** The agent step 1 just installed, until the set-up records it: the agent lists leave it out meanwhile. */
   installing: string | null
 }
@@ -60,10 +63,10 @@ export function usesTeamBrain(choices: Pick<TeamBrainChoices, 'agents' | 'everyA
 
 export interface TeamBrainActions {
   /** Open the set-up window at `step`. */
-  open(step: TeamBrainStep): void
+  open(step: WindowStep): void
   /** Close the window. The set-up stays on the server. */
   close(): void
-  goToStep(step: TeamBrainStep): void
+  goToStep(step: WindowStep): void
   /** Start chat closes the window while it runs; a failed Start chat reopens it. */
   setLaunching(launching: boolean): void
   setInstalling(agentSlug: string | null): void

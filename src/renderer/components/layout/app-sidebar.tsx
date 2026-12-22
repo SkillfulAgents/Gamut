@@ -52,6 +52,7 @@ import {
   SidebarBannerStack,
   type FirewallFixUiState,
 } from '@renderer/components/runtime/runtime-status-banners'
+import { useCloudBrainConnection } from '@renderer/hooks/use-cloud-team-brain'
 import { useFirewallStatus, useFixFirewall } from '@renderer/hooks/use-firewall-status'
 import { useAgents, useListedAgents, useStartAgent, type ApiAgent } from '@renderer/hooks/use-agents'
 import { useSessions, useRecentSessions, useNotableSessions, useSessionTotal, recentSessionsQueryOptions, type ApiSession } from '@renderer/hooks/use-sessions'
@@ -957,6 +958,7 @@ function findTeamBrainAgent(agents: ApiAgent[]): ApiAgent | undefined {
 function TeamBrainMenuButton() {
   const pathname = useRouterState({ select: (s) => s.location.pathname })
   const { data: brainAgent } = useAgents({ select: findTeamBrainAgent, poll: false })
+  const { data: cloud } = useCloudBrainConnection()
   const visited = pathname === '/team-brain' || (!!brainAgent && pathname.startsWith(`/agents/${brainAgent.displaySlug}`))
   const [seen] = useState(() => localStorage.getItem(TEAM_BRAIN_SEEN_KEY) === '1')
   useEffect(() => {
@@ -967,7 +969,7 @@ function TeamBrainMenuButton() {
     <>
       <AnimatedNavIcon name="brain" className="h-4 w-4" />
       <span>Team Brain</span>
-      {!seen && !visited && !brainAgent && (
+      {!seen && !visited && !brainAgent && !cloud && (
         <span className="rounded-full bg-blue-600 px-1.5 py-0.5 text-[10px] font-medium leading-tight text-white">
           New
         </span>

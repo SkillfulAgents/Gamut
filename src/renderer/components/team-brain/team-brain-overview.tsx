@@ -1,6 +1,12 @@
+import { useTargetSwitch } from '@renderer/hooks/use-target-switch'
+import { useChangeCloudBrain, useCloudTeamBrain } from '@renderer/hooks/use-cloud-team-brain'
+import { readsCloudBrain, sameCloudDrive, type CloudBrainView } from '@shared/lib/config/cloud-team-brain-schema'
+import { Dialog, DialogContent, DialogTitle } from '@renderer/components/ui/dialog'
+import { VolumeFileBrowser, volumeFileUrls } from '@renderer/components/volumes/volume-file-browser'
+import { ReaderChoices, scheduleLabel } from './team-brain-connect'
 import type { MountSummaryWithHealth } from '@shared/lib/types/mount'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from 'react'
-import { AlertCircle, AlertTriangle, ChevronDown, ChevronRight, Plus, Settings2 } from 'lucide-react'
+import { AlertCircle, AlertTriangle, ChevronDown, ChevronRight, Cloud, Plus, Settings2 } from 'lucide-react'
 import { cn } from '@shared/lib/utils/cn'
 import { Button } from '@renderer/components/ui/button'
 import { Switch } from '@renderer/components/ui/switch'
@@ -60,18 +66,15 @@ import { useTeamBrainAccess } from '@renderer/hooks/use-team-brain-access'
 import { teamBrainLocation } from './team-brain-locations'
 import { mountPathOf } from '@shared/lib/volumes/base-mountable-volume'
 
-/**
- * Team Brain once it is set up: its home page, for its agent. The app's file
- * drawer sits beside it (set up as on Agent Home) so a page in the drive opens
- * like any other file, and its settings open as a second column; the file
- * drawer and the settings never show together. Everything on it is the Team
- * Brain agent's own: its drive, its scheduled tasks, its connections and the
- * agents its drive is on.
- */
-export function TeamBrainOverview({ agent }: { agent: ApiAgent }) {
+type BrainHome = { agent: ApiAgent; cloud?: never } | { cloud: CloudBrainView; agent?: never }
+
+/** Both homes read a drive. Only a local Team Brain has an agent here, with a composer, sessions and editable settings. */
+export function TeamBrainOverview(home: BrainHome) {
+  const { agent, cloud } = home
+  const scope = agent ? agent.slug : cloud.id
   const { canUseAgent } = useUser()
   // The agent's home composer and drawer, as on its Agent Home: comments submitted in the drawer go to this composer.
-  const homePreviewId = agentHomeId(agent.slug)
+  const homePreviewId = agentHomeId(scope)
   const [settingsOpen, setSettingsOpen] = useState(false)
   // Once the person clicks or types in the composer, or after one click off the page, an open page's drawer draws at its
   // narrowest so both fit. Using the drawer, opening another page or putting the drawer away brings back its width.
@@ -92,7 +95,7 @@ export function TeamBrainOverview({ agent }: { agent: ApiAgent }) {
     setLeaving(next.length === 0 && views.size > 0 ? views : null)
   }
   return (
-    <FilePreviewProvider sessionId={homePreviewId} commentsEnabled={canUseAgent(agent.slug)}>
+    <FilePreviewProvider sessionId={homePreviewId} commentsEnabled={!!agent && canUseAgent(agent.slug)}>
       <WorkflowProvider sessionId={homePreviewId}>
         <div
           className="file-preview-container relative flex min-h-0 min-w-0 flex-1"
@@ -106,7 +109,7 @@ export function TeamBrainOverview({ agent }: { agent: ApiAgent }) {
           }}
         >
           <OverviewBody
-            agent={agent}
+            home={home}
             settingsOpen={settingsOpen}
             onSettingsOpenChange={setSettingsOpen}
             views={views}
@@ -117,7 +120,7 @@ export function TeamBrainOverview({ agent }: { agent: ApiAgent }) {
             drawerNarrow={drawerNarrow}
             onDrawerNarrowChange={setDrawerNarrow}
           />
-          <TrayManager agentSlug={agent.slug} sessionId={homePreviewId} browserActive={false} filePreviewWideLayout="overlay" narrowDrawer={drawerNarrow} onDrawerResize={() => setDrawerNarrow(false)} />
+          <TrayManager agentSlug={scope} sessionId={homePreviewId} browserActive={false} filePreviewWideLayout="overlay" narrowDrawer={drawerNarrow} onDrawerResize={() => setDrawerNarrow(false)} />
         </div>
       </WorkflowProvider>
     </FilePreviewProvider>
@@ -155,7 +158,7 @@ function syncLine(active: boolean, tasks: ApiScheduledTask[]) {
  * settings panel, which makes the page two columns.
  */
 function OverviewBody({
-  agent,
+  home,
   settingsOpen,
   onSettingsOpenChange,
   views,
@@ -166,7 +169,7 @@ function OverviewBody({
   drawerNarrow,
   onDrawerNarrowChange,
 }: {
-  agent: ApiAgent
+  home: BrainHome
   settingsOpen: boolean
   onSettingsOpenChange: (open: boolean) => void
   /** The record's groups switched on in Views. */
@@ -179,32 +182,35 @@ function OverviewBody({
   drawerNarrow: boolean
   onDrawerNarrowChange: (narrow: boolean) => void
 }) {
-  const agentSlug = agent.slug
+  const { agent, cloud } = home
+  const agentSlug = agent?.slug ?? ''
+  const scope = cloud?.id ?? agentSlug
+  const [browse, setBrowse] = useState(false)
   useMinuteClock()
 
   // The Team Brain agent's drive, read as far as the tree shows and further as folders open.
-  const volumeId = agent.teamBrain?.volumeId
+  const volumeId = agent?.teamBrain?.volumeId
   const { data: mounts, isError: mountsUnreadable } = useAgentMounts(agentSlug)
   // A drive still making its first copy has nothing to list yet: it is read once the copy is in, and the tree waits.
   // Until the drive list says which, nothing is read; a list that can't be read now leaves the drive to answer for itself.
   const mount = mounts?.find((each): each is MountSummaryWithHealth => !each.restricted && each.volumeId === volumeId)
   const copying = mount?.health === 'preparing'
-  const readable = mountsUnreadable || (mount && !copying) ? volumeId : undefined
+  const readable = cloud?.previewId ?? (mountsUnreadable || (mount && !copying) ? volumeId : undefined)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
-  const { drive, ready, error, recordGroups } = useTeamBrainDrive(agentSlug, readable, expanded, record, recordLeaving)
+  const { drive, ready, error, recordGroups } = useTeamBrainDrive(scope, readable, expanded, record, recordLeaving)
   // Opened on the loading middle: the tree then grows from it rather than popping its middle in again.
   const [openedLoading] = useState(() => !ready)
   // The loading middle stays until its line has gone back out, so the tree starts after it rather than over it.
   const [loadingDone, setLoadingDone] = useState(() => ready)
   const finishLoading = useCallback(() => setLoadingDone(true), [])
-  const location = useTeamBrainLocation(agent)
-  const noDrive = !!mounts && !mounts.some((mount) => mount.volumeId === volumeId)
+  const location = cloud ? teamBrainLocation('platform') : mount && teamBrainLocation(mount.type)
+  const noDrive = !cloud && !!mounts && !mounts.some((mount) => mount.volumeId === volumeId)
   const { front, index, rest } = useMemo(() => splitFrontPages(drive), [drive])
   const tasks = useBrainTasks(agentSlug)
   const active = tasks.some((task) => task.status === 'pending')
-  const { data: syncs = [], isError: syncsUnreadable } = useTeamBrainSyncs(agentSlug, readable)
+  const { data: syncs = [], isError: syncsUnreadable } = useTeamBrainSyncs(scope, readable)
   // Recent sessions: what a person started here, and any scheduled run waiting on someone.
-  const { data: sessions } = useSessions(agentSlug)
+  const { data: sessions } = useSessions(agent?.slug ?? null)
   const [allSessions, setAllSessions] = useState(false)
   const everySession = useMemo(() => teamBrainSessions(sessions ?? []).map(toSessionItem), [sessions])
   const navigate = useNavigate()
@@ -222,9 +228,14 @@ function OverviewBody({
   // A page opens as the Team Brain agent's own file, at the path it reads it at, as a session's drawer opens a drive file.
   // A "+N more" stands for the rest of a folder, so it opens that folder.
   const openPage = (file: TeamBrainNode, { folder }: { path: string; folder?: TeamBrainNode }) => {
-    if (!mount) return
     onSettingsOpenChange(false)
     onDrawerNarrowChange(false)
+    if (cloud) {
+      if (file.more) return setBrowse(true)
+      openFile(`/Team Brain/${file.id}`, scope, undefined, volumeFileUrls(cloud.previewId, file.id))
+      return
+    }
+    if (!mount) return
     const root = mountPathOf(mount.name)
     if (file.more) return openFolder(folder ? `${root}/${folder.id}` : root, agentSlug)
     openFile(`${root}/${file.id}`, agentSlug)
@@ -249,13 +260,13 @@ function OverviewBody({
     // first, then puts it away.
     if (target.closest('[data-keeps-drawer]')) {
       if (filesOpen && !target.closest('button')) onDrawerNarrowChange(true)
-    } else if (filesOpen && !drawerNarrow) onDrawerNarrowChange(true)
+    } else if (agent && filesOpen && !drawerNarrow) onDrawerNarrowChange(true)
     else closeFiles()
     // Narrower than xl the panel floats over the page and covers its settings button, so a click off it closes it.
     if (settingsOpen && !wide && !target.closest('#team-brain-settings')) onSettingsOpenChange(false)
   }
 
-  const { scrollRef, treeRef, dockRef, treeTop, treeHeight, viewHeight } = useStickyTree()
+  const { scrollRef, treeRef, dockRef, treeTop, treeHeight, viewHeight } = useStickyTree(cloud ? 124 : OPENING_PEEK)
   const docked = useStuck(scrollRef, dockRef, treeTop)
   const wide = useMediaQuery(SETTINGS_BESIDE_PAGE)
   // The panel stays out while it fades away after closing.
@@ -272,6 +283,14 @@ function OverviewBody({
   return (
     // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions -- a pointer convenience; each drawer has its own close button
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background" onClick={closeDrawersOnClickOff} data-team-brain-page>
+      {cloud && browse && (
+        <Dialog open onOpenChange={setBrowse}>
+          <DialogContent className="max-h-[95vh] max-w-4xl overflow-auto">
+            <DialogTitle>Team Brain files</DialogTitle>
+            <VolumeFileBrowser volumeId={cloud.previewId} />
+          </DialogContent>
+        </Dialog>
+      )}
       {error && !noDrive && <DriveErrorBanner error={error} partial={ready} />}
       <SettingsPageContainer className={cn(PAGE_WIDTH, 'space-y-8')} scrollContainerRef={scrollRef}>
         {/* The centrepiece: what Team Brain knows, as a tree floating on the page with no frame around it. It fills the
@@ -334,8 +353,14 @@ function OverviewBody({
               <div aria-hidden="true" className="team-brain-dock-cover pointer-events-none absolute -inset-x-6 -bottom-7 -z-10 bg-background" style={{ top: -treeTop }} />
               {/* On the page's glass, with the composer's buttons' corners, so it reads over the tree as it passes behind. */}
               <p className={cn('flex items-center gap-1.5 rounded-md px-3 py-1 text-sm text-muted-foreground', GLASS_SURFACE)} data-testid="team-brain-status">
-                <span className={cn('inline-block h-1.5 w-1.5 rounded-full', active ? 'bg-green-500' : 'bg-muted-foreground')} aria-hidden="true" />
-                {syncLine(active, tasks)}
+                {cloud ? (
+                  <><Cloud className="size-4" />Read only{syncs[0] && ` · Synced ${formatSince(syncs[0].at)}`}</>
+                ) : (
+                  <>
+                    <span className={cn('inline-block h-1.5 w-1.5 rounded-full', active ? 'bg-green-500' : 'bg-muted-foreground')} aria-hidden="true" />
+                    {syncLine(active, tasks)}
+                  </>
+                )}
               </p>
               {/* Opens the settings panel: where it lives, the schedule, sources, agents, turning it off. */}
               <Button
@@ -354,15 +379,15 @@ function OverviewBody({
             </header>
             {/* Talk to it, as on Agent Home: a message starts a session with the Team Brain agent. Glass, as the session's
                 composer is, so the tree shows through it as it passes over. */}
-            <div data-keeps-drawer onInput={() => filesOpen && onDrawerNarrowChange(true)}>
+            {agent && <div data-keeps-drawer onInput={() => filesOpen && onDrawerNarrowChange(true)}>
               {/* Comments submitted from the drawer go with the composer's next message, so the drawer steps aside from its Send. */}
               <TeamBrainHomeComposer agent={agent} reference={inFocus.reference} onDismissReference={inFocus.dismiss} onFocusRequested={() => filesOpen && onDrawerNarrowChange(true)} />
-            </div>
+            </div>}
           </div>
 
           {/* The latest few sessions, on the composer's glass and at its width, as Agent Home has them; See all sessions
               opens the rest in place, a page at a time. */}
-          {everySession.length > 0 && (
+          {agent && everySession.length > 0 && (
             <section
               aria-labelledby="team-brain-recent-title"
               className={cn('relative z-10 mx-auto w-full max-w-[720px] rounded-3xl px-5 pb-3 pt-4', GLASS_SURFACE)}
@@ -406,9 +431,9 @@ function OverviewBody({
             <TeamBrainSyncSummaries
               syncs={syncs}
               unreadable={syncsUnreadable}
-              agentSlug={agentSlug}
+              agentSlug={agent?.slug}
               onOpenFile={openPage}
-              onOpenSession={(sessionId) => void navigate({ to: '/agents/$slug/sessions/$sessionId', params: { slug: agentSlug, sessionId } })}
+              onOpenSession={agent && ((sessionId) => void navigate({ to: '/agents/$slug/sessions/$sessionId', params: { slug: agentSlug, sessionId } }))}
             />
           </div>
 
@@ -417,7 +442,7 @@ function OverviewBody({
             // then sticks at the top, and slides out from behind the column's glass (it sits beneath it).
             <div className="pointer-events-none absolute inset-y-0 right-0 z-0 !mt-0 w-[360px]">
               <SettingsPanel
-                agent={agent}
+                home={home}
                 placement="beside"
                 open={settingsOpen}
                 onClose={() => onSettingsOpenChange(false)}
@@ -440,7 +465,7 @@ function OverviewBody({
         <div className="pointer-events-none absolute inset-0 z-30">
           <div className={cn('mx-auto flex h-full w-full justify-end px-6 pb-6 pt-10', PAGE_WIDTH)}>
             <SettingsPanel
-              agent={agent}
+              home={home}
               placement="over"
               open={settingsOpen}
               onClose={() => onSettingsOpenChange(false)}
@@ -519,7 +544,7 @@ const OPENING_PEEK = 300
  * foot, with the top of what follows them (Recent sessions) just below the view, and sticks there, so everything after
  * it passes over the tree. That is as far back as the page scrolls; it opens a little further on (`OPENING_PEEK`).
  */
-function useStickyTree() {
+function useStickyTree(peek: number) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const treeRef = useRef<HTMLDivElement>(null)
   const dockRef = useRef<HTMLDivElement>(null)
@@ -549,7 +574,7 @@ function useStickyTree() {
     const settle = () => { settled = true }
     const place = () => {
       const shown = measure()
-      if (!settled) scroller.scrollTop = Math.max(0, OPENING_PEEK - shown)
+      if (!settled) scroller.scrollTop = Math.max(0, peek - shown)
     }
     place()
     const frame = requestAnimationFrame(place)
@@ -570,7 +595,7 @@ function useStickyTree() {
       unlisten()
       observer.disconnect()
     }
-  }, [])
+  }, [peek])
 
   return { scrollRef, treeRef, dockRef, treeTop, treeHeight, viewHeight }
 }
@@ -607,8 +632,8 @@ const PANEL_FADE_MS = 300
  * the status line toggles it, Escape closes it, and where it floats over the
  * page (narrower than xl) so does a click off it.
  */
-function SettingsPanel({ agent, placement, open, onClose, onClosed, views, recordGroups, onViewChange, onHeightChange, style }: {
-  agent: ApiAgent
+function SettingsPanel({ home, placement, open, onClose, onClosed, views, recordGroups, onViewChange, onHeightChange, style }: {
+  home: BrainHome
   /** Beside the page, in its column (sticky; `style` gives where it sticks and its tallest), or floating over it. */
   placement: 'beside' | 'over'
   open: boolean
@@ -623,9 +648,6 @@ function SettingsPanel({ agent, placement, open, onClose, onClosed, views, recor
   onHeightChange?: (height: number) => void
   style?: CSSProperties
 }) {
-  // Turning it off and changing who uses it are an admin's, as setting it up is.
-  const { isAuthMode, isAdmin, canAdminAgent } = useUser()
-  const canManage = !isAuthMode || isAdmin
   const panelRef = useRef<HTMLElement>(null)
   useLayoutEffect(() => {
     const panel = panelRef.current
@@ -634,15 +656,7 @@ function SettingsPanel({ agent, placement, open, onClose, onClosed, views, recor
     observer.observe(panel)
     return () => observer.disconnect()
   }, [onHeightChange])
-  const { data: agents = [] } = useListedAgents()
-  const deleteAgent = useDeleteAgent()
   const [confirmOff, setConfirmOff] = useState(false)
-  // Turning it off deletes the Team Brain agent; the server drops the workspace record with it, and the page
-  // goes back to the pitch once the agent list no longer has it. Its drive and files stay.
-  const turnOff = () =>
-    deleteAgent.mutate(agent.slug, {
-      onError: (error) => toast.error('Could not turn off Team Brain', { description: error instanceof Error ? error.message : undefined }),
-    })
   // Gone once it has faded: on a timer rather than transitionend, which never comes under reduced motion.
   useEffect(() => {
     if (open) return
@@ -680,36 +694,69 @@ function SettingsPanel({ agent, placement, open, onClose, onClosed, views, recor
           It scrolls when taller than the view, which clips it; the 32px inset (undone by the -m-8 above) puts that clip
           past the reach of the cards' soft shadows. */}
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-8" data-testid="team-brain-details">
-        <SyncCard agentSlug={agent.slug} />
-        <div className={SECTIONS_CARD_CLASS}>
-          <StorageSection agent={agent} />
-          <SourcesSection agentSlug={agent.slug} />
-          <AgentsSection brainSlug={agent.slug} volumeId={agent.teamBrain?.volumeId} agents={agents} canManage={canManage} />
-        </div>
-        <ViewsCard groups={recordGroups} views={views} onViewChange={onViewChange} />
-        {/* The rest of the agent's settings, as its owners see them on any agent's Agent Home, without what is above. */}
-        {canAdminAgent(agent.slug) && (
-          <div className={SECTIONS_CARD_CLASS}>
-            <PanelSection title="Advanced settings" summary={null} testId="team-brain-advanced-settings"
-              titleClassName="[[data-state=open]>&]:text-foreground"
-              contentClassName="divide-y divide-border/50 border-t border-border/50 pb-0">
-              <HomeCardLookContext.Provider value={ADVANCED_LOOK}>
-                <AgentSettingsColumn agent={agent} scheduledTasks={NO_TASKS} hideConnections hiddenVolumeId={agent.teamBrain?.volumeId} />
-              </HomeCardLookContext.Provider>
-            </PanelSection>
-          </div>
+        {home.agent ? (
+          <AgentSettings agent={home.agent} confirmOff={confirmOff} setConfirmOff={setConfirmOff}>
+            <ViewsCard groups={recordGroups} views={views} onViewChange={onViewChange} />
+          </AgentSettings>
+        ) : (
+          <CloudSettings link={home.cloud} confirmOff={confirmOff} setConfirmOff={setConfirmOff}>
+            <ViewsCard groups={recordGroups} views={views} onViewChange={onViewChange} />
+          </CloudSettings>
         )}
-        {/* Last, on a glass row of its own: red only in its words until hovered. */}
-        {canManage && <Button
-          variant="ghost"
-          className={cn('h-12 w-full rounded-2xl text-destructive hover:bg-destructive/10 hover:text-destructive', GLASS_SURFACE)}
-          onClick={() => setConfirmOff(true)}
-          disabled={deleteAgent.isPending}
-          data-testid="team-brain-turn-off"
-        >
-          Turn off Team Brain
-        </Button>}
       </div>
+    </aside>
+  )
+}
+
+interface BrainSettingsProps {
+  confirmOff: boolean
+  setConfirmOff: (open: boolean) => void
+  children: ReactNode
+}
+
+function AgentSettings({ agent, confirmOff, setConfirmOff, children }: BrainSettingsProps & { agent: ApiAgent }) {
+  // Turning it off and changing who uses it are an admin's, as setting it up is.
+  const { isAuthMode, isAdmin, canAdminAgent } = useUser()
+  const canManage = !isAuthMode || isAdmin
+  const { data: agents = [] } = useListedAgents()
+  const deleteAgent = useDeleteAgent()
+  // Turning it off deletes the Team Brain agent; the server drops the workspace record with it, and the page
+  // goes back to the pitch once the agent list no longer has it. Its drive and files stay.
+  const turnOff = () =>
+    deleteAgent.mutate(agent.slug, {
+      onError: (error) => toast.error('Could not turn off Team Brain', { description: error instanceof Error ? error.message : undefined }),
+    })
+  return (
+    <>
+      <SyncCard agentSlug={agent.slug} />
+      <div className={SECTIONS_CARD_CLASS}>
+        <StorageSection agent={agent} />
+        <SourcesSection agentSlug={agent.slug} />
+        <AgentsSection brainSlug={agent.slug} volumeId={agent.teamBrain?.volumeId} agents={agents} canManage={canManage} />
+      </div>
+      {children}
+      {/* The rest of the agent's settings, as its owners see them on any agent's Agent Home, without what is above. */}
+      {canAdminAgent(agent.slug) && (
+        <div className={SECTIONS_CARD_CLASS}>
+          <PanelSection title="Advanced settings" summary={null} testId="team-brain-advanced-settings"
+            titleClassName="[[data-state=open]>&]:text-foreground"
+            contentClassName="divide-y divide-border/50 border-t border-border/50 pb-0">
+            <HomeCardLookContext.Provider value={ADVANCED_LOOK}>
+              <AgentSettingsColumn agent={agent} scheduledTasks={NO_TASKS} hideConnections hiddenVolumeId={agent.teamBrain?.volumeId} />
+            </HomeCardLookContext.Provider>
+          </PanelSection>
+        </div>
+      )}
+      {/* Last, on a glass row of its own: red only in its words until hovered. */}
+      {canManage && <Button
+        variant="ghost"
+        className={cn('h-12 w-full rounded-2xl text-destructive hover:bg-destructive/10 hover:text-destructive', GLASS_SURFACE)}
+        onClick={() => setConfirmOff(true)}
+        disabled={deleteAgent.isPending}
+        data-testid="team-brain-turn-off"
+      >
+        Turn off Team Brain
+      </Button>}
       <AlertDialog open={confirmOff} onOpenChange={setConfirmOff}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -727,7 +774,82 @@ function SettingsPanel({ agent, placement, open, onClose, onClosed, views, recor
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </aside>
+    </>
+  )
+}
+
+function CloudSettings({ link, confirmOff, setConfirmOff, children }: BrainSettingsProps & { link: CloudBrainView }) {
+  const { id, revision } = link
+  // Refresh the descriptive details only while settings are open. The saved grant always names the original drive.
+  const lookup = useCloudTeamBrain(true)
+  const current = lookup.state === 'found' && sameCloudDrive(lookup.brain, link.brain)
+  const brain = current ? lookup.brain : link.brain
+  const { data: agents = [] } = useListedAgents()
+  const reading = agents.filter(agent => readsCloudBrain(link, agent.slug))
+  const target = useTargetSwitch()
+  const change = useChangeCloudBrain()
+  const { Icon, name } = teamBrainLocation('platform')
+  return (
+    <>
+      <div className={cn('flex min-h-12 items-center justify-between gap-2 rounded-2xl px-4 py-2', GLASS_SURFACE)}>
+        <span className="min-w-0">
+          <span className={cn('block', PANEL_LABEL_CLASS)}>Sync schedule</span>
+          <span className="block truncate text-[11px] text-muted-foreground">{URL.parse(brain.deploymentUrl)?.host}</span>
+        </span>
+        <span className={SECTION_COUNT_CLASS}>{scheduleLabel(brain)}</span>
+      </div>
+      {!current && lookup.state !== 'checking' && (
+        <p className="text-xs text-muted-foreground">
+          {lookup.state === 'found' || lookup.state === 'no-brain' || lookup.state === 'unsupported'
+            ? 'The cloud workspace no longer lists this drive as Team Brain. Disconnect to choose another drive.'
+            : 'Cloud details are unavailable. Showing the schedule and sources saved when you connected.'}
+        </p>
+      )}
+      <div className={SECTIONS_CARD_CLASS}>
+        <PanelSection title="Storage location" summary={<><Icon className="size-4" />{name}</>} testId="team-brain-storage-section">
+          <IntegrationRow icon={<Icon className="size-4" />} name={brain.name} subtitle="Read only" />
+        </PanelSection>
+        {brain.sources.length > 0 && (
+          <PanelSection title="Sources" summary={brain.sources.length} testId="team-brain-sources">
+            {brain.sources.map(slug => <IntegrationRow key={slug} icon={<ServiceIcon slug={slug} className="size-4" />} name={slug} />)}
+          </PanelSection>
+        )}
+        <PanelSection title="Agents" testId="team-brain-agents" summary={
+          <StackSummary count={reading.length} marks={reading.map(agent => <AgentAvatar key={agent.slug} agent={agent} size={18} />)} />
+        }>
+          <div className="px-4 pt-3">
+            <ReaderChoices readers={{ agents: link.agents, everyAgent: link.everyAgent }} disabled={change.isPending}
+              onChange={readers => change.mutate({ action: 'update', id, revision, readers })} />
+          </div>
+        </PanelSection>
+      </div>
+      {children}
+      {change.error && <p role="alert" className="text-sm text-destructive">{change.error.message}</p>}
+      <Button variant="ghost" className={cn('h-12 w-full rounded-2xl', GLASS_SURFACE)} disabled={target.switching || change.isPending}
+        onClick={() => void target.switchTo('cloud')} data-testid="team-brain-open-cloud">
+        <Cloud /> Open in Cloud
+      </Button>
+      <Button variant="ghost" className={cn('h-12 w-full rounded-2xl text-destructive hover:bg-destructive/10 hover:text-destructive', GLASS_SURFACE)}
+        onClick={() => setConfirmOff(true)} disabled={change.isPending} data-testid="team-brain-disconnect">
+        Disconnect Team Brain
+      </Button>
+      <AlertDialog open={confirmOff} onOpenChange={setConfirmOff}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Disconnect Team Brain?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Agents on this computer will lose access through this connection. Your team’s cloud workspace and files stay as they are.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Stay connected</AlertDialogCancel>
+            <AlertDialogAction onClick={() => change.mutate({ action: 'disconnect', id, revision })} data-testid="team-brain-disconnect-confirm">
+              Disconnect
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
   )
 }
 

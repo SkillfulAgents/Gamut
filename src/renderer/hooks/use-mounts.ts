@@ -126,11 +126,12 @@ export function useVolumesManager(agentSlug: string) {
   const registry = useVolumeDefinitions()
   const definitions = registry.data ?? []
   // The registry and mount list refresh independently, and older servers send
-  // full mount details for every attachment. Both lists must allow direct access.
+  // full mount details for every attachment. Both lists must allow direct access. Cloud Team Brain is a
+  // separate read grant with no saved drive definition, managed only on its own page.
   const accessible = new Set(definitions.map(drive => drive.id))
   const loadError = mountError || registry.error
   const mounts = registry.data && !loadError && Array.isArray(mountsData) ? mountsData.map(mount =>
-    mount.restricted || accessible.has(mount.volumeId) ? mount : { restricted: true as const, id: mount.id, volumeName: mount.volumeName },
+    mount.restricted || mount.cloudBrain || accessible.has(mount.volumeId) ? mount : { restricted: true as const, id: mount.id, volumeName: mount.volumeName },
   ) : []
   const { canUseAgent, canAdminAgent } = useUser()
   const canModifyMounts = canUseAgent(agentSlug)
