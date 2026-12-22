@@ -82,6 +82,15 @@ describe('getConnectionToken', () => {
     })
   }
 
+  it('reads granted scopes from the connection without returning credentials', async () => {
+    mockFetchOk(makeComposioResponse({
+      authScheme: 'OAUTH2', val: { scope: 'one two', access_token: 'private' },
+    }))
+    const connection = await getConnection('conn-1')
+    expect(connection.oauthScopes).toEqual(['one', 'two'])
+    expect(JSON.stringify(connection)).not.toContain('private')
+  })
+
   it('extracts access_token for OAUTH2 scheme', async () => {
     mockFetchOk(makeComposioResponse({
       authScheme: 'OAUTH2',

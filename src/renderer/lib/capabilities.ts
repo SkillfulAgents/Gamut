@@ -196,3 +196,9 @@ export function offersMcpReachChoice(): boolean {
   const distribution = serverFacts()?.distribution
   return !!distribution && distribution !== 'deployment'
 }
+
+/** A user-picked directory in this browser. Never expose it to a dashboard or a desktop shell. */
+export function canSyncBrowserFolder() {
+  return !isElectron() && window.isSecureContext && window.top === window &&
+    'showDirectoryPicker' in window && 'indexedDB' in window && 'locks' in navigator
+}

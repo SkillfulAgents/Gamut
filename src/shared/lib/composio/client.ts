@@ -294,6 +294,7 @@ export async function getOrCreateAuthConfig(
 // ============================================================================
 
 export interface ComposioConnection {
+  oauthScopes?: string[]
   id: string
   status: 'ACTIVE' | 'INITIATED' | 'INITIALIZING' | 'FAILED' | 'EXPIRED' | 'INACTIVE' | 'REVOKED'
   toolkitSlug?: string
@@ -439,9 +440,11 @@ export async function getConnection(
     'v3',
     auth,
   )
+  const scope = response.state?.val?.scope
   return {
     id: response.id,
     status: response.status as ComposioConnection['status'],
+    ...(typeof scope === 'string' && { oauthScopes: scope.split(/\s+/).filter(Boolean) }),
     displayName: accountName(response),
   }
 }

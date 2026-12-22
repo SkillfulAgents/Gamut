@@ -3,7 +3,7 @@ import { toast } from 'sonner'
 import { ChevronLeft, FolderOpen, X } from 'lucide-react'
 import type { GlobalAccess, VolumeDefinitionSummary } from '@shared/lib/types/mount'
 import { localVolumeConfigSchema } from '@shared/lib/volumes/volume-config-schema'
-import { canUseHostFeatures } from '@renderer/lib/capabilities'
+import { canSyncBrowserFolder, canUseHostFeatures } from '@renderer/lib/capabilities'
 import { useHideSettingsHeader, useFullWidthSettingsContent } from '@renderer/components/settings/settings-page'
 import { AgentAssignmentList } from '@renderer/components/agents/agent-assignment-list'
 import { AppLink } from '@renderer/components/ui/app-link'
@@ -19,6 +19,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@renderer/components/ui/alert-dialog'
 import { parseVolumeName } from './volume-details-schema'
 import { VolumeAccessHeader } from './volume-access-header'
+import { DriveSyncPanel } from './drive-sync-panel'
 import { VolumeIcon } from './volume-icon'
 import { VolumeFileBrowser } from './volume-file-browser'
 
@@ -174,6 +175,7 @@ export function VolumeDetailPage({ volume, onBack, backLabel = 'Drives', onDelet
     </div>
     <div className="grid gap-6 items-start grid-cols-1 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)] pt-4">
       <div className="min-w-0 space-y-6">
+        {volume.type === 'googledrive' && volume.visibility === 'private' && volume.canManage && canSyncBrowserFolder() && <DriveSyncPanel id={volume.id} />}
         <VolumeAgentsList volume={volume} />
         {volume.canManage && <VolumeSettings volume={volume} onDelete={onDelete} />}
       </div>

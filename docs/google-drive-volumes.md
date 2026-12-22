@@ -177,3 +177,44 @@ API references: [Drive files](https://developers.google.com/workspace/drive/api/
 [export](https://developers.google.com/workspace/drive/api/reference/rest/v3/files/export),
 [resumable upload](https://developers.google.com/workspace/drive/api/guides/manage-uploads#resumable),
 [shared drives](https://developers.google.com/workspace/drive/api/guides/enable-shareddrives).
+
+## Manual folder sync in a browser
+
+**Prototype safety warning.** Use a disposable project with independent backups. Save and close files and pause local agents, editors and other sync clients before pulling. A native save made during Chrome’s final replacement can be lost without warning. Recovery preserves the earlier version and cannot restore that late save. This can also happen if another program creates a file at the same path during a pull.
+
+In a secure, top-level browser with directory picking, open a private Google Drive you manage with your own Google account. Select **Sync with this computer** and choose a dedicated working folder. Allow read and write access to this folder. The browser remembers your choice and may ask you to renew permission. Pairing the folder does not transfer files or grant agents access to your computer.
+
+### Where changes go
+
+- **Pull** scans both sides and shows one confirmation listing the number of updates and new files. Expand the summary to inspect paths. Confirm to download into the original folder at matching relative paths. For example, Drive's `notes/Brief.txt` goes directly into `notes/Brief.txt` in your project. No confirmation appears if nothing needs downloading.
+- **Push** scans and immediately sends all eligible local additions and edits to Drive. Review your folder and set exclusions first. Push requires a reported full Drive grant and Google write access. Existing files keep their Drive IDs. If Drive has changed since the scan, Gamut refuses the update. Push never applies incoming changes to your project.
+- **Empty replacements** are listed in the confirmation before replacing any populated file with an empty one. This is the only case where Push asks for confirmation. Cancel to leave the batch untouched.
+- **Conflicts** are skipped. Expand the summary to find files edited on both sides. Preserve both versions before merging manually. When both copies agree, the next Push or Pull records a match automatically. A matching rename on both sides or an identical replacement with a new Drive ID needs no transfer. A path absent from both scans drops out of tracking. One-sided deletions, suspected moves and ambiguous paths still need review. Deletions never propagate.
+- **Recently saved** means a local replacement target was modified within the last three seconds. Pause activity and pull again. The browser cannot tell whether a native editor is open or has unsaved work.
+- **Recovery** saves and verifies the prior contents before replacement under `Gamut recovery/<pairing>/Local/<batch>/<path>` for Pull and `Gamut recovery/<pairing>/Drive/<batch>/<path>` for Push. Find the pairing ID in **Folder sync settings**. Both directions share a 1 GiB limit per pairing. A backup failure blocks the replacement. Move older backups elsewhere when full. To restore, compare versions, copy the chosen backup to its working path and push if appropriate.
+
+Backups can contain sensitive data. Sync ignores `Gamut recovery`. Disconnecting, resetting an incompatible pairing or clearing site storage forgets pairing state and leaves files on disk.
+
+### Project folders and limits
+
+Each side allows 1,000 scanned file entries, 1,000 subfolders, 16 levels of subfolders, 25 MiB per file and 1 GiB of eligible file data. The pairing tracks at most 1,000 paths including one-sided missing and previously tracked excluded files. Gamut creates necessary parent directories. Empty directories do not transfer.
+
+Limits are inclusive. Oversized files are skipped and counted in the summary. Expand it to see exact byte counts. Skipped files count toward the entry limit. A scan over a folder limit stops. A transfer that would exceed the destination file or byte limit is blocked. Exclude paths or choose a smaller project. A single Drive directory is limited to 2,000 raw entries before exclusions.
+
+- Valid portable names include Unicode, spaces, parentheses, apostrophes and extensionless names. Each segment must pass `sanitize-filename` unchanged, including its 255-byte limit. Relative paths are limited to 1,024 UTF-16 code units. Hidden names, unsafe components, duplicate names, case or normalization collisions, native Google files and shortcuts are skipped. Drive names containing slashes are never interpreted as paths.
+- Exclusions accept comma-separated names, relative paths or extension patterns such as `node_modules, src/tmp, *.log`. Rules are saved on scan and apply to both directions. Exclusions leave existing copies in place and do not restrict other access to Drive.
+- Files with known binary extensions are copied as bytes without inspecting their contents. Other proposed uploads must pass UTF-8, private key and potential credential checks. These checks can miss secrets or flag ordinary text. Review uploads, especially archives and binary files. Anyone with destination access may see them.
+
+### Implementation and recovery
+
+A local storage hint lets unpaired drive pages skip the provider lookup. It grants no access. The browser stores the directory handle, pairing revision and verified IDs, versions and SHA-256 hashes in IndexedDB. Verified transfers and identical files advance the baseline independently. A pairing belongs to the origin, Gamut user, saved drive, account row, Google user and root. Refreshing the same identity's connection invalidates old previews while retaining the pairing. A Web Lock and revision check reject stale tabs.
+
+The host authorizes each request and rechecks upload access. Sync shares Drive listing pagination, recent root checks, mutation locks and listing invalidation with mounted volumes. It resolves raw names from the configured root, without following shortcuts or exporting native files. Listings batch up to 16 folders. Existing nested files carry parent IDs as hints so the host can verify every name and parent from the authorized root in a single query. Newly created and long paths still use sequential lookups. Incomplete or repeating listings also stop mounted drive listings. Local files are rehashed on each scan. Up to two transfers run together. Individual files are buffered for hashing in the browser. The host verifies downloaded bytes before responding. If the proxy dropped a UTF-8 byte order mark, it tries restoring it. For altered JSON it retries in two ranges to avoid conversion. Only an exact size and SHA-256 match succeeds. Other transformations fail that file without advancing its baseline.
+
+When analytics is enabled, `drive_sync_completed` reports direction and counts of completed transfers, skips, failures and failed final checks. `drive_sync_interrupted` distinguishes cancellations from errors. Events omit paths, names and file contents.
+
+Existing Drive files use v2 PUT with `If-Match` on the reviewed revision. Media uploads up to 512 KiB use a single request. Larger uploads carry the ETag when starting a resumable session and sending each chunk. The host validates the incoming digest before sending the final chunk. The v3 media PATCH path accepted a stale tag during testing. New files use the mounted drive's v3 uploader. External concurrent creates can still produce duplicate names on Drive. The post-write check rejects ambiguous results.
+
+Local writes use an exclusive browser stream. Gamut checks the target before closing, rechecks metadata after hashing an existing file and verifies the result afterward. A browser lock cannot exclude external writers. Chrome can replace a native save after that last check and still pass verification. A failed first write can leave an empty placeholder. Inspect it before retrying. Gamut never automatically deletes a path another writer might have changed.
+
+A file-level failure leaves other independent transfers eligible. Lost access, a network outage or throttling can stop the run. **Cancel** stops scheduling new transfers and requests cancellation of ongoing work. A write may already have committed. Retry Push or Pull to reconcile completed work and continue.
