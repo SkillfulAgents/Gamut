@@ -9,7 +9,7 @@
 # Pinned by digest: when Docker Hub moves the tag, every layer's cache key
 # changes, so the image rebuilds from scratch and every user re-pulls all of
 # it. Dependabot (.github/dependabot.yml) proposes the new digest as a PR.
-FROM ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb AS base
+FROM ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f AS base
 
 # Prevent interactive prompts during installation
 ENV DEBIAN_FRONTEND=noninteractive
@@ -238,7 +238,9 @@ FROM base AS runtime
 # The container's init: start.sh runs the server under tini, which reaps the
 # processes orphaned in the container. Here rather than in base's package
 # list so adding it leaves base's layers, the browser's among them, as they were.
+# sqlite3 after it is here for the same reason.
 RUN apt-get update && apt-get install -y --no-install-recommends tini \
+    sqlite3 \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy package files
@@ -395,6 +397,8 @@ ENV DISABLE_AUTOUPDATER=1
 # discarded on every restart (each start is `rm -f` + a fresh `run`), so any
 # dashboard dependency install after a wake re-downloaded every package.
 ENV BUN_INSTALL_CACHE_DIR=/workspace/.bun-cache
+# Python block-buffers output that is not a terminal. Unbuffered, an agent's log fills as the script runs.
+ENV PYTHONUNBUFFERED=1
 # ENABLE_TOOL_SEARCH is deliberately NOT set here. The host passes 'true' or
 # 'false' for every session, depending on whether the provider's endpoint
 # expands deferred tools (BaseLlmProvider.toolSearchEnv); unset would read as

@@ -1,6 +1,6 @@
 import Database from 'better-sqlite3'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
-import { inactivityTimeoutMs, AgentDurableObject, bridgeWebSocket, coldFiles, restoreBudgetMs, serveWorkspaceRequest } from './cloudflare-agent'
+import { inactivityTimeoutMs, AgentDurableObject, bridgeWebSocket, restoreBudgetMs, serveWorkspaceRequest } from './cloudflare-agent'
 import type { CloudflareAgentActorDO } from './cloudflare-agent-actor-do'
 import { heldObjectActor, objectActor } from './object-actors'
 import { SavedWorkspace, linkTarget, type ListedObject } from '../lib/saved-workspace'
@@ -10,6 +10,7 @@ import { captureException } from '@shared/lib/error-reporting'
 import { describeFileOpsContract } from '@shared/lib/agent-actor/testing/file-ops-contract'
 import { createCloudflareFileOps } from '../cloudflare-file-ops'
 import { sleepingStoreOn } from '../cloudflare-container-control'
+import { coldFiles } from '../container/workspace-restore.mjs'
 import { memoryR2Bucket } from '../testing/memory-r2-bucket'
 
 vi.mock('@shared/lib/error-reporting', () => ({ captureException: vi.fn() }))
@@ -671,6 +672,54 @@ describe('AgentDurableObject with pending jobs on its saved files', () => {
     expect(jobsOf(agent.object)).toEqual([])
   })
 
+  it('answers a sleeping read elsewhere while the jobs run, and waits for them on a read where one is', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const agent = await pending()
+    agent.r2.seed('notes.md', 'call Dana on Friday', { mode: '644' })
+    let reachR2!: () => void
+    const r2Slow = new Promise<void>((resolve) => { reachR2 = resolve })
+    const remove = agent.r2.bucket.delete.bind(agent.r2.bucket)
+    vi.spyOn(agent.r2.bucket, 'delete').mockImplementationOnce(async (keys) => {
+      await r2Slow
+      return remove(keys)
+    })
+    internalsOf(agent.object).onContainerExit('code 0')
+
+    expect(await agent.object.storedEntry('notes.md')).toMatchObject({ path: 'notes.md' })
+    let mediaListed = false
+    const media = agent.object.storedEntry('media').then((entry) => {
+      mediaListed = true
+      return entry
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(mediaListed).toBe(false)
+    expect(jobsOf(agent.object)).toHaveLength(2)
+
+    reachR2()
+    expect(await media).toEqual([expect.objectContaining({ path: 'media/first-cut.mp4' })])
+    expect(jobsOf(agent.object)).toEqual([])
+  })
+
+  it('removes what a stopped container removed in a few R2 deletes, not one per file', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const agent = runningAgent(false)
+    const container = { running: true }
+    Object.assign(agent.ctx, { container })
+    const removed = Array.from({ length: 1500 }, (_, i) => ({ key: `runs/run-${i}.json`, version: `v-run-${i}` }))
+    for (const { key, version } of removed) agent.r2.seed(key, '{"score": 1}', { mode: '644' }, { version })
+    agent.r2.seed('notes.md', 'call Dana on Friday', { mode: '644' })
+    await agent.object.removeSaved(removed, true)
+    const deletes = vi.spyOn(agent.r2.bucket, 'delete')
+
+    container.running = false
+    internalsOf(agent.object).onContainerExit('code 0')
+    await internalsOf(agent.object).storeLock
+
+    expect(agent.r2.saved()).toEqual(['notes.md'])
+    expect(deletes.mock.calls.map(([keys]) => [keys].flat().length)).toEqual([1000, 500])
+    expect(jobsOf(agent.object)).toEqual([])
+  })
+
   it('returns the staged bytes and metadata on the first sleeping read', async () => {
     const agent = await pending()
     const [part, stat] = await Promise.all([
@@ -866,6 +915,16 @@ describe('coldFiles', () => {
 
     // About 1 s for the report and next to nothing for the notes; the video's 2.3 s would pass the 2 s.
     expect(paths(coldFiles(files, 2_000))).toEqual(['media/launch.mp4'])
+  })
+
+  it('selects the same equal-size files at pack time and wake regardless of input order', () => {
+    const first = sized('reports/a.csv', 60 * MiB)
+    const second = sized('reports/b.csv', 60 * MiB)
+    const atStop = coldFiles([second, first], 1_000)
+    const atWake = coldFiles([first, second], 1_000)
+
+    expect(paths(atStop)).toEqual(['reports/b.csv'])
+    expect(paths(atWake)).toEqual(paths(atStop))
   })
 
   it('counts each file, so many small files fill the budget too: about 7,500 a second', () => {
@@ -1152,6 +1211,20 @@ describe('AgentDurableObject writing a file while its agent sleeps', () => {
     expect(agent.r2.saved()).toEqual(['reports/q3.md'])
   })
 
+  it('lets the container restore in place without returning the full listing', async () => {
+    const agent = runningAgent(false)
+    const requests: Request[] = []
+    Object.assign(agent.object, { containerFetch: async (req: Request) => {
+      requests.push(req)
+      return new Response(null, { status: 204 })
+    } })
+
+    await (agent.object as unknown as { restoreWorkspace(): Promise<void> }).restoreWorkspace()
+
+    expect(requests).toHaveLength(1)
+    expect(requests[0].headers.get('x-restore-budget-ms')).toBe('2000')
+  })
+
   it('restores each entry as it was saved: a file with its mode and time, a folder, a link with its target, each with its version', async () => {
     const agent = runningAgent(false)
     agent.r2.seed('AGENTS.md', 'first', { mode: '600', mtime: String(Date.UTC(2026, 9, 22, 12)) }, { version: 'v1' })
@@ -1197,6 +1270,19 @@ describe('AgentDurableObject writing a file while its agent sleeps', () => {
 
     expect(restore.files.map((entry) => entry.path).sort()).toEqual(['AGENTS.md', 'media/launch.mp4'])
     expect(restore.cold).toEqual(['media/launch.mp4'])
+  })
+
+  it('restores a container listing too large to spread into a single call', async () => {
+    const workspace = new SavedWorkspace(r2Bucket().bucket, OBJECT)
+    const listed: ListedObject[] = Array.from({ length: 200_000 }, (_, i) => ({
+      key: `report-${299_999 - i}.csv`, size: 1, version: 'v1', customMetadata: {},
+    }))
+
+    const files = await workspace.list(listed)
+
+    expect(files).toHaveLength(listed.length)
+    expect(files[0].path).toBe('report-100000.csv')
+    expect(files[files.length - 1].path).toBe('report-299999.csv')
   })
 
   it("takes the container's listing in any order as its own: in key order, and without what a file at a path hides", async () => {

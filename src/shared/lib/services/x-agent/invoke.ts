@@ -13,11 +13,12 @@ import { deleteMessageAuthorBestEffort, insertMessageAuthorBestEffort } from '@s
 import { userExists } from '@shared/lib/services/user-profile-service'
 import { isAuthMode } from '@shared/lib/auth/mode'
 import { runWithOptionalUser } from '@shared/lib/platform-attribution'
+import { runWithAgent } from '@shared/lib/platform-attribution/request-context'
 import { getAgentRecord } from '@shared/lib/services/agent-service'
 import { agents } from '@shared/lib/agent-actor'
 import { deliveryFailure, startFailure } from '@shared/lib/agent-actor/delivery-errors'
 import type { FileOps } from '@shared/lib/agent-actor/types'
-import type { ContainerSession, EffortLevel, SpeedLevel } from '@shared/lib/container/types'
+import type { ContainerSession, EffortLevel, MessageSender, SpeedLevel } from '@shared/lib/container/types'
 import type { SessionMetadata } from '@shared/lib/types/agent'
 import { clampEffortForDisplay, clampSpeedForDisplay } from '@shared/lib/container/runtime-options'
 import { bindAgentModelChoice } from '@shared/lib/llm-provider/connection-runtime'
@@ -220,6 +221,7 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
   const deliveryCutoff = Date.now() + DELIVERY_CUTOFF_MS
   const callerSlug = caller.kind === 'agent' ? caller.agentSlug : undefined
   const callerSessionId = caller.kind === 'agent' ? caller.sessionId : undefined
+  const sender: MessageSender = caller.kind === 'agent' ? { type: 'agent', id: caller.agentSlug } : { type: 'human', id: caller.userId }
   const callerLog = callerLogFields(caller)
   const {
     slug: rawTargetSlug,
@@ -379,7 +381,9 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
   }
   const running = (sessionId: string, note: string | undefined): XAgentResult<InvokeOutcome> =>
     ({ ok: true, value: { sessionId, status: 'running', ...(note ? { error: note } : {}) } })
-  return runWithOptionalUser(attributedUserId, async (): Promise<XAgentResult<InvokeOutcome>> => {
+  // The target's container start, session and message are the target's work, and
+  // so is whatever that start leaves running after this request.
+  return runWithAgent(targetSlug, () => runWithOptionalUser(attributedUserId, async (): Promise<XAgentResult<InvokeOutcome>> => {
     // Stages for runtime 500s: ensure_running → create_session / send_message.
     let stage = 'ensure_running'
     let stagedTargetDirectory: string | undefined
@@ -469,6 +473,7 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
             // Automated for a user caller too, on purpose (SUP-1569): an
             // MCP-started session is hidden and promoted like an agent-invoked one.
             options: { isAutomated: true },
+            context: { sender },
           })
         } catch (sendError) {
           if (deliveryFailure(sendError)?.accepted === false) await discardUndelivered()
@@ -563,6 +568,7 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
           metadata: { isAutomated: true },
         },
           name: sessionName,
+          context: { sender },
           metadata: { ...callerMetadata, ...(createdByUserId ? { createdByUserId } : {}) },
           notAfter: deliveryCutoff,
           attachTimeoutMs: SUBSCRIBE_TIMEOUT_MS,
@@ -625,5 +631,5 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
       })
       return fail(500, `Failed to invoke agent (${stage}): ${message}`)
     }
-  })
+  }))
 }

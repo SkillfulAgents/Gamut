@@ -5,7 +5,7 @@ import userEvent from '@testing-library/user-event'
 import type { CreateAgentFormProps } from '@renderer/components/agents/create-agent-form'
 import type { SignupHandoff } from '@renderer/context/nav-transient-context'
 
-const { track, handoff, formProps, formSubmit, create, rename, setAvatar, remove, start, navigate } = vi.hoisted(() => ({
+const { track, handoff, formProps, formSubmit, create, rename, setAvatar, remove, start, navigate, user, invitePending } = vi.hoisted(() => ({
   track: vi.fn(),
   create: vi.fn(async ({ name }: { name: string }) => ({ name, slug: 'scout', displaySlug: 'scout-id', replayed: false })),
   rename: vi.fn(async () => ({ slug: 'scout', displaySlug: 'scouty-id' })),
@@ -16,6 +16,8 @@ const { track, handoff, formProps, formSubmit, create, rename, setAvatar, remove
   handoff: { current: null as SignupHandoff | null },
   formProps: { current: null as CreateAgentFormProps | null },
   formSubmit: vi.fn(async () => {}),
+  user: { isAuthMode: false },
+  invitePending: vi.fn(async () => true),
 }))
 
 vi.mock('@renderer/hooks/use-agents', () => ({
@@ -32,6 +34,17 @@ vi.mock('@tanstack/react-router', async (original) => ({
 }))
 vi.mock('@renderer/components/agents/agent-addons-step', () => ({
   AgentAddonsStep: ({ header }: { header: React.ReactNode }) => <div>{header}</div>,
+}))
+
+vi.mock('@renderer/context/user-context', () => ({
+  useUser: () => ({ isAuthMode: user.isAuthMode, canAdminAgent: () => true }),
+}))
+// The step is covered by its own tests; here only its place in the flow.
+vi.mock('@renderer/components/agents/agent-teammates-step', () => ({
+  AgentTeammatesStep: ({ header, invitePendingRef }: { header: React.ReactNode; invitePendingRef: React.MutableRefObject<(() => Promise<boolean>) | null> }) => {
+    invitePendingRef.current = invitePending
+    return <div data-testid="agent-teammates-step">{header}</div>
+  },
 }))
 
 vi.mock('@renderer/context/nav-transient-context', () => ({
@@ -51,11 +64,12 @@ vi.mock('@renderer/components/agents/create-agent-form', () => ({
 import { CreateAgentChrome, CreateAgentContinueButton, CreateAgentSkipButton, CreateAgentStep } from './create-agent-step'
 import { useCreateAgentFlow, type CreationOptions } from '@renderer/hooks/use-create-agent-flow'
 
-/** The step plus the corner's Skip and the bottom row's Continue, as the create screen and wizard lay them out. */
+/** The step plus the corner's Skip and the bottom row's Back and Continue, as the create screen and wizard lay them out. */
 function Harness(options: CreationOptions) {
   const flow = useCreateAgentFlow(options)
   return (
     <>
+      <button type="button" data-testid="back" onClick={() => flow.back()} />
       <CreateAgentSkipButton flow={flow} />
       <CreateAgentStep flow={flow} />
       <CreateAgentContinueButton flow={flow} />
@@ -64,6 +78,7 @@ function Harness(options: CreationOptions) {
 }
 
 beforeEach(() => {
+  user.isAuthMode = false
   handoff.current = null
   formProps.current = null
   vi.clearAllMocks()
@@ -76,6 +91,52 @@ async function toAddons() {
 }
 
 describe('CreateAgentStep', () => {
+  it('asks about teammates last where people can be invited, and finishes from there', async () => {
+    user.isAuthMode = true
+    await toAddons()
+    // Add-ons is no longer the last step: its button goes on, not Done.
+    expect(screen.queryByTestId('create-agent-finish')).toBeNull()
+    await userEvent.click(screen.getByTestId('create-agent-addons-continue'))
+
+    expect(screen.getByRole('heading', { name: 'Should we bring in any teammates? You can always invite more later.' })).toBeInTheDocument()
+    // The job step's form stays mounted: it holds the prompt the create sends.
+    expect(screen.getByTestId('create-agent-form')).not.toBeVisible()
+
+    expect(screen.getByTestId('create-agent-finish')).toHaveTextContent('Done')
+    await userEvent.click(screen.getByTestId('create-agent-finish'))
+    expect(formSubmit).toHaveBeenCalledTimes(1)
+  })
+
+  it('has no teammates step where nobody can be invited', async () => {
+    await toAddons()
+    expect(screen.queryByTestId('create-agent-addons-continue')).toBeNull()
+    expect(screen.getByTestId('create-agent-finish')).toHaveTextContent('Done')
+  })
+
+  it('sends the teammates picked and not yet invited before it finishes, and stays when one fails', async () => {
+    user.isAuthMode = true
+    await toAddons()
+    await userEvent.click(screen.getByTestId('create-agent-addons-continue'))
+
+    invitePending.mockResolvedValueOnce(false)
+    await userEvent.click(screen.getByTestId('create-agent-finish'))
+    expect(formSubmit).not.toHaveBeenCalled()
+    expect(screen.getByTestId('agent-teammates-step')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByTestId('create-agent-finish'))
+    expect(invitePending).toHaveBeenCalledTimes(2)
+    expect(formSubmit).toHaveBeenCalledTimes(1)
+  })
+
+  it('steps back from teammates to add-ons', async () => {
+    user.isAuthMode = true
+    await toAddons()
+    await userEvent.click(screen.getByTestId('create-agent-addons-continue'))
+    await userEvent.click(screen.getByTestId('back'))
+    expect(screen.queryByTestId('agent-teammates-step')).toBeNull()
+    expect(screen.getByRole('heading', { name: 'Want to give me any add-ons? You can always modify later.' })).toBeInTheDocument()
+  })
+
   it('skips the creation event when the named agent was already created by the first request', async () => {
     create.mockResolvedValueOnce({ name: 'Scout', slug: 'scout', displaySlug: 'scout-id', replayed: true })
     await toAddons()

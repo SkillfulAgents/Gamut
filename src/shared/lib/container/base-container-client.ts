@@ -1489,6 +1489,7 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
       const hostAuthHeaders = await this.getHostAuthHeaders()
 
       const controller = new AbortController()
+      const deadlineAtMs = Date.now() + timeoutMs
       timeoutId = setTimeout(() => controller.abort(), timeoutMs)
 
       // Older images ignore unknown body fields on POST /sessions. Use a
@@ -1499,6 +1500,7 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...hostAuthHeaders },
         body: JSON.stringify({
+          deadlineAtMs,
           metadata: options.metadata,
           llmProviderId: selected.llmProviderId,
           llmRuntime,
@@ -1507,6 +1509,7 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
           availableEnvVars: options.availableEnvVars,
           initialMessage: options.initialMessage,
           initialMessageUuid: options.initialMessageUuid,
+          message_context: options.messageContext,
           model: resolvedModel,
           browserModel: resolvedBrowserModel,
           dashboardBuilderModel: resolvedDashboardBuilderModel,
@@ -1759,6 +1762,7 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
             ...(model && !preserveRuntime ? { model } : {}),
             ...(shouldQuery !== undefined ? { shouldQuery } : {}),
             ...(isAutomated !== undefined ? { isAutomated } : {}),
+            ...(options?.messageContext ? { message_context: options.messageContext } : {}),
             capabilityPolicies,
             globalInstructions,
             ...(!preserveRuntime ? { webProviders: sessionWebProviders(settings) } : {}),
@@ -2252,8 +2256,8 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
 
   // Who this container belongs to, for providers that attribute LLM usage per
   // agent. The display name arrives with each start (StartOptions.agentName),
-  // read by the caller through the agent's actor, so a rename takes effect on
-  // the next restart and the runtime never reads the workspace itself.
+  // read by the caller from the agent list, so a rename takes effect on the
+  // next restart.
   protected agentIdentityForEnv(agentName?: string): AgentIdentity {
     return {
       id: this.config.agentId,

@@ -44,6 +44,7 @@ import { getDashboardInspectorJs } from '../dashboard-inspector'
 import {
   dashboardMountPath,
   dashboardResponseHeaders,
+  dashboardUpstreamHeader,
   injectDashboardRuntime,
 } from '../dashboard-runtime'
 import { parsePagination } from '../pagination'
@@ -218,13 +219,16 @@ import {
   getPendingWakeForSession,
   listPendingWakesByAgent,
 } from '@shared/lib/services/scheduled-task-service'
+import { insertInBatches } from '@shared/lib/db/batch'
 import { db } from '@shared/lib/db'
+import { inList } from '@shared/lib/db/bound-parameters'
 import { scheduledTasks, webhookTriggers, chatIntegrations, connectedAccounts, agentConnectedAccounts, proxyAuditLog, remoteMcpServers, agentRemoteMcps, mcpAuditLog, agentAcl, user, messageAuthor, apiScopePolicies, mcpToolPolicies } from '@shared/lib/db/schema'
-import { eq, and, inArray, desc, count } from 'drizzle-orm'
+import { eq, and, desc, count } from 'drizzle-orm'
 import { isAuthMode } from '@shared/lib/auth/mode'
 import { resolveTimezoneForAgent } from '@shared/lib/services/timezone-resolver'
 import { validateCronExpression } from '@shared/lib/services/schedule-parser'
 import { getCurrentUserId } from '@shared/lib/auth/config'
+import type { MessageOrigin } from '@shared/lib/container/types'
 import { isOwnOrigin } from '@shared/lib/auth/own-origin'
 import { getViewerUserId, ownerScope } from '@shared/lib/auth/ownership'
 import { normalizeMcpRequestLog, normalizeProxyRequestLog } from '@shared/lib/types/request-log'
@@ -332,6 +336,7 @@ import { resolveSessionDefaults } from '@shared/lib/services/session-defaults'
 import { agentPreferencesUpdateSchema } from '@shared/lib/types/agent-preferences'
 import { cleanupAgentData } from '@shared/lib/services/agent-cleanup-service'
 import { stopInstanceOnAllProviders } from '../../main/host-browser'
+import { parseArtifactWebSocketRoute } from '../../main/artifact-stream-proxy'
 import { deleteBrowserProfile } from '../../main/host-browser/profile-maintenance'
 import { logAuditEvent, logAuditEventOrThrow } from '@shared/lib/services/audit-log-service'
 import { captureException } from '@shared/lib/error-reporting'
@@ -350,6 +355,7 @@ import {
 } from '@shared/lib/agent-connections/public'
 import { createSecretRequestSchema, updateSecretRequestSchema } from './secrets-schema'
 import type { Bookmark } from '@shared/lib/utils/bookmarks'
+import { runWithAgent } from '@shared/lib/platform-attribution/request-context'
 
 const WorkspaceBookmarkSchema = z.object({
   name: z.string().min(1),
@@ -1268,7 +1274,7 @@ agents.get('/my-roles', async (c) => {
       .select({ agentSlug: agentAcl.agentSlug, memberCount: count() })
       .from(agentAcl)
       .innerJoin(user, eq(user.id, agentAcl.userId))
-      .where(and(inArray(agentAcl.agentSlug, slugs), eq(user.status, 'active')))
+      .where(and(inList(agentAcl.agentSlug, slugs), eq(user.status, 'active')))
       .groupBy(agentAcl.agentSlug)
 
     const countMap = new Map(counts.map((c) => [c.agentSlug, c.memberCount]))
@@ -1429,7 +1435,7 @@ async function generateAndUpdateSessionNameAsync(
   if (!skipProviderNaming) {
     try {
       const { client: anthropic, model: summarizerModel } = await getConfiguredLlmClientAndModel()
-      sessionName = await createSummarizerText(anthropic, {
+      sessionName = await runWithAgent(agentSlug, () => createSummarizerText(anthropic, {
         model: summarizerModel,
         messages: [
           {
@@ -1441,7 +1447,7 @@ async function generateAndUpdateSessionNameAsync(
 Respond with ONLY the session name, nothing else. No quotes, no explanation.`,
           },
         ],
-      })
+      }))
     } catch (error) {
       console.error('Failed to generate session name after retries:', error)
     }
@@ -2413,6 +2419,7 @@ agents.post('/:id/sessions', AgentUser(), async (c) => {
         name: name || 'New Session',
         metadata: receipt ? { ...initialMetadata, creationSetup: receipt } : initialMetadata,
         ...(computerUse ? { grantComputerUse: true } : {}),
+        context: appOrigin(c),
       })
     })
     if (replayed) {
@@ -2858,6 +2865,18 @@ agents.get('/:id/sessions/:sessionId/usage', AgentRead(), async (c) => {
   }
 })
 
+/**
+ * Who sent an app request and where, as a message's context names them. A
+ * meeting bot relays whoever in the room spoke: its credential only names who
+ * started the meeting, so the speaker stays unnamed.
+ */
+function appOrigin(c: Context): MessageOrigin {
+  if (getMeetingParticipant(c)) return { sender: { type: 'human' }, channel: 'recall' }
+  const user = c.get('user' as never) as { name?: string } | undefined
+  const role = getAuthorizedAgentRole(c)
+  return { sender: { type: 'human', id: getCurrentUserId(c), ...(user?.name ? { name: user.name } : {}), ...(role ? { role } : {}) }, channel: 'ui' }
+}
+
 /** In an agent several people can message, name the sender for the agent, as chat integrations do. */
 async function attributedForAgent(c: Context, agentSlug: string, text: string): Promise<string> {
   // A slash command or system notice only keeps its meaning at the very start of the text.
@@ -2958,6 +2977,7 @@ agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
         // starts a fresh turn.
         cancelAwaiting: true,
         coalesce: true,
+        context: appOrigin(c),
         echo: wroteAt ? {
           content: text,
           wroteAt: wroteAt.toISOString(),
@@ -3685,7 +3705,7 @@ agents.post('/:id/sessions/:sessionId/provide-connected-account', AgentUser(), a
       .select()
       .from(connectedAccounts)
       .where(and(
-        inArray(connectedAccounts.id, accountIds),
+        inList(connectedAccounts.id, accountIds),
         ownerScope(c, connectedAccounts.userId)
       ))
 
@@ -3833,11 +3853,14 @@ agents.post('/:id/sessions/:sessionId/answer-question', AgentUser(), async (c) =
     const actor = getResolvedAgent(c)
 
     if (decline) {
-      const reason = declineReason || 'User declined to answer'
+      // Older clients fill in this text when the person typed no reason.
+      const trimmed = typeof declineReason === 'string' ? declineReason.trim() : ''
+      const reason = trimmed && trimmed !== 'User declined to answer' ? trimmed : undefined
 
       // `skipped`: the person chose not to answer. The container ends the
-      // question as an annotated answer (the reason is what the agent reads)
-      // where the CLI supports it, and as a declined tool call otherwise.
+      // question as an annotated answer where the CLI supports it, and as a
+      // declined tool call otherwise. `reason` is there only when they typed
+      // one, and the agent reads it.
       const rejectResponse = await actor.container.fetch(
         `/inputs/${encodeURIComponent(toolUseId)}/reject`,
         {
@@ -3854,7 +3877,7 @@ agents.post('/:id/sessions/:sessionId/answer-question', AgentUser(), async (c) =
       }
 
       await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), toolUseId, 'declined')
-      trackServerEvent('request_declined', { type: 'question', withReason: !!declineReason })
+      trackServerEvent('request_declined', { type: 'question', withReason: !!reason })
       return c.json({ success: true, declined: true })
     }
 
@@ -3897,7 +3920,9 @@ agents.post('/:id/sessions/:sessionId/answer-question', AgentUser(), async (c) =
 // POST /api/agents/:id/sessions/:sessionId/capability-review - Approve or block a
 // subagent/workflow launch paused by a 'review' policy. Approve resolves the
 // container's pending input ({ scope: 'once' | 'session' }); block rejects it
-// (the reason becomes the deny message the model adapts to).
+// (the reason becomes the deny message the model adapts to). `alwaysForAgent`
+// marks a session approval that followed saving the agent's policy to allow:
+// it changes only the analytics event's scope ('agent').
 agents.post('/:id/sessions/:sessionId/capability-review', AgentUser(), async (c) => {
   try {
     const sessionId = c.req.param('sessionId')
@@ -3968,7 +3993,12 @@ agents.post('/:id/sessions/:sessionId/capability-review', AgentUser(), async (c)
     }
     await getResolvedAgent(c).inputs.completeCapabilityReview(sessionId, toolUseId, 'answered')
 
-    trackServerEvent('capability_launch_approved', { capability, scope })
+    // 'agent': the card's "Always allow for this agent". After it the agent
+    // stops producing review cards, so approvals fall without a policy change.
+    trackServerEvent('capability_launch_approved', {
+      capability,
+      scope: scope === 'session' && body.alwaysForAgent === true ? 'agent' : scope,
+    })
     return c.json({ success: true })
   } catch (error) {
     console.error('Failed to handle capability review:', error)
@@ -5648,7 +5678,7 @@ agents.post('/:id/connected-accounts', AgentUser(), async (c) => {
       .select()
       .from(connectedAccounts)
       .where(and(
-        inArray(connectedAccounts.id, accountIds),
+        inList(connectedAccounts.id, accountIds),
         ownerScope(c, connectedAccounts.userId)
       ))
     const ownedAccountIds = new Set(ownedAccounts.map(a => a.id))
@@ -5836,7 +5866,7 @@ agents.post('/:id/remote-mcps', AgentUser(), async (c) => {
         .select({ id: remoteMcpServers.id })
         .from(remoteMcpServers)
         .where(and(
-          inArray(remoteMcpServers.id, body.mcpIds),
+          inList(remoteMcpServers.id, body.mcpIds),
           eq(remoteMcpServers.userId, userId)
         ))
       const ownedMcpIds = new Set(ownedMcps.map((m) => m.id))
@@ -5863,7 +5893,7 @@ agents.post('/:id/remote-mcps', AgentUser(), async (c) => {
       createdAt: now,
     }))
 
-    await db.insert(agentRemoteMcps).values(values).onConflictDoNothing()
+    await insertInBatches(values, 4, (chunk) => db.insert(agentRemoteMcps).values(chunk).onConflictDoNothing())
 
     for (const mcpId of newMcpIds) { await logAuditEvent({ userId: getCurrentUserId(c), object: 'mcp', objectId: mcpId, action: 'assigned', details: { agentSlug: slug } }) }
     const liveRefresh = await getResolvedAgent(c).container.syncConnectionEnvironment('remote-mcps')
@@ -5973,7 +6003,7 @@ agents.post('/:id/sessions/:sessionId/provide-remote-mcp', AgentUser(), async (c
         .select({ id: remoteMcpServers.id })
         .from(remoteMcpServers)
         .where(and(
-          inArray(remoteMcpServers.id, requestedMcpIds),
+          inList(remoteMcpServers.id, requestedMcpIds),
           eq(remoteMcpServers.userId, userId)
         ))
       const ownedMcpIds = new Set(ownedMcps.map((m) => m.id))
@@ -6013,7 +6043,7 @@ agents.post('/:id/sessions/:sessionId/provide-remote-mcp', AgentUser(), async (c
         status: remoteMcpServers.status,
       })
       .from(remoteMcpServers)
-      .where(inArray(remoteMcpServers.id, requestedMcpIds))
+      .where(inList(remoteMcpServers.id, requestedMcpIds))
     const inactiveServers = requestedServers.filter((s) => s.status !== 'active')
     if (inactiveServers.length > 0) {
       const names = inactiveServers.map((s) => s.name).join(', ')
@@ -6034,7 +6064,7 @@ agents.post('/:id/sessions/:sessionId/provide-remote-mcp', AgentUser(), async (c
       .where(
         and(
           eq(agentRemoteMcps.agentSlug, slug),
-          inArray(agentRemoteMcps.remoteMcpId, requestedMcpIds)
+          inList(agentRemoteMcps.remoteMcpId, requestedMcpIds)
         )
       )
     const existingMappedIds = new Set(existingMapping.map((mapping) => mapping.remoteMcpId))
@@ -6048,9 +6078,7 @@ agents.post('/:id/sessions/:sessionId/provide-remote-mcp', AgentUser(), async (c
         createdAt: new Date(),
       }))
 
-    if (newMappings.length > 0) {
-      await db.insert(agentRemoteMcps).values(newMappings)
-    }
+    await insertInBatches(newMappings, 4, (chunk) => db.insert(agentRemoteMcps).values(chunk))
 
     // Update container env var
     // A grant to a session that is waiting on it: the push must happen (a
@@ -6989,7 +7017,7 @@ agents.post('/:id/mounts', AgentUser(), async (c) => {
       const input = addMountSchema.parse(await c.req.json())
       mount = 'volumeId' in input
         ? await attachMount(agentSlug, input.volumeId, volumeViewer(c), { readOnly: input.readOnly })
-        : await addMount(agentSlug, input.type, input.config, volumeViewer(c), { name: input.name, visibility: input.visibility, onlyNew: input.onlyNew })
+        : await addMount(agentSlug, input.type, input.config, volumeViewer(c), { name: input.name, visibility: input.visibility, onlyNew: input.onlyNew, readOnly: input.readOnly })
     } catch (err) {
       if (err instanceof VolumeError) return c.json({ error: err.message }, err.status)
       if (err instanceof z.ZodError || err instanceof SyntaxError) return c.json({ error: 'Invalid drive configuration' }, 400)
@@ -8089,8 +8117,13 @@ const skipProxyRequestHeaders = new Set([
 const conditionalRequestHeaders = new Set(['if-modified-since', 'if-none-match'])
 
 async function proxyArtifactRequest(c: any) {
+  // eslint-disable-next-line local-rules/no-unhandled-throwing-builtins -- c.req.url is always a valid URL
+  const url = new URL(c.req.url)
+  // A path whose dashboard segment is not a dashboard name gets 404.
+  const route = parseArtifactWebSocketRoute(url.pathname)
+  if (!route) return c.json({ error: 'Dashboard not found' }, 404)
   const agentSlug = getAgentId(c)
-  const artifactSlug = c.req.param('artifactSlug')
+  const artifactSlug = route.artifactSlug
 
   const actor = getResolvedAgent(c)
   // Use cached status to avoid spawning docker process
@@ -8100,18 +8133,10 @@ async function proxyArtifactRequest(c: any) {
     return c.json({ error: 'Agent is not running. Start the agent to view this dashboard.' }, 503)
   }
 
-  // Build the container path. The prefix must use the RAW :id route param (the
-  // display slug as it appears in the URL), NOT the resolved canonical agentSlug:
-  // url.pathname still carries the display slug, so an id-based prefix would not be
-  // found (indexOf → -1) and corrupt subPath. The resolved id is only for the
-  // container lookup above.
-  // eslint-disable-next-line local-rules/no-unhandled-throwing-builtins -- c.req.url is always a valid URL
-  const url = new URL(c.req.url)
   const routeSlug = c.req.param('id')
-  const prefix = `/api/agents/${routeSlug}/artifacts/${artifactSlug}`
   const publicBasePath = dashboardMountPath(routeSlug, artifactSlug)
-  const subPath = url.pathname.slice(url.pathname.indexOf(prefix) + prefix.length) || '/'
-  const containerPath = `/artifacts/${artifactSlug}${subPath}${url.search}`
+  const subPath = route.containerPath.slice(`/artifacts/${artifactSlug}`.length)
+  const containerPath = `${route.containerPath}${url.search}`
 
   // Framework router bases are compiled from the canonical id passed to the
   // dashboard process. A display-slug document URL would therefore disagree
@@ -8140,7 +8165,8 @@ async function proxyArtifactRequest(c: any) {
       !skipProxyRequestHeaders.has(normalizedKey)
       && !(isDocumentRequest && conditionalRequestHeaders.has(normalizedKey))
     ) {
-      headers[key] = reqHeaders[key]
+      const value = dashboardUpstreamHeader(key, reqHeaders[key])
+      if (value !== undefined) headers[key] = value
     }
   }
   headers['accept-encoding'] = 'identity'
@@ -8237,7 +8263,7 @@ agents.get('/:id/browser/status', AgentRead(), async (c) => {
 agents.post('/:id/browser/:action', AgentUser(), async (c) => {
   try {
     const action = c.req.param('action')
-
+    if (!/^[a-z-]+$/.test(action)) return c.json({ error: 'Unknown browser action' }, 404)
 
     const actor = getResolvedAgent(c)
     // Use cached status to avoid spawning docker process
