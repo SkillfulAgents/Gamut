@@ -39,7 +39,12 @@ function codeBlock() {
   const contentDOM = dom.appendChild(document.createElement('code'))
   const root = createRoot(host)
   root.render(<CodeCopyButton getText={() => contentDOM.textContent ?? ''} />)
-  return { dom, contentDOM, destroy: () => queueMicrotask(() => root.unmount()) }
+  return {
+    dom,
+    contentDOM,
+    ignoreMutation: (mutation: { target: Node }) => !contentDOM.contains(mutation.target),
+    destroy: () => queueMicrotask(() => root.unmount()),
+  }
 }
 
 const EDITOR_CLASSES = [
@@ -172,10 +177,12 @@ export default function MarkdownEditor(props: Props) {
   const editor = (
     <>
       {draft.conflict ? (
-        <div role="alert" className="not-prose space-y-2 text-sm">
+        <div role="alert" className="not-prose mb-4 space-y-2 text-sm">
           <p>This file changed since you opened it. Your draft has been kept.</p>
-          <Button variant="outline" size="sm" onClick={() => draft.discard()}>Load latest</Button>
-          {draft.conflict !== 'missing' && <Button size="sm" onClick={() => draft.keepMine()}>Keep mine</Button>}
+          <div className="flex gap-2">
+            <Button variant="outline" size="sm" onClick={() => draft.discard()}>Load latest</Button>
+            {draft.conflict !== 'missing' && <Button size="sm" onClick={() => draft.keepMine()}>Keep mine</Button>}
+          </div>
         </div>
       ) : draft.error && <p role="alert" className="text-sm text-destructive">{draft.error.message}</p>}
       <div hidden ref={link}>

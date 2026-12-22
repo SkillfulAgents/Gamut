@@ -142,3 +142,15 @@ it('flushes on tab switch, keeps a conflicted draft, and asks before deleting it
   expect(finish).toHaveBeenCalledWith(false)
   expect(screen.getByRole('textbox')).toHaveTextContent('Draft')
 })
+
+it('keeps a code block and its copy button stable while idle', async () => {
+  const body = 'Intro\n\n```ts\nconst x = 1\n```\n'
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(body, { headers: { ETag: '"1"', 'X-File-Editable': '1' } })))
+  render(<QueryClientProvider client={new QueryClient()}><FilePreviewProvider><Preview /></FilePreviewProvider></QueryClientProvider>)
+  const editor = await screen.findByRole('textbox', { name: 'Markdown editor' })
+  await act(() => new Promise(resolve => setTimeout(resolve, 50)))
+  const block = editor.querySelector('pre')
+  await act(() => new Promise(resolve => setTimeout(resolve, 200)))
+  expect(editor.querySelector('pre')).toBe(block)
+  expect(block!.querySelector('button')).not.toBeNull()
+})
