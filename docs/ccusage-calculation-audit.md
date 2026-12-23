@@ -42,13 +42,14 @@ The app writes Claude Messages JSONL for every Platform vendor. The relevant ref
 |---|---|---|
 | [Request identity](https://github.com/ccusage/ccusage/blob/v20.1.4/rust/adapters/claude/src/dedupe.rs) | Match a message and its explicit request across sessions. With no request ID, require the same session and either the same timestamp or a linked response. A parent wins over a sidechain replay. Prefer total tokens, speed, actual duration detail, then the presence of a recorded cost. Never choose a winner by its dollar amount. | [Identity, order and ownership](../src/shared/lib/services/usage-service.ccusage-identity.test.ts) |
 | [Response links](https://github.com/ccusage/ccusage/blob/v20.1.4/rust/adapters/claude/src/daily/response_chain.rs) | Follow the UUID chain through system records and results of that response's tools. A new prompt, a foreign tool result, different input, writes or reads breaks the chain. Skip rows stamped as copied by a fork. Use host provenance to recognize copied subagent files. | Direct, parallel and foreign tools, escaped fields, linkless rows, copied requests and six orders of a colliding replay |
-| [Date windows](https://github.com/ccusage/ccusage/blob/v20.1.4/rust/adapters/claude/src/paths.rs) | A stale modification time needs corroboration from record timestamps. Allow a day's margin, look past undated trailers, group transcripts using path and recorded session IDs and reconcile copies before applying the local calendar cutoff. | [Restores, renamed files, read failures, grouping, midnight and byte boundaries](../src/shared/lib/services/usage-service.ccusage-window.test.ts) |
+| [Date windows](https://github.com/ccusage/ccusage/blob/v20.1.4/rust/adapters/claude/src/paths.rs) | Select transcripts by modification time. Within the selected files, reconcile copies before applying the local calendar cutoff to requests. | [Midnight, old imports, replays, failures and repeat reads](../src/shared/lib/services/usage-service.ccusage-window.test.ts) |
 | [Advisor calls](https://github.com/ccusage/ccusage/blob/v20.1.4/rust/adapters/claude/src/advisor.rs) | Price advisors independently. Retain valid siblings when one is invalid. A partial main-model breakdown falls back to the parent. A malformed split cannot hide evidence of compaction. | [Nested responses, split precedence, null counters, overflow and compaction](../src/shared/lib/services/usage-service.ccusage-iterations.test.ts) |
 | [Claude context pricing](https://github.com/ccusage/ccusage/blob/v20.1.4/rust/crates/ccusage-core/src/pricing/tests/long_context.rs) | Sonnet 4 and 4.5 use whole-request pricing above 200,000 prompt tokens. For Opus and Sonnet 4.6 the premium ended with [1M context general availability](https://claude.com/resources/articles/1m-context-ga). Like CCUsage we use 2026-03-13 00:00 UTC and exempt fast Opus 4.6 during the beta. | [Historical prices, tiers and both sides of the cutoff](../src/shared/lib/services/usage-service.ccusage-regressions.test.ts) |
 | [Model names](https://github.com/ccusage/ccusage/blob/v20.1.4/rust/crates/ccusage-core/src/pricing/keys.rs) | Try the exact name first. Resolve known provider, revision, case, context-window and effort variants. Keep product differences such as Mini, Contributor and Pro, and distinguish 6.1 from 6.10. An unknown price is flagged. | [Aliases and rejected matches](../src/shared/lib/llm-provider/model-pricing-ids.test.ts) |
 
-### Why a price can differ from CCUsage
+### Why an estimate can differ from CCUsage
 
+- **File selection.** Gamut keeps its original modification-time cutoff to avoid opening old files. CCUsage also checks record timestamps and related transcripts. A restored log with an older modification time can be missed. A recent replay can appear in this window when its original request is in an excluded parent transcript.
 - **Price source.** The app computes an estimate using explicit overrides, the historical schedule and the Platform or provider rate card. The tests use CCUsage's offline calculation mode. The CLI's default recorded-cost mode, configured aliases, live pricing downloads and unverified fuzzy estimates are outside that comparison. Bedrock regional rates can differ from the app's shared API-equivalent rate. An unrecognized release stays visibly unpriced.
 - **Platform rates.** Some CLI prices for GPT-5.6 Sol, GLM, DeepSeek, Muse and Kimi differ from the proxy, and its bundled snapshot lacks a price for some Claude names. The app uses the proxy's served speed, including flex, and hosted search prices. Models with one cache-write price use it for both durations unless an explicit rate applies.
 - **Fast names.** Eighteen verified `-fast` deployments have all four base token prices equal to the corresponding fast prices. A separate speed flag cannot multiply that charge again. For an Opus 4.8 fast deployment with the flag also set, v20.1.4 computed $0.009089 for a synthetic request whose single fast charge was $0.0045445. The test pins both amounts. The same suffix on another vendor can describe a separate product.
@@ -92,25 +93,21 @@ A local mock app read 1,000 repetitions of all 20 responses with two copies of e
 
 ### Checking Usage scan costs
 
-Run `npm run test:perf -- perf/usage.perf.ts` to measure the Usage API on five local agents with 260 files and 10 ms of simulated latency per storage operation. The [benchmark](../perf/usage.perf.ts) gives an old file a recent billable request. It checks the amount on every load, including after another request is appended. The first visit opened 260 files. Refreshing opened zero and read zero bytes. After the append the API opened one file and read 14,916 bytes. All three visits listed five directories and checked 260 file versions.
+The Usage API uses the pre-PR modification-time filter with no per-agent transcript cache. It lists directories, checks each transcript's metadata and streams each file modified on or after the local start of the report once. There is no header or tail probe. The chart retains its existing one-minute freshness window when reopened. Manual refresh requests a new report. Platform credit updates run independently of the chart and do no transcript work.
 
-The [scanner](../src/shared/lib/services/usage-transcript-files.ts) gets the session ID during the existing read of a recent file. An unfamiliar old file still needs a timestamp check because restores can preserve the old modification time. Small files fit in a single read. Larger files start with a 16 KiB tail and may need a header to resolve renamed sessions. Long or undated records and ambiguous groups can require a full read. The one-session menu still streams its own transcripts on demand.
+Run `npm run test:perf -- perf/usage.perf.ts` for the [API regression test](../perf/usage.perf.ts). The same fixture on the PR base and this implementation used five directory listings and 260 file stats on every request. With all files outside the window, both opened zero files and read zero bytes. After one append, both opened one file and read 14,688 bytes per report. Another append raised that to 14,916 bytes. Both read the updated amount correctly.
 
-Each agent keeps up to 16,384 file summaries and 8,192 unpriced request rows in memory. The [cache tests](../src/shared/lib/services/usage-service.cache.test.ts) cover replacements with unchanged size and modification time, growing files, changing prices and regrouping copies. Reuse requires the same settled filesystem change time or object version along with matching metadata. A restart, missing version information, a recent write or a limit can require more reads. A damaged file is retried independently. Each load applies current prices, fork ownership, duplicate resolution and the requested dates. There is no new work on agent turns or on credit refreshes.
+Median local loader time in milliseconds over nine alternating runs after two warmups per version. Main is the PR base `e1485cf5f`. Each synthetic file contains 12 requests and is about 129 KiB. Both versions verified the expected token totals and used identical file operations and byte counts on each workload.
 
-Median loader time in milliseconds over nine alternating runs with the same local synthetic logs, after two warmups per variant. Main is the PR base `e1485cf5f` and the previous PR is `bc66f181f`. Each file has 12 requests and is about 129 KiB. The first scan uses a new agent cache. The last column changes one recent file's version. Every run verified the token totals.
+| Recent / total | Main | This PR | Files opened | MiB read |
+|---|---:|---:|---:|---:|
+| 500 / 500 | 44.71 | 57.26 | 500 | 62.87 |
+| 50 / 500 | 10.42 | 11.70 | 50 | 6.29 |
+| 0 / 500 | 5.79 | 5.65 | 0 | 0 |
+| 200 / 2,000 | 38.91 | 43.71 | 200 | 25.15 |
+| 0 / 2,000 | 25.45 | 26.20 | 0 | 0 |
 
-| Recent / total | Main | Previous PR | First scan | Unchanged | One change |
-|---|---:|---:|---:|---:|---:|
-| 500 / 500 | 42.78 | 55.94 | 58.78 | 7.48 | 7.68 |
-| 50 / 500 | 9.16 | 29.80 | 25.81 | 5.87 | 6.05 |
-| 0 / 500 | 5.49 | 24.75 | 17.53 | 5.78 | — |
-| 200 / 2,000 | 37.75 | 117.71 | 101.90 | 24.35 | 24.70 |
-| 0 / 2,000 | 21.83 | 95.61 | 69.00 | 23.00 | — |
-
-For 50 recent files out of 500 the first scan read 20.35 MiB, down from 44.57 MiB on the previous PR. Main read 6.29 MiB and could miss restored usage. The unchanged scan read zero bytes and a single changed file required 0.13 MiB. These times measure the loader on a Mac with warm local storage and stubbed settings. They exclude the network, database and renderer.
-
-Clearing the cache after those 500-file scans released about 0.42 MiB of JavaScript heap per agent for the mixed history, 2.90 MiB for all recent files and 0.12 MiB for all old files. These are medians of three trials with four agents each, using forced garbage collection before and after clearing the entries. Heap use varies with the number and length of request and session IDs.
+These measurements use Node.js 22.23.4 on a Mac with warm local storage and stubbed settings. They exclude network, database and renderer costs. Validation and duplicate resolution add CPU work on selected rows. When a recorded session differs from its file's owner, the app can also consult the session index once to identify copied fork requests.
 
 ### Limits of reconciliation
 

@@ -13,6 +13,5 @@ export function useUsageData(days: number, global?: boolean) {
       return res.json()
     },
     staleTime: 60_000,
-    refetchOnMount: 'always',
   })
 }

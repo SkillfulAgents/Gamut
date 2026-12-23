@@ -119,7 +119,6 @@ export interface FileFacts {
   kind: 'file' | 'directory' | 'link' | 'other'
   size: number
   mtimeMs: number
-  ctimeMs: number
   birthtimeMs: number
   /** The permission bits only. */
   mode: number
@@ -139,7 +138,6 @@ export function factsOf(stat: fs.Stats): FileFacts {
     kind: stat.isFile() ? 'file' : stat.isDirectory() ? 'directory' : stat.isSymbolicLink() ? 'link' : 'other',
     size: stat.size,
     mtimeMs: stat.mtimeMs,
-    ctimeMs: stat.ctimeMs,
     birthtimeMs: stat.birthtimeMs,
     mode: stat.mode & 0o777,
     uid: stat.uid,
@@ -533,7 +531,6 @@ async function bind(): Promise<NativeCallsLoad> {
       kind: type === fs.constants.S_IFREG ? 'file' : type === fs.constants.S_IFDIR ? 'directory' : type === fs.constants.S_IFLNK ? 'link' : 'other',
       size: Number(stat.readBigInt64LE(96)),
       mtimeMs: milliseconds(48),
-      ctimeMs: milliseconds(64),
       birthtimeMs: milliseconds(80),
       mode: stat.readUInt16LE(4) & 0o777,
       uid: stat.readUInt32LE(16),

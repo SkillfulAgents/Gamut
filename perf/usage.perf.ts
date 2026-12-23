@@ -1,7 +1,6 @@
 /**
- * Measure the Usage dashboard through the API and real agent actors. A
- * restored transcript has recent billable usage despite its old file date.
- * Pin the amount as well as the work to refresh it on a network volume.
+ * Measure the Usage dashboard through the API and real agent actors. Old
+ * files cost a stat each. A matching file gets one stream on every scan.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { usageEntrySchema } from '@shared/lib/services/usage-transcript-schema'
@@ -16,10 +15,10 @@ describe('Usage on a settled workspace', () => {
     const { agents } = await import('@shared/lib/agent-actor')
     const agent = await agents.require(perf.seeded.agentSlugs[0])
     const sessionId = perf.seeded.latestVisibleByAgent[agent.slug]
-    // The files were just created. Put the report far enough beyond both
-    // the seeded logs and the real filesystem's current timestamp tick.
+    // The small profile's last file date is in July 2026. Appending updates
+    // one mtime to the host's current time, bringing just that file in range.
     vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(new Date(2040, 0, 1, 12))
+    vi.setSystemTime(new Date(2026, 8, 1, 12))
     appendRequest = async id => {
       const row = usageEntrySchema.parse({
         timestamp: new Date().toISOString(), sessionId, requestId: id,
@@ -30,7 +29,6 @@ describe('Usage on a settled workspace', () => {
       })
       await agent.files.append(`.claude/projects/-workspace/${sessionId}.jsonl`, JSON.stringify(row) + '\n')
     }
-    await appendRequest('first')
   })
 
   afterAll(async () => {
@@ -48,22 +46,19 @@ describe('Usage on a settled workspace', () => {
     return measurement
   }
 
-  it('checks unfamiliar files once, skips unchanged content, and rereads one changed log', async () => {
-    const cold = await scan(1)
-    expectWithinBudget('small: Usage, first visit', cold, {
-      totalOps: 785, ops: { readdir: 5, stat: 260, open: 260, 'handle.read': 260 },
-      bytesRead: 3_593_526, wallMs: 1000,
-    })
-    const repeat = await scan(1)
-    expectWithinBudget('small: Usage, unchanged', repeat, {
+  it('skips old files and reads the in-range transcript once per report', async () => {
+    expectWithinBudget('small: Usage, all old', await scan(0), {
       totalOps: 265, ops: { readdir: 5, stat: 260, open: 0, 'handle.read': 0 },
       bytesRead: 0, wallMs: 350,
     })
+    const oneFile = {
+      totalOps: 268, ops: { readdir: 5, stat: 260, open: 1, 'handle.read': 2 },
+      bytesRead: 14_688, wallMs: 350,
+    }
+    await appendRequest('first')
+    expectWithinBudget('small: Usage, one recent file', await scan(1), oneFile)
+    expectWithinBudget('small: Usage, unchanged', await scan(1), oneFile)
     await appendRequest('second')
-    const changed = await scan(2)
-    expectWithinBudget('small: Usage, one change', changed, {
-      totalOps: 267, ops: { readdir: 5, stat: 260, open: 1, 'handle.read': 1 },
-      bytesRead: 14_916, wallMs: 350,
-    })
+    expectWithinBudget('small: Usage, after append', await scan(2), { ...oneFile, bytesRead: 14_916 })
   })
 })

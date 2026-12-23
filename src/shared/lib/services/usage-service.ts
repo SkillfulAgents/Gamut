@@ -5,12 +5,12 @@ import type { ContextRateCard, PricingEntry, RateCard, SpeedMultipliers } from '
 import type { GlobalModelPricing, ModelPricing } from '../llm-provider/global-pricing-schema'
 import pLimit from 'p-limit'
 import type { StoreFileOps } from '@shared/lib/agent-actor/types'
-import { WorkspaceFileError, workspaceDirname } from '@shared/lib/agent-actor/workspace-path'
+import { streamLines } from '@shared/lib/agent-actor/jsonl-files'
+import { WorkspaceFileError, workspaceBasename, workspaceDirname } from '@shared/lib/agent-actor/workspace-path'
 import type { SessionUsageTotals } from '../types/usage'
 import type { SessionMetadata } from '../types/agent'
 import { dedupeSnapshots, type CountedUsage, type ParsedTokenUsage } from './usage-dedupe'
 import { ResponseChains } from './usage-response-chain'
-import { scanUsageFiles, type FileUsage, type UsageScanCache } from './usage-transcript-files'
 import {
   serverToolUseSchema,
   transcriptLinkSchema,
@@ -60,7 +60,6 @@ interface UsageSource {
 /** Every `.jsonl` at or below `dir` in the agent's workspace. */
 interface LoadOptions extends CommonLoadOptions, UsageSource {
   dir: string
-  cache?: UsageScanCache
 }
 
 /** One session's transcript plus the transcripts beside it. */
@@ -301,6 +300,17 @@ function isMissingPathError(error: unknown): boolean {
   return error instanceof WorkspaceFileError && error.code === 'not-found'
 }
 
+/** The owner of a subagent or workflow transcript is the parent session.
+ * Imported Claude directories have an extra project name under projects/. */
+function transcriptSessionId(path: string, root: string): string {
+  const parts = path.slice(root ? root.length + 1 : 0).split('/')
+  const first = workspaceBasename(root) === 'projects' ? 1 : 0
+  const subagents = parts.indexOf('subagents', first + 1)
+  if (subagents > first) return parts[subagents - 1]
+  if (parts.length > first + 1) return parts[parts.length - 2]
+  return parts[parts.length - 1].replace(/\.jsonl$/, '')
+}
+
 const OPEN_BRACE_BYTE = 0x7b
 const CLOSE_BRACE_BYTE = 0x7d
 const USAGE_MARKER = Buffer.from('_tokens"')
@@ -314,7 +324,7 @@ function isAsciiWhitespaceByte(byte: number): boolean {
 
 /**
  * Lightweight replacement for ccusage's loadDailyUsageData.
- * - Checks timestamps and related transcripts before pruning old sessions
+ * - Skips files modified before the report starts
  * - Limits concurrent file reads via pLimit
  * - Deduplicates streamed/replayed entries by message and request identity,
  *   retaining the richest total-token snapshot and preferring speed metadata
@@ -381,16 +391,14 @@ export async function loadDailyUsageData(
     try {
       files = await findJsonlFiles(workspace, options.dir, concurrency, markIncomplete)
     } catch (error) {
-      if (isMissingPathError(error)) options.cache?.clear()
-      else markIncomplete()
+      if (!isMissingPathError(error)) markIncomplete()
       return []
     }
-    if (!files.length && !loadStatus.incomplete) options.cache?.clear()
   }
 
   if (files.length === 0) return []
 
-  // Parse the since date for filtering
+  const limit = pLimit(concurrency)
   let sinceDate: Date | null = null
   if (since) {
     // since format: "YYYYMMDD"
@@ -398,16 +406,23 @@ export async function loadDailyUsageData(
     const m = parseInt(since.substring(4, 6), 10) - 1
     const d = parseInt(since.substring(6, 8), 10)
     sinceDate = new Date(y, m, d)
+
+    // Use only mtime to select files. This keeps old history off the read
+    // path, including imports that retained a pre-window modification time.
+    const sinceMs = sinceDate.getTime()
+    const recent = await Promise.all(files.map(file => limit(async () => {
+      try {
+        const stat = await workspace.stat(file)
+        if (stat?.kind === 'file') return stat.mtimeMs >= sinceMs
+      } catch {
+        // Keep the totals from readable files and flag the incomplete scan.
+      }
+      markIncomplete()
+      return false
+    })))
+    files = files.filter((_, i) => recent[i])
+    if (files.length === 0) return []
   }
-
-  const root = 'transcript' in options ? workspaceDirname(options.transcript) : options.dir
-
-  const selected = await scanUsageFiles({
-    files: workspace, paths: files, root, sinceMs: sinceDate?.getTime(), concurrency,
-    status: loadStatus, cache: 'dir' in options ? options.cache : undefined,
-    startFile: createUsageReader,
-  })
-  if (selected.length === 0) return []
 
   // Read shared custom prices once per load and cache each model rate card.
   const globalPricing = (await getSettings()).modelPricing ?? {}
@@ -437,15 +452,18 @@ export async function loadDailyUsageData(
     }
   >()
 
-  for (const file of selected) {
-    for (const row of file.rows ?? []) {
-      hasForeignSession ||= row.sessionId !== row.pathSession
-      // A new or deleted sibling may have changed the order for a tie.
-      retainUsage(row.key, row.fileOrder === file.order ? row : { ...row, fileOrder: file.order })
+  const root = 'transcript' in options ? workspaceDirname(options.transcript) : options.dir
+  await Promise.all(files.sort().map((file, order) => limit(async () => {
+    const visit = createUsageReader(transcriptSessionId(file, root), order, retainUsage, markIncomplete)
+    try {
+      for await (const line of streamLines(workspace, file)) visit(line)
+    } catch {
+      markIncomplete()
     }
-  }
+  })))
 
   function retainUsage(key: string | undefined, candidate: CountedUsage) {
+    hasForeignSession ||= candidate.sessionId !== candidate.pathSession
     if (!key) {
       unkeyedUsages.push(candidate)
       return
@@ -563,9 +581,14 @@ export async function loadDailyUsageData(
   return results
 }
 
-/** Each transcript has its own response chains and error state. Store only
- * token and identity fields so changing a price never needs another read. */
-function createUsageReader({ owner: pathSession, order: fileOrder, rows, markIncomplete }: FileUsage) {
+/** Follow response chains within one transcript. Requests can be duplicated
+ * across files, so send their usage to the report for reconciliation. */
+function createUsageReader(
+  pathSession: string,
+  fileOrder: number,
+  retainUsage: (key: string | undefined, row: CountedUsage) => void,
+  markIncomplete: () => void,
+) {
   const chains = new ResponseChains()
   return processLine
 
@@ -646,8 +669,7 @@ function createUsageReader({ owner: pathSession, order: fileOrder, rows, markInc
       requestId: entry.requestId, isSidechain: entry.isSidechain === true,
     }
     if (hasAnyTokens(mainUsage) || mainUsage.webSearchRequests) {
-      rows.push({
-        key: msgId && `message:${msgId}`,
+      retainUsage(msgId && `message:${msgId}`, {
         ...mainUsage, ...identity, model: entry.message?.model ?? 'unknown', recordsCost: entry.costUSD != null,
       })
     }
@@ -666,8 +688,7 @@ function createUsageReader({ owner: pathSession, order: fileOrder, rows, markInc
       if (!advisorUsage) continue
       const ordinal = advisorOrdinal++
       if (!hasAnyTokens(advisorUsage) && !advisorUsage.webSearchRequests) continue
-      rows.push({
-        key: msgId && `advisor:${msgId}:${ordinal}`,
+      retainUsage(msgId && `advisor:${msgId}:${ordinal}`, {
         ...advisorUsage, ...identity, model, recordsCost: false,
       })
     }

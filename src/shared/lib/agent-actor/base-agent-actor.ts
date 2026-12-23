@@ -11,7 +11,6 @@ import { recordSessionActivity } from '@shared/lib/services/session-activity'
 import * as transcripts from './local-transcript-ops'
 import { syncAgentConnectionEnvironment } from '@shared/lib/container/connection-runtime-sync'
 import { loadDailyUsageData, loadSessionUsageTotals } from '@shared/lib/services/usage-service'
-import { UsageScanCache } from '@shared/lib/services/usage-transcript-files'
 import { scanArtifactsIn } from '@shared/lib/services/artifact-scan'
 import { runWidgetRefresh } from '@shared/lib/services/widget-refresh-run'
 import type { WidgetRefreshOutcome, WidgetRefreshRequest } from '@shared/lib/widgets/agent-widget-refreshes'
@@ -770,13 +769,12 @@ function createVolumeUploadOps(state: AgentState): VolumeUploadOps {
 }
 
 function createUsageOps(store: SessionStore): UsageOps {
-  const cache = new UsageScanCache()
   return {
     daily: (options) => usageLimit(async () => {
       // Status must cross the actor boundary even when no rows could be read.
       const loadStatus = { incomplete: false }
       const daily = await loadDailyUsageData({
-        files: store.files, dir: store.transcriptsDir, ...options, loadStatus, cache,
+        files: store.files, dir: store.transcriptsDir, ...options, loadStatus,
         loadForkMetadata: () => store.index.metadata(),
       })
       return { daily, incomplete: loadStatus.incomplete }

@@ -175,12 +175,7 @@ describe.skipIf(!supported)('native calls on a held folder', () => {
       for (const [name, flags] of [['file.txt', 0], ['folder', 0], ['link', DARWIN_STAT_AT.NO_FOLLOW], ['link', 0]] as const) {
         const node = flags === DARWIN_STAT_AT.NO_FOLLOW ? fs.lstatSync(path.join(dir, name)) : fs.statSync(path.join(dir, name))
         const facts = await calls.statAt!(dirFd, name, flags)
-        expect(facts, `${name} ${flags}`).toEqual({
-          ...factsOf(node),
-          mtimeMs: expect.closeTo(node.mtimeMs, 2),
-          ctimeMs: expect.closeTo(node.ctimeMs, 2),
-          birthtimeMs: expect.closeTo(node.birthtimeMs, 2),
-        })
+        expect(facts, `${name} ${flags}`).toEqual({ ...factsOf(node), mtimeMs: expect.closeTo(node.mtimeMs, 2), birthtimeMs: expect.closeTo(node.birthtimeMs, 2) })
       }
       expect((await calls.statAt!(dirFd, 'file.txt', 0)).size).toBe(12)
       expect((await calls.statAt!(dirFd, 'file.txt', 0)).mode).toBe(0o640 & ~process.umask())

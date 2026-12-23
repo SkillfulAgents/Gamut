@@ -1006,10 +1006,6 @@ export interface FileStat {
   kind: FileKind
   size: number
   mtimeMs: number
-  /** Last status change, including a rewrite that restores the old mtime. */
-  ctimeMs?: number
-  /** Immutable version of an object in a versioned store. */
-  version?: string
   /**
    * The permission bits (`0o777`-masked), so a copy or an export can carry
    * them: a script that is executable in the workspace stays executable
@@ -1162,10 +1158,8 @@ export interface StoreFileOps extends FileOps {
    * pages backward from the end, or serves one span out of the middle, needs
    * beyond a single ranged `read`. Absent → `not-found`; a directory →
    * `not-a-file`. The caller closes it.
-   * For sparse reads, `readAhead: false` asks a remote store to skip
-   * downloading an entire small file when opening it.
    */
-  open(path: string, options?: { confined?: boolean; readAhead?: boolean }): Promise<OpenFile>
+  open(path: string, options?: { confined?: boolean }): Promise<OpenFile>
 }
 
 /**
@@ -1177,13 +1171,12 @@ export interface OpenFile {
   /** The file's size now. */
   size(): Promise<number>
   /**
-   * Up to `length` bytes from `offset`; fewer only when the file ends first,
-   * unless a probe accepts a short read and can fall back to streaming.
+   * Up to `length` bytes from `offset`; fewer only when the file ends first.
    * `signal` is observed before every read the fill takes: one logical read
    * can take several physical ones on the filesystems where short reads
    * happen, each a round trip a caller that gave up must not pay for.
    */
-  readAt(offset: number, length: number, signal?: AbortSignal, options?: { allowShortRead?: boolean }): Promise<Uint8Array>
+  readAt(offset: number, length: number, signal?: AbortSignal): Promise<Uint8Array>
   /**
    * The bytes as a stream: the whole file, or from `start` to `end` (both
    * inclusive) or to the end of the file when `end` is omitted; a range past

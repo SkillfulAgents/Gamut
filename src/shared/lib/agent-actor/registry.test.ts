@@ -516,21 +516,8 @@ describe('createAgentRegistry', () => {
         dir: '.claude/projects/-workspace',
         since: '20260901',
         loadStatus: { incomplete: false },
-        cache: expect.any(Object),
         loadForkMetadata: expect.any(Function),
       })
-    })
-
-    it('reuses transcript evidence across report dates only within the same actor', async () => {
-      const registry = createAgentRegistry(fake.deps)
-      await registry.get('a').usage.daily({ since: '20260901' })
-      await registry.get('a').usage.daily({ since: '20260801' })
-      await registry.get('b').usage.daily({ since: '20260901' })
-      const [first, second, other] = fake.loadDailyUsageData.mock.calls.map(([args]) =>
-        'cache' in args ? args.cache : undefined)
-      expect(first).toBeDefined()
-      expect(second).toBe(first)
-      expect(other).not.toBe(first)
     })
 
     it('usage.daily reads at most 3 of this process\'s agents at a time', async () => {

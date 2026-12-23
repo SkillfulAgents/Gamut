@@ -57,16 +57,6 @@ const provenanceSchema = z.object({
   forkedFrom: z.object({ sessionId: z.string() }).optional().catch(undefined),
 })
 
-// Only the envelope can date a record or link it to a session. A tool's
-// arbitrary output can contain misleading field names at other depths.
-export const transcriptProbeSchema = z.object({
-  sessionId: provenanceSchema.shape.sessionId.catch(undefined),
-  timestamp: z.string().optional().catch(undefined),
-  data: z.object({
-    message: z.object({ timestamp: z.string() }),
-  }).optional().catch(undefined),
-})
-
 export const usageEntrySchema = provenanceSchema.extend({
   type: z.string().optional(),
   timestamp: z.iso.datetime({ offset: true }).optional(),
