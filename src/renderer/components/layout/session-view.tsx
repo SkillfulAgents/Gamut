@@ -8,7 +8,9 @@ import { useCallback, useEffect, useMemo } from 'react'
 import { useSession, useSetSessionMarkedUnread, useClearSessionUnread } from '@renderer/hooks/use-sessions'
 import { HttpError } from '@renderer/lib/api'
 import { SessionNotFound } from '@renderer/router/route-fallbacks'
-import { useNavigate, useSearch } from '@tanstack/react-router'
+import { citationSchema } from '@shared/lib/utils/citations'
+import { selectSource } from '@renderer/components/messages/citation-selection'
+import { useLocation, useNavigate, useSearch } from '@tanstack/react-router'
 import type { MessageTarget } from '@renderer/components/messages/locate-message'
 import { useMarkSessionNotificationsRead } from '@renderer/hooks/use-notifications'
 import { usePendingMessages, type PendingMessagesContextValue } from '@renderer/context/pending-messages-context'
@@ -58,12 +60,18 @@ export function SessionView({ agentSlug, sessionId, onSessionCreated: handleSess
   // A mention's click target: the transcript lands on that message once, then the URL drops it.
   const routeSearch: { message?: unknown } = useSearch({ strict: false })
   const targetMessageId = typeof routeSearch.message === 'string' ? routeSearch.message : undefined
+  const source = useLocation({ select: location => location.state.citation })
+  const excerpt = useMemo(() => {
+    if (!source || source.messageId !== targetMessageId || source.agentSlug !== agentSlug || source.sessionId !== sessionId) return
+    return citationSchema.safeParse(source).data
+  }, [source, targetMessageId, agentSlug, sessionId])
   const settleTarget = useCallback(() => {
-    void navigate({ to: '.', search: (prev: Record<string, unknown>) => ({ ...prev, message: undefined }), replace: true })
-  }, [navigate])
+    if (excerpt) requestAnimationFrame(() => selectSource(excerpt))
+    void navigate({ to: '.', search: (prev: Record<string, unknown>) => ({ ...prev, message: undefined }), state: prev => ({ ...prev, citation: undefined }), replace: true })
+  }, [navigate, excerpt])
   const messageTarget = useMemo<MessageTarget | undefined>(
-    () => (targetMessageId ? { id: targetMessageId, onSettled: settleTarget } : undefined),
-    [targetMessageId, settleTarget],
+    () => (targetMessageId ? { id: targetMessageId, excerpt: !!excerpt, onSettled: settleTarget } : undefined),
+    [targetMessageId, excerpt, settleTarget],
   )
 
   // Context usage: prefer live stream data, fall back to persisted session metadata

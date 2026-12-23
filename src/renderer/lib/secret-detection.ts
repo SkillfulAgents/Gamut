@@ -5,6 +5,8 @@ const MIN_SECRET_LENGTH = 20
 export interface PotentialSecret {
   id: string
   value: string
+  /** A quoted key can only be replaced by replacing its entire chip. */
+  chipMarker?: string
   start: number
   end: number
 }
@@ -58,11 +60,14 @@ function looksLikeSecret(value: string, precedingText: string): boolean {
  * Find contiguous, high-entropy words that are likely API keys or tokens.
  * Offsets are UTF-16 string offsets, matching textarea selection/range APIs.
  */
-export function findPotentialSecrets(text: string): PotentialSecret[] {
+export function findPotentialSecrets(text: string, { literal = false } = {}): PotentialSecret[] {
   const protectedRanges: Array<{ start: number; end: number }> = []
-  // A chip's marker names a key, it does not hold one.
-  for (const match of text.matchAll(CHIP_MARKER)) {
-    protectedRanges.push({ start: match.index, end: match.index + match[0].length })
+  // Skip encoded metadata in a draft. Decoded excerpts are literal text,
+  // even when an assistant described the syntax of a chip.
+  if (!literal) {
+    for (const match of text.matchAll(CHIP_MARKER)) {
+      protectedRanges.push({ start: match.index, end: match.index + match[0].length })
+    }
   }
 
   const candidates: PotentialSecret[] = []

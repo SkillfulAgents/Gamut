@@ -11,6 +11,7 @@ import { SENT_SECRET_TAG } from '@renderer/lib/rehype-sent-secrets'
 import { parseUserTags, plainUserTags, type Mention } from '@shared/lib/utils/mentions'
 import { CodeCopyButton } from './code-copy-button'
 import { MentionChip } from './mention-chip'
+import { SentCitation } from './citation-chip'
 import { SentSecretChip } from './sent-secret-chip'
 import { HtmlBlock } from './html-block'
 import { useBlockBreakout } from './use-block-breakout'
@@ -71,7 +72,7 @@ function MentionElement({ node, children }: { node?: Element; children?: ReactNo
 
 const COMPONENTS: Components = {
   // Element names react-markdown does not know are drawn by name too.
-  ...({ [MENTION_TAG]: MentionElement, [SENT_SECRET_TAG]: SentSecretChip } as Components),
+  ...({ [MENTION_TAG]: MentionElement, [SENT_SECRET_TAG]: SentSecretChip, 'sent-citation': SentCitation } as Components),
   // Style code blocks
   pre: MarkdownPre,
   code: ({ children, className }) => {

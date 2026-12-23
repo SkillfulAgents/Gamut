@@ -12,13 +12,15 @@ import { DashboardCommentContext } from './dashboard-comment-context'
 import { parseTaskNotifications } from '@shared/lib/utils/task-notifications'
 import { MessageContextMenu } from './message-context-menu'
 import { MessageErrorBoundary } from './message-error-boundary'
-import { parseUserMessageParts } from '@shared/lib/utils/user-message-parts'
+import { parseUserSends, readableUserSends } from '@shared/lib/utils/user-message-parts'
 import { classifyUserMessage } from './user-message-kinds'
 import { SentAttachmentChip } from './sent-attachment-chip'
 import { AttachedImages } from './attached-images'
 import { isPreviewableImage } from '@renderer/lib/file-types'
 import type { MarkdownProps } from '@renderer/components/ui/markdown'
 import { AgentMarkdown, type AgentMarkdownProps } from './agent-markdown'
+import { rehypeCitations } from './citation-chip'
+import type { Citations } from '@shared/lib/utils/citations'
 import { rehypeSentSecrets, SENT_SECRET_REFERENCE } from '@renderer/lib/rehype-sent-secrets'
 import { splitStreamingMarkdown } from '@shared/lib/split-streaming-markdown'
 import { isProviderFacingError } from '@shared/lib/types/api'
@@ -65,6 +67,7 @@ interface MarkdownBlockProps {
   mentions?: readonly Mention[]
   /** Render the composer's saved-key placeholders in a person's message. */
   userMessage?: boolean
+  citations?: Citations
 }
 
 function spokenPlugins(spoken: boolean | undefined, offset: number | undefined): MarkdownProps['rehypePlugins'] {
@@ -73,7 +76,7 @@ function spokenPlugins(spoken: boolean | undefined, offset: number | undefined):
 
 const NO_MENTIONS: readonly Mention[] = []
 
-export const MarkdownBlock = memo(function MarkdownBlock({ text, embeddedImageAliases, agentSlug, spoken, spokenOffset, streaming, htmlPreview, imageFrame, mentions = NO_MENTIONS, userMessage }: MarkdownBlockProps) {
+export const MarkdownBlock = memo(function MarkdownBlock({ text, embeddedImageAliases, agentSlug, spoken, spokenOffset, streaming, htmlPreview, imageFrame, mentions = NO_MENTIONS, userMessage, citations }: MarkdownBlockProps) {
   const previousTextRef = useRef('')
   const batchStartsRef = useRef<number[]>([0])
   const previousText = previousTextRef.current
@@ -93,10 +96,15 @@ export const MarkdownBlock = memo(function MarkdownBlock({ text, embeddedImageAl
   const batchStarts = batchStartsRef.current
   const hasSecrets = userMessage && SENT_SECRET_REFERENCE.test(text)
   const rehypePlugins = useMemo<MarkdownProps['rehypePlugins']>(() => {
-    if (hasSecrets) return [[rehypeSentSecrets, { agentSlug }]]
+    if (hasSecrets || citations) {
+      const plugins: NonNullable<MarkdownProps['rehypePlugins']> = []
+      if (hasSecrets) plugins.push([rehypeSentSecrets, { agentSlug }])
+      if (citations) plugins.push([rehypeCitations, { citations }])
+      return plugins
+    }
     const spokenWords = spokenPlugins(spoken, spokenOffset)
     return streaming ? [[rehypeStreamingWordReveal, { batchStarts }], ...(spokenWords ?? [])] : spokenWords
-  }, [hasSecrets, agentSlug, streaming, batchStarts, spoken, spokenOffset])
+  }, [hasSecrets, citations, agentSlug, streaming, batchStarts, spoken, spokenOffset])
 
   return (
     <AgentMarkdown
@@ -202,15 +210,15 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
   // User bubbles: lift the attached-files / mounted-folders blocks into pills,
   // the sender prefix into the sender label and the mentions block into chips,
   // leaving just the typed text. Memoized so the mentions keep their identity.
-  const userParts = useMemo(() => (isUser ? parseUserMessageParts(rawText) : null), [isUser, rawText])
+  const userSends = useMemo(() => isUser ? parseUserSends(message.content) : [], [isUser, message.content])
   // A message that opened on a teammate only notified them: the agent did not run.
-  const silentMention = !!userParts?.silent
-  const senderFromPrefix = userParts?.sender ?? null
+  const silentMention = isUser && userSends.every(send => send.silent)
+  const senderFromPrefix = userSends[0]?.sender ?? null
   // A mirror prefix carries only a name: initials on the default color, as for anyone with no account.
   const sender = message.agentSender ?? message.sender ?? (senderFromPrefix ? { id: senderFromPrefix, name: senderFromPrefix } : null)
-  const attachedFiles = userParts?.attachedFiles ?? []
-  const mountedFolders = userParts?.mountedFolders ?? []
-  const cleanText = userParts?.text ?? rawText
+  const attachedFiles = userSends.flatMap(send => send.attachedFiles)
+  const mountedFolders = userSends.flatMap(send => send.mountedFolders)
+  const cleanText = isUser ? userSends.map(send => send.text).filter(Boolean).join('\n') : rawText
   // Strip SDK-injected `<task-notification>` blocks that land in assistant text on
   // the busy path; surface any `workflow-complete` result as a structured card.
   const { cleanText: textAfterNotifs, workflowResults } = isAssistant && cleanText
@@ -219,8 +227,7 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
   // An agent tags with `[@Name](user:<id>)`: read as `@Name` plus the person,
   // the text and list a person's tag gives, so the same chips draw.
   const agentParts = useMemo(() => (isAssistant ? parseUserTags(textAfterNotifs) : null), [isAssistant, textAfterNotifs])
-  const mentionList = userParts?.mentions ?? agentParts?.mentions ?? []
-  const mentions = mentionList.length ? mentionList : undefined
+  const mentions = agentParts?.mentions.length ? agentParts.mentions : undefined
   const text = !agentParts ? textAfterNotifs : isStreaming ? plainUserTags(textAfterNotifs, { streaming: true }) : agentParts.text
   const hasText = text && text.length > 0
   const toolCalls = message.toolCalls || []
@@ -401,7 +408,7 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
         <SenderAvatarGroup sender={avatarSender}>
           {/* Message bubble - only show if there's text content */}
           {showMessageBubble && !bareUserRender && (
-            <MessageContextMenu text={text || ''} onRemove={onRemoveMessage ? () => onRemoveMessage(message.id) : undefined} readAloud={readAloudMenu}>
+            <MessageContextMenu text={isUser ? readableUserSends(userSends) : text || ''} onRemove={onRemoveMessage ? () => onRemoveMessage(message.id) : undefined} readAloud={readAloudMenu}>
               <div
                 dir="auto"
                 // Assistant bubbles opt into table breakout and must not clip it.
@@ -432,8 +439,12 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
 
                 {/* Text content */}
                 {hasText && !CustomUserRender && !isProviderErrorMessage && (
-                  <div ref={proseRef} dir="auto" className={cn(PROSE_CLASS, isBeingRead && 'read-aloud-prose')}>
-                    {streamingSplit ? (
+                  <div ref={proseRef} data-quote-source={isAssistant && !isStreaming ? message.id : undefined}
+                    data-session={sessionId} data-agent={agentSlug} dir="auto" className={cn(PROSE_CLASS, isBeingRead && 'read-aloud-prose')}>
+                    {isUser ? userSends.map((send, i) => send.text && (
+                      <MarkdownBlock key={i} text={send.text} userMessage agentSlug={agentSlug}
+                        embeddedImageAliases={embeddedImageAliases} mentions={send.mentions} citations={send.citations} />
+                    )) : streamingSplit ? (
                       [...streamingSplit.settled, streamingSplit.tail].map((block, i) => (
                         <MarkdownBlock
                           key={i}
@@ -457,7 +468,6 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
                         htmlPreview={isAssistant ? 'interactive' : undefined}
                         imageFrame={isAssistant}
                         mentions={mentions}
-                        userMessage={isUser}
                       />
                     )}
                     {isStreaming && (
@@ -541,14 +551,14 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
             data-testid="mention-notified"
           >
             <AtSign className="h-2.5 w-2.5 shrink-0 text-violet-500" aria-hidden />
-            <span title={`Only notifies ${userParts!.mentions.flatMap((mention) => mention.kind === 'user' ? [mention.name] : []).join(', ')}`}>Message ignored by agent</span>
+            <span title={`Only notifies ${userSends.flatMap(send => send.mentions).flatMap((mention) => mention.kind === 'user' ? [mention.name] : []).join(', ')}`}>Message ignored by agent</span>
           </span>
         )}
 
         {/* What a dashboard comment told the agent beside the comment, folded */}
-        {isUser && userParts?.dashboardContext && (
-          <DashboardCommentContext context={userParts.dashboardContext} />
-        )}
+        {userSends.map((send, i) => send.dashboardContext && (
+          <DashboardCommentContext key={i} context={send.dashboardContext} />
+        ))}
 
         {/* Workflow result cards parsed from inline task-notification blocks */}
         {isAssistant && workflowResults.length > 0 && (
