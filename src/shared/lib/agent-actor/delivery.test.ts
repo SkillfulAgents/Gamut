@@ -180,6 +180,28 @@ describe('deliver', () => {
     expect(recordSessionActivity).toHaveBeenCalledWith(store(), SESSION)
   })
 
+  it('joins a running turn when it is a note for the turn in progress', async () => {
+    await delivery().attach(SESSION)
+    sessions().markActive(SESSION)
+
+    expect(await delivery().deliver({
+      sessionId: SESSION, content: '[SYSTEM] note', uuid: 'm4', appendWhenIdle: true, keepOpenRequests: true, context: FROM_WAIT_NOTICE,
+    })).toEqual({ status: 'sent', queued: true })
+    expect(send().mock.calls[0][3]).toMatchObject({ preserveRuntime: true })
+    expect(send().mock.calls[0][3]).not.toHaveProperty('shouldQuery')
+  })
+
+  it('appends a note for the turn in progress when no turn runs, so it starts none', async () => {
+    await delivery().attach(SESSION)
+    expect(sessions().isActive(SESSION)).toBe(false)
+
+    expect(await delivery().deliver({
+      sessionId: SESSION, content: '[SYSTEM] note', uuid: 'm5', appendWhenIdle: true, keepOpenRequests: true, context: FROM_WAIT_NOTICE,
+    })).toEqual({ status: 'sent', queued: false })
+    expect(sessions().isActive(SESSION)).toBe(false)
+    expect(send()).toHaveBeenCalledExactlyOnceWith(SESSION, '[SYSTEM] note', 'm5', expect.objectContaining({ shouldQuery: false, preserveRuntime: true }))
+  })
+
   it('cancels what the session waits on before it decides the message is queued', async () => {
     await delivery().attach(SESSION)
     sessions().markActive(SESSION)

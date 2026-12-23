@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { DeliverRequest } from '@shared/lib/agent-actor/types'
 import type { DiscoverableSkill } from '@shared/lib/types/skillset'
 
 const fake = vi.hoisted(() => ({
@@ -34,7 +35,7 @@ vi.mock('./suggest-skill', () => ({
 vi.mock('@shared/lib/error-reporting', () => ({ captureException: (error: unknown) => { fake.reported.push(error) } }))
 
 import { forgetInstallableSkills } from '@shared/lib/services/installable-skills-cache'
-import { skillSuggestionForMessage, skillSuggestionForSessionMessage, claimSkillSuggestion } from './skill-suggestion'
+import { followUpWithSkillSuggestion, skillSuggestionForMessage } from './skill-suggestion'
 
 const depot: DiscoverableSkill = {
   skillsetId: 'community', skillsetName: 'Gamut Community', name: 'depot-intake',
@@ -99,17 +100,6 @@ describe('skillSuggestionForMessage', () => {
     expect(fake.listings).toBe(2)
   })
 
-  it('gives up on a decision that takes too long, so the message is not held back, and says so', async () => {
-    let release = () => {}
-    fake.hold = new Promise((resolve) => { release = resolve })
-    const warned = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    expect(await skillSuggestionForMessage('agent-a', 'Get the rows ready to file.', { deadlineMs: 20 })).toBeNull()
-    // Logged, since nothing else tells a late answer from "no skill fits".
-    expect(warned).toHaveBeenCalledWith(expect.stringContaining('within 20 ms'))
-    warned.mockRestore()
-    release()
-  })
-
   it('never fails the message: an error is reported and nothing is suggested', async () => {
     fake.listingError = new Error('workspace unreadable')
     expect(await skillSuggestionForMessage('agent-a', 'Get the rows ready to file.')).toBeNull()
@@ -117,17 +107,40 @@ describe('skillSuggestionForMessage', () => {
   })
 })
 
-describe('once per session', () => {
-  it('lets a skill be suggested to a session only the first time', async () => {
-    expect(await claimSkillSuggestion('agent-a', 'session-1', depot)).toBe(true)
-    expect(await claimSkillSuggestion('agent-a', 'session-1', depot)).toBe(false)
-    expect(await claimSkillSuggestion('agent-a', 'session-2', depot)).toBe(true)
-    expect(await claimSkillSuggestion('agent-b', 'session-1', depot)).toBe(true)
+describe('followUpWithSkillSuggestion', () => {
+  const deliver = vi.fn(async (_request: DeliverRequest) => ({ status: 'sent' as const, queued: true }))
+  beforeEach(() => deliver.mockClear())
+
+  it('tells the session of the skill in a hidden note that joins the running turn and starts none of its own', async () => {
+    await followUpWithSkillSuggestion({ deliver }, 'agent-a', 'session-20', Promise.resolve(depot))
+    expect(deliver).toHaveBeenCalledExactlyOnceWith({
+      sessionId: 'session-20',
+      content: expect.stringMatching(/^\[SYSTEM\] Skill suggestion for the person's last request: [^\n]*"depot-intake"[^\n]*skill_path "skills\/depot-intake\/SKILL\.md"/),
+      uuid: expect.any(String),
+      appendWhenIdle: true,
+      keepOpenRequests: true,
+      context: { sender: { type: 'automated', id: 'skill-suggestion' } },
+    })
   })
 
-  it('suggests a skill on a session\'s message once, and not again later in the session', async () => {
-    expect(await skillSuggestionForSessionMessage('agent-a', 'session-9', 'Get the rows ready to file.')).toEqual(depot)
-    expect(await skillSuggestionForSessionMessage('agent-a', 'session-9', 'File this morning\'s rows too.')).toBeNull()
-    expect(fake.asked).toHaveLength(2)
+  it('sends nothing when no skill fits, and a skill only once per session', async () => {
+    await followUpWithSkillSuggestion({ deliver }, 'agent-a', 'session-21', Promise.resolve(null))
+    expect(deliver).not.toHaveBeenCalled()
+    await followUpWithSkillSuggestion({ deliver }, 'agent-a', 'session-21', Promise.resolve(depot))
+    await followUpWithSkillSuggestion({ deliver }, 'agent-a', 'session-21', Promise.resolve(depot))
+    expect(deliver).toHaveBeenCalledTimes(1)
+    // Another session, or another agent's session of the same id, is told for itself.
+    await followUpWithSkillSuggestion({ deliver }, 'agent-a', 'session-23', Promise.resolve(depot))
+    await followUpWithSkillSuggestion({ deliver }, 'agent-b', 'session-21', Promise.resolve(depot))
+    expect(deliver).toHaveBeenCalledTimes(3)
+  })
+
+  it('reports a note that could not be delivered and does not send it again', async () => {
+    const refused = new Error('container unavailable')
+    deliver.mockRejectedValueOnce(refused)
+    await followUpWithSkillSuggestion({ deliver }, 'agent-a', 'session-22', Promise.resolve(depot))
+    expect(fake.reported).toEqual([refused])
+    await followUpWithSkillSuggestion({ deliver }, 'agent-a', 'session-22', Promise.resolve(depot))
+    expect(deliver).toHaveBeenCalledTimes(1)
   })
 })

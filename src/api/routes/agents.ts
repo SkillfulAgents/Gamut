@@ -16,8 +16,7 @@ import { parseMentions } from '@shared/lib/utils/mentions'
 import { parseDictationNote } from '@shared/lib/utils/dictation-note'
 import { parseDashboardCommentContext } from '@shared/lib/utils/dashboard-comment'
 import { parseComputerUseNote } from '@shared/lib/utils/computer-use-note'
-import { appendSkillSuggestionNote } from '@shared/lib/utils/skill-suggestion-note'
-import { claimSkillSuggestion, skillSuggestionForMessage, skillSuggestionForSessionMessage } from '@shared/lib/auto-skill/skill-suggestion'
+import { followUpWithSkillSuggestion, skillSuggestionForMessage } from '@shared/lib/auto-skill/skill-suggestion'
 import { notifyAgentMembersChanged, changeMemberRole, removeMember, countMembersWithMinRole, countOtherMembers } from '@shared/lib/services/agent-members-service'
 import { formatSenderPrefix } from '@shared/lib/utils/sender-prefix'
 import { getUserSummaries, toUserSender, userExists, type UserSenderSource } from '@shared/lib/services/user-profile-service'
@@ -316,7 +315,7 @@ import {
 } from '@shared/lib/services/agent-template-service'
 import type { ZipSource } from '@shared/lib/utils/zip'
 import { getSkillsetProvider } from '@shared/lib/skillset-provider'
-import type { DiscoverableSkill, SkillsetConfig } from '@shared/lib/types/skillset'
+import type { SkillsetConfig } from '@shared/lib/types/skillset'
 import { RepoRelativePathSchema } from '@shared/lib/types/skillset-schema'
 import { transformMessages, type TransformedMessage, type TransformedItem } from '@shared/lib/utils/message-transform'
 import { subagentOwnEntries } from '@shared/lib/utils/fork-subagent-transcript'
@@ -2379,25 +2378,24 @@ agents.post('/:id/sessions', AgentUser(), async (c) => {
       if (deviceId) initialMetadata.createdByDeviceId = deviceId
     }
 
+    // Whether a skill the agent has not installed covers this request. Asked while the
+    // session starts and not waited for: the note follows the first message. Never rejects.
+    const suggestingSkill = skillSuggestionForMessage(slug, message.trim(), { settings })
+
     // Create, mark, register and attach in one op: the first turn can emit
     // as soon as create returns, and a session whose attach or registration
     // fails is revoked rather than left running unseen. The registration
     // carries the commands the container listed.
-    // A skill the agent has not installed that covers this request, pointed out in the message.
-    let suggestedSkill: DiscoverableSkill | null = null
     const { id: sessionId, initialMessageUuid, replayed } = await startWithCreationSetup(actor, {
       userId: getCurrentUserId(c),
       requestId: requestId.data,
     }, async (initialMessageUuid, receipt) => {
-      // Asked while the container starts, so it adds nothing to a cold start. Never rejects.
-      const suggestingSkill = skillSuggestionForMessage(slug, message.trim(), { settings })
       await actor.container.start()
       const availableEnvVars = await getSecretEnvVars(slug)
-      suggestedSkill = await suggestingSkill
       return actor.sessions.start({
         create: {
           availableEnvVars: availableEnvVars.length > 0 ? availableEnvVars : undefined,
-          initialMessage: appendSkillSuggestionNote(await attributedForAgent(c, slug, message.trim()), suggestedSkill),
+          initialMessage: await attributedForAgent(c, slug, message.trim()),
           initialMessageUuid,
           model: resolved.model,
           llmProviderId: resolved.llmProviderId,
@@ -2435,8 +2433,8 @@ agents.post('/:id/sessions', AgentUser(), async (c) => {
       return c.json({ ...existing, initialMessageUuid, replayed: true })
     }
 
-    // The session's id is known only now: the skill is not suggested to it a second time.
-    if (suggestedSkill) background(claimSkillSuggestion(slug, sessionId, suggestedSkill), { name: 'agents-route.claim-skill-suggestion' })
+    // The session's id is known only now.
+    background(followUpWithSkillSuggestion(actor.messages, slug, sessionId, suggestingSkill), { name: 'agents-route.skill-suggestion-follow-up' })
 
     // The session runs now, so a failed attribution row leaves the message
     // unattributed rather than failing a session the user can already see.
@@ -2973,13 +2971,15 @@ agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
     // transcript-only append (the voice-mode notices) enters the agent's
     // context to be read with its next turn, and no turn starts now.
     // A message that starts no turn asks for no work, so no skill is looked for.
-    const suggestedSkill = shouldQuery === false ? null : await skillSuggestionForSessionMessage(agentSlug, sessionId, text)
+    // Started here and not waited for: the message goes at once, and a skill
+    // found for it follows as a note of its own.
+    const suggestingSkill = shouldQuery === false ? null : skillSuggestionForMessage(agentSlug, text)
 
     let delivery: DeliverResult
     try {
       delivery = await actor.messages.deliver({
         sessionId,
-        content: appendSkillSuggestionNote(await attributedForAgent(c, agentSlug, text), suggestedSkill),
+        content: await attributedForAgent(c, agentSlug, text),
         uuid: messageUuid,
         options: { ...runtimeOptions, ...(shouldQuery !== undefined ? { shouldQuery } : {}) },
         metadataUpdates,
@@ -3003,6 +3003,7 @@ agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
       if (isAuthMode() && deliveryFailure(error)?.accepted === false) await deleteMessageAuthorBestEffort(agentSlug, sessionId, messageUuid)
       throw error
     }
+    if (suggestingSkill && delivery.status === 'sent') background(followUpWithSkillSuggestion(actor.messages, agentSlug, sessionId, suggestingSkill), { name: 'agents-route.skill-suggestion-follow-up' })
     const queued = delivery.status !== 'sent' || delivery.queued
     if (delivery.status === 'sent' && shouldQuery !== false) {
       await nameSessionFromFirstHumanMessage(actor, sessionId, text, agent.name)

@@ -729,6 +729,8 @@ export interface DeliverRequest {
   cancelAwaiting?: boolean
   /** Joining a running turn, the session's open asks and approvals stay open: a host notice is not an answer to them. */
   keepOpenRequests?: boolean
+  /** A note on the turn in progress: with no turn running it is appended, as `shouldQuery: false` is, and starts none. */
+  appendWhenIdle?: boolean
   /** Hold the message while the session recovers from a runtime death; the recovery sends it. */
   coalesce?: boolean
   /** The `user_message` the session's viewers see, sent once it is known whether the message is queued. */

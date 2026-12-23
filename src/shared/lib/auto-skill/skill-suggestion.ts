@@ -1,21 +1,26 @@
 /**
- * Before a person's message reaches an agent, ask the decision model whether a
+ * When a person sends an agent a message, ask the decision model whether a
  * skill the agent has not installed is the job being asked for. When one is,
- * the caller adds a note to the message (`utils/skill-suggestion-note.ts`) and
- * the agent decides what to do with it.
+ * the session is sent a note (`skill-suggestion-note.ts`) and the agent
+ * decides what to do with it.
  *
  * Why the host asks: an agent's context lists only its installed skills, and
  * the tool that searches the skillsets is deferred, so agents given ordinary
- * work never looked for a skill (SUP-2100: 0 searches in 65 runs, against 34
- * installs on 34 notes). The host already holds the skillsets and the decision
+ * work never looked for a skill (SUP-2100: 0 searches in 65 runs, against 18
+ * installs on 18 notes). The host already holds the skillsets and the decision
  * model.
  *
- * Nothing here can hold a message back or fail it: no decision model, no
- * skill to offer, a slow or failed call all mean the message goes as written.
+ * Nothing here holds a message back or fails it. Waiting for the decision cost
+ * every message about a third of a second, so the message goes as written and
+ * the note follows it into the turn it started: the agent reads it after its
+ * first step.
  */
+import { randomUUID } from 'crypto'
 import { z } from 'zod'
+import type { AgentActor } from '@shared/lib/agent-actor/types'
 import { appState, defineNamespace } from '@shared/lib/app-state'
 import { getSettings, type AppSettings } from '@shared/lib/config/settings'
+import { automatedSender } from '@shared/lib/container/types'
 import { configuredDecisionProviderFrom } from '@shared/lib/decision'
 import { captureException } from '@shared/lib/error-reporting'
 import { cachedInstallableSkills, rememberInstallableSkills } from '@shared/lib/services/installable-skills-cache'
@@ -23,14 +28,8 @@ import { getDiscoverableSkills } from '@shared/lib/services/skillset-service'
 import type { DiscoverableSkill, SkillsetConfig } from '@shared/lib/types/skillset'
 import { isSystemMessageText } from '@shared/lib/utils/system-message'
 import { parseUserMessageParts } from '@shared/lib/utils/user-message-parts'
+import { buildSkillSuggestionNote } from './skill-suggestion-note'
 import { SUGGEST_SKILL_MAX_SKILLS, suggestSkill } from './suggest-skill'
-
-/**
- * How long a message waits for the suggestion. A decision takes a few tenths
- * of a second; the provider's own timeout is far longer than a person should
- * wait to see their message sent.
- */
-export const SKILL_SUGGESTION_DEADLINE_MS = 1500
 
 /** A session's suggestions are forgotten this long after they were made. */
 const SUGGESTED_TTL_MS = 7 * 24 * 60 * 60 * 1000
@@ -44,35 +43,30 @@ const suggestedInSession = defineNamespace({
 })
 
 /**
- * The skill to point out with this message, or null. `text` is the message as
+ * The skill to point out for this message, or null. `text` is the message as
  * the person sent it; what is judged is their own words, without the blocks
  * the app adds (sender, attachments, notes for the agent). `settings`: the
- * caller's read of them, when it has one. Never throws.
+ * caller's read of them, when it has one. Never rejects, and bounded by the
+ * decision provider's own timeout: callers start it and send the message
+ * without waiting.
  */
 export async function skillSuggestionForMessage(
   agentSlug: string,
   text: string,
-  { settings, deadlineMs = SKILL_SUGGESTION_DEADLINE_MS }: { settings?: AppSettings; deadlineMs?: number } = {},
+  { settings }: { settings?: AppSettings } = {},
 ): Promise<DiscoverableSkill | null> {
   // A slash command or system notice is not a request for work.
   if (text.startsWith('/') || isSystemMessageText(text)) return null
   const request = parseUserMessageParts(text).text.trim()
   if (!request) return null
-  const suggestion = (async () => {
+  try {
     const current = settings ?? await getSettings()
     const skillsets = current.skillsets ?? []
     // Checked before anything is read: this runs on every message a person sends, and a host
     // with no decision model or no skillset must not pay a file operation for it.
     if (skillsets.length === 0 || !configuredDecisionProviderFrom(current)) return null
     const skills = await installableSkills(agentSlug, skillsets)
-    return skills.length > 0 ? suggestSkill(request, skills, current) : null
-  })()
-  try {
-    const suggested = await beforeDeadline(suggestion, deadlineMs)
-    if (suggested !== LATE) return suggested
-    // Said aloud: a late answer looks exactly like "no skill fits" to everyone downstream.
-    console.warn(`[auto-skill] No skill suggestion for ${agentSlug} within ${deadlineMs} ms: the message went without one`)
-    return null
+    return skills.length > 0 ? await suggestSkill(request, skills, current) : null
   } catch (error) {
     captureException(error, { tags: { component: 'auto-skill', operation: 'suggest' }, level: 'warning' })
     return null
@@ -93,33 +87,38 @@ async function installableSkills(agentSlug: string, skillsets: SkillsetConfig[])
   return skills
 }
 
-/** For a message to a session that exists: as above, and each skill at most once per session. */
-export async function skillSuggestionForSessionMessage(agentSlug: string, sessionId: string, text: string): Promise<DiscoverableSkill | null> {
-  const skill = await skillSuggestionForMessage(agentSlug, text)
-  if (!skill) return null
+/**
+ * Tell a session about the skill found for a message that already went, once
+ * `suggesting` settles. Each skill at most once per session. The note joins
+ * the turn the message started and leaves its open questions open; when that
+ * turn is over it is only added to the transcript, for the agent to read with
+ * the next message, since a note must not start a turn of its own. Never rejects.
+ */
+export async function followUpWithSkillSuggestion(
+  messages: Pick<AgentActor['messages'], 'deliver'>,
+  agentSlug: string,
+  sessionId: string,
+  suggesting: Promise<DiscoverableSkill | null>,
+): Promise<void> {
   try {
-    return (await claimSkillSuggestion(agentSlug, sessionId, skill)) ? skill : null
+    const skill = await suggesting
+    // Claimed before it is sent: a note that may have gone is never sent twice.
+    if (!skill || !(await claimSkillSuggestion(agentSlug, sessionId, skill))) return
+    await messages.deliver({
+      sessionId,
+      content: buildSkillSuggestionNote(skill),
+      uuid: randomUUID(),
+      appendWhenIdle: true,
+      keepOpenRequests: true,
+      context: { sender: automatedSender('skill-suggestion') },
+    })
   } catch (error) {
-    captureException(error, { tags: { component: 'auto-skill', operation: 'claim' }, level: 'warning' })
-    return null
+    captureException(error, { tags: { component: 'auto-skill', operation: 'follow-up' }, extra: { agentSlug, sessionId }, level: 'warning' })
   }
 }
 
-/**
- * Record that the session was pointed at the skill. True the first time, false
- * when it already was. A session's first message is claimed after the session
- * exists, since its id is not known before.
- */
-export async function claimSkillSuggestion(agentSlug: string, sessionId: string, skill: Pick<DiscoverableSkill, 'skillsetId' | 'path'>): Promise<boolean> {
+/** Record that the session was pointed at the skill. True the first time, false when it already was. */
+async function claimSkillSuggestion(agentSlug: string, sessionId: string, skill: Pick<DiscoverableSkill, 'skillsetId' | 'path'>): Promise<boolean> {
   const claim = await appState().insertIfAbsent(suggestedInSession.key(agentSlug, sessionId, skill.skillsetId, skill.path), true)
   return claim.inserted
-}
-
-const LATE = Symbol('late')
-
-/** The work's result, or `LATE` once `ms` have passed. The work is not cancelled, only no longer waited for. */
-function beforeDeadline<T>(work: Promise<T>, ms: number): Promise<T | typeof LATE> {
-  const deadline = AbortSignal.timeout(ms)
-  const late = new Promise<typeof LATE>((resolve) => deadline.addEventListener('abort', () => resolve(LATE), { once: true }))
-  return Promise.race([work, late])
 }

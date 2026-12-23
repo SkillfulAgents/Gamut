@@ -126,7 +126,7 @@ export function createSessionDelivery(
     const { sessionId, content, uuid } = request
     return live.inDeliveryTurn(sessionId, async (): Promise<DeliverResult> => {
       const options = { ...request.options }
-      const append = options.shouldQuery === false
+      let append = options.shouldQuery === false
 
       // Read once for the whole send, in its turn: the promotion, the stream's
       // lifecycle, the provider check and the binding all work from it, and
@@ -160,6 +160,10 @@ export function createSessionDelivery(
       } catch (error) {
         throw notSent('unavailable', error)
       }
+
+      // After the attach, which can reveal a running turn: a note for a turn
+      // that is over must not start one of its own.
+      if (request.appendWhenIdle && !live.isActive(sessionId)) append = true
 
       // A transcript-only append starts no turn: there is none to queue
       // behind, nothing to cancel, and an active mark would leave the session
