@@ -51,7 +51,7 @@ describe('POST /api/user-settings/browser-timezone', () => {
 
     expect(res.status).toBe(200)
     const body = await res.json()
-    expect(body.timezone).toBe('Europe/Berlin')
+    expect(body).toMatchObject({ timezone: 'Europe/Berlin', timezoneInitialized: true })
     expect((await getUserSettings('u1')).timezone).toBe('Europe/Berlin')
     const read = await app.request('/api/user-settings', { headers: { 'Test-User': 'u1' } })
     expect(await read.json()).toEqual(body)
@@ -70,7 +70,25 @@ describe('POST /api/user-settings/browser-timezone', () => {
   it('touches only the caller’s settings', async () => {
     await reportBrowserTimezone(JSON.stringify({ timezone: 'Europe/Berlin' }), 'u1')
 
-    expect((await getUserSettings('u2')).timezone).toBe('UTC')
+    expect(await getUserSettings('u2')).toMatchObject({ timezone: 'UTC', timezoneInitialized: false })
+  })
+
+  it('tells a browser through GET whether it still has a zone to report', async () => {
+    const read = () => app.request('/api/user-settings', { headers: { 'Test-User': 'u1' } })
+
+    expect((await (await read()).json()).timezoneInitialized).toBe(false)
+    await reportBrowserTimezone(JSON.stringify({ timezone: 'UTC' }))
+    expect((await (await read()).json()).timezoneInitialized).toBe(true)
+  })
+
+  it('counts a zone chosen through PUT as settled', async () => {
+    const res = await app.request('/api/user-settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'Test-User': 'u1' },
+      body: JSON.stringify({ timezone: 'Asia/Tokyo' }),
+    })
+
+    expect(await res.json()).toMatchObject({ timezone: 'Asia/Tokyo', timezoneInitialized: true })
   })
 
   it.each([
@@ -86,7 +104,7 @@ describe('POST /api/user-settings/browser-timezone', () => {
 
     expect(res.status).toBe(400)
     expect(await res.json()).toEqual({ error: 'Invalid time zone' })
-    expect((await getUserSettings('u1')).timezone).toBe('UTC')
+    expect(await getUserSettings('u1')).toMatchObject({ timezone: 'UTC', timezoneInitialized: false })
   })
 
   it('needs a signed-in person', async () => {

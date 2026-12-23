@@ -192,7 +192,7 @@ function RootLayoutContent() {
               {/* Tells the server where in the app this tab is (docs/presence.md). */}
               <PresenceHeartbeat />
               <AgentStatusPush />
-              {/* Gives a person who has not chosen a time zone this browser's, in place of the server's. */}
+              {/* Settles a person's time zone from this browser's, once, in place of the server's. */}
               <BrowserTimezoneReporter />
               <ContainerSetupHandler />
               <WindowControls />

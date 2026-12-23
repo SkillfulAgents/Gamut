@@ -188,6 +188,11 @@ export const userSettingsSchema = z.object({
   allowPrereleaseUpdates: z.boolean().default(false),
   autoCheckUpdates: z.boolean().default(true),
   timezone: z.string().optional(),
+  // Whether the zone above is settled: the person's browser has reported its
+  // zone once (`initializeTimezoneFromBrowser`), or the person chose one in
+  // Settings. False, and absent in a document stored before this flag, means
+  // the zone may still be this server's own, which nobody picked.
+  timezoneInitialized: z.boolean().default(false),
   agentOrder: z.array(z.string()).optional(),
   // Left-nav folders. A per-user projection over the shared agent list, like
   // agentOrder — filing a shared agent never moves it for anyone else. Array
@@ -430,6 +435,9 @@ function mergeSettings(current: UserSettingsData, partial: UserSettingsWrite, vo
   return userSettingsSchema.parse({
     ...current,
     ...partial,
+    // A zone that is written is settled, so a browser's report that arrives
+    // after the person chose one in Settings cannot replace it.
+    ...(partial.timezone !== undefined ? { timezoneInitialized: true } : {}),
     notifications: partial.notifications
       ? { ...current.notifications, ...partial.notifications }
       : current.notifications,
@@ -464,31 +472,37 @@ export function updateUserSettings(
 }
 
 /**
- * Save the zone a person's browser runs in, unless they have chosen one, and
+ * Settle a person's time zone from the zone their browser runs in, once, and
  * answer their settings as they are afterwards.
  *
- * Nothing records whether a zone was chosen, and nothing needs to. A first
- * read saves this server's own zone ({@link getDefaultUserSettings}), so a
- * stored zone that is absent or equal to the server's is one nobody picked,
- * and one that differs can only have come from the person (Settings) or from
- * an earlier call here. On Cloud the server runs in UTC, so this replaces the
- * UTC every person started with, once: the zone saved then differs from the
- * server's and is kept from there on, also when a second browser reports
- * another. On Desktop the server is the person's computer, the two zones are
- * the same, and this changes nothing.
+ * A first read saves this server's own zone ({@link getDefaultUserSettings}),
+ * which on Cloud is UTC and nobody's choice. `timezoneInitialized` records that
+ * this has been put right, so it happens once per person: the first report
+ * saves the browser's zone and sets the flag, also when the two zones are the
+ * same, and every later one (a reload, a second device, a trip) changes
+ * nothing. Choosing a zone in Settings sets the flag too
+ * ({@link mergeSettings}), so a report cannot replace a choice.
+ *
+ * A document stored before the flag existed does not say where its zone came
+ * from, so for it the zone's value has to: one that is absent or equal to this
+ * server's is taken as never chosen and replaced, and any other is kept. The
+ * flag is set either way, so that guess is made once. A document created since
+ * needs no guess and takes the same path: its zone is the server's.
  *
  * The decision is made on the document the write is checked against, so it
  * cannot overwrite a zone the person picks at the same moment.
  */
-export function applyBrowserTimezoneWhenNotChosen(
+export function initializeTimezoneFromBrowser(
   userId: string,
   browserTimezone: string
 ): Promise<UserSettingsData> {
   return serializeByKey(`user-settings:${userId}`, () =>
     compareAndSetUserSettings(userId, (current) => {
-      const hasChosenTimezone = !!current.timezone && current.timezone !== detectSystemTimezone()
-      if (hasChosenTimezone || current.timezone === browserTimezone) return null
-      return { timezone: browserTimezone }
+      if (current.timezoneInitialized) return null
+      const zoneWasNeverChosen = !current.timezone || current.timezone === detectSystemTimezone()
+      return zoneWasNeverChosen
+        ? { timezone: browserTimezone, timezoneInitialized: true }
+        : { timezoneInitialized: true }
     })
   )
 }

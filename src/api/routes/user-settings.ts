@@ -3,11 +3,11 @@ import { Authenticated } from '../middleware/auth'
 import { getCurrentUserId } from '@shared/lib/auth/config'
 import {
   agentFolderSettingsWriteSchema,
-  applyBrowserTimezoneWhenNotChosen,
   browserTimezoneReportSchema,
   experimentSettingsWriteSchema,
   teamBrainViewsWriteSchema,
   getUserSettings,
+  initializeTimezoneFromBrowser,
   updateUserSettings,
   userVoiceSettingsWriteSchema,
   type UserSettingsData,
@@ -74,15 +74,16 @@ userSettingsRouter.put('/', async (c) => {
 })
 
 // POST /api/user-settings/browser-timezone - The zone the caller's browser runs in.
-// The server keeps it only for a person who has not chosen one, and answers the
-// settings either way, so the browser shows what was kept.
+// A browser sends it while the settings say `timezoneInitialized: false`. The
+// server settles the person's zone from it once, and answers the settings
+// either way, so the browser shows what was kept and stops asking.
 userSettingsRouter.post('/browser-timezone', async (c) => {
   const userId = getCurrentUserId(c)
   const report = browserTimezoneReportSchema.safeParse(await c.req.json().catch(() => undefined))
   if (!report.success) {
     return c.json({ error: 'Invalid time zone' }, 400)
   }
-  const settings = await applyBrowserTimezoneWhenNotChosen(userId, report.data.timezone)
+  const settings = await initializeTimezoneFromBrowser(userId, report.data.timezone)
   return c.json(await forClient(settings))
 })
 

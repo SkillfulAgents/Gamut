@@ -17,18 +17,16 @@ function detectBrowserTimezone(): string | undefined {
 }
 
 /**
- * Tells the server which time zone this browser runs in, when it differs from
- * the one stored for the person. The server only knows its own zone, which on
- * Cloud is UTC, so without this an agent's clock and scheduled tasks start in
- * UTC for everyone. The server decides what to do with it: it keeps the zone
- * for a person who has not chosen one and ignores it otherwise
- * (`applyBrowserTimezoneWhenNotChosen`).
+ * Tells the server which time zone this browser runs in, until the person's
+ * zone is settled. The server only knows its own zone, which on Cloud is UTC,
+ * so without this an agent's clock and scheduled tasks start in UTC for
+ * everyone. The server settles the zone from the first report and says so in
+ * the settings (`timezoneInitialized`, see `initializeTimezoneFromBrowser`),
+ * and from then on nothing is sent: not on a reload, on another device, or
+ * from another zone.
  *
- * Once per mount of the signed-in app, so once a page load for the person
- * signed in: a chosen zone still differs from the browser's after the report,
- * and asking again would change nothing. A report that fails is dropped; the
- * next page load sends it again. On Desktop the two zones are the same and
- * nothing is sent.
+ * At most once per mount of the signed-in app. A report that fails is dropped;
+ * the next page load sends it again.
  */
 export function useReportBrowserTimezone(): void {
   const queryClient = useQueryClient()
@@ -53,15 +51,16 @@ export function useReportBrowserTimezone(): void {
     },
   })
 
-  const settingsLoaded = userSettings !== undefined
-  const storedTimezone = userSettings?.timezone
+  // Only an explicit false: the flag is undefined while the settings load, and
+  // on a server older than the flag, which has no route to report to.
+  const awaitsBrowserTimezone = userSettings?.timezoneInitialized === false
   useEffect(() => {
-    if (!settingsLoaded || hasReported.current) return
+    if (!awaitsBrowserTimezone || hasReported.current) return
     const browserTimezone = detectBrowserTimezone()
-    if (!browserTimezone || browserTimezone === storedTimezone) return
+    if (!browserTimezone) return
     hasReported.current = true
     report(browserTimezone)
-  }, [settingsLoaded, storedTimezone, report])
+  }, [awaitsBrowserTimezone, report])
 }
 
 /**

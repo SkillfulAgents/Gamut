@@ -10,8 +10,13 @@ vi.mock('@renderer/lib/api', () => ({ apiFetch: mockApiFetch }))
 
 const REPORT_PATH = '/api/user-settings/browser-timezone'
 
-function settingsIn(timezone: string | undefined): UserSettingsData {
-  return { theme: 'dark', timezone } as UserSettingsData
+/** Settings whose zone the server has not settled yet, as a first read answers them. */
+function unsettledIn(timezone: string | undefined): UserSettingsData {
+  return { theme: 'dark', timezone, timezoneInitialized: false } as UserSettingsData
+}
+
+function settledIn(timezone: string): UserSettingsData {
+  return { theme: 'dark', timezone, timezoneInitialized: true } as UserSettingsData
 }
 
 function jsonResponse(body: unknown, ok = true) {
@@ -65,8 +70,8 @@ afterEach(() => {
 })
 
 describe('useReportBrowserTimezone', () => {
-  it('reports the browser’s zone when the stored one differs, and shows what the server kept', async () => {
-    serverAnswers(settingsIn('UTC'), settingsIn('Europe/Berlin'))
+  it('reports the browser’s zone while the person’s is not settled, and shows what the server kept', async () => {
+    serverAnswers(unsettledIn('UTC'), settledIn('Europe/Berlin'))
     const { queryClient } = setup()
 
     await waitFor(() => expect(reports()).toHaveLength(1))
@@ -77,14 +82,29 @@ describe('useReportBrowserTimezone', () => {
   })
 
   it('reports when no zone is stored', async () => {
-    serverAnswers(settingsIn(undefined), settingsIn('Europe/Berlin'))
+    serverAnswers(unsettledIn(undefined), settledIn('Europe/Berlin'))
     setup()
 
     await waitFor(() => expect(reports()).toHaveLength(1))
   })
 
-  it('reports nothing when the stored zone is the browser’s', async () => {
-    serverAnswers(settingsIn('Europe/Berlin'), settingsIn('Europe/Berlin'))
+  it('reports a zone that is already the stored one, so the server can settle it', async () => {
+    serverAnswers(unsettledIn('Europe/Berlin'), settledIn('Europe/Berlin'))
+    setup()
+
+    await waitFor(() => expect(reports()).toHaveLength(1))
+  })
+
+  it('reports nothing once the zone is settled, though the browser is in another', async () => {
+    serverAnswers(settledIn('America/New_York'), settledIn('America/New_York'))
+    const { queryClient } = setup()
+
+    await settled(queryClient)
+    expect(reports()).toHaveLength(0)
+  })
+
+  it('reports nothing to a server that does not say whether the zone is settled', async () => {
+    serverAnswers({ theme: 'dark', timezone: 'UTC' } as UserSettingsData, settledIn('Europe/Berlin'))
     const { queryClient } = setup()
 
     await settled(queryClient)
@@ -95,7 +115,7 @@ describe('useReportBrowserTimezone', () => {
     let answer: (response: unknown) => void = () => {}
     mockApiFetch.mockImplementation((_path: string, init?: RequestInit) =>
       init?.method === 'POST'
-        ? Promise.resolve(jsonResponse(settingsIn('Europe/Berlin')))
+        ? Promise.resolve(jsonResponse(settledIn('Europe/Berlin')))
         : new Promise((resolve) => { answer = resolve }))
     const { rerender } = setup()
 
@@ -103,34 +123,34 @@ describe('useReportBrowserTimezone', () => {
     await Promise.resolve()
     expect(reports()).toHaveLength(0)
 
-    answer(jsonResponse(settingsIn('UTC')))
+    answer(jsonResponse(unsettledIn('UTC')))
     await waitFor(() => expect(reports()).toHaveLength(1))
   })
 
-  it('reports once a page load: a zone the person chose stays, and is not asked about again', async () => {
-    // The server keeps a chosen zone, so the stored one still differs after the report.
-    serverAnswers(settingsIn('Asia/Tokyo'), settingsIn('Asia/Tokyo'))
+  it('reports once: later changes to the settings send nothing more', async () => {
+    serverAnswers(unsettledIn('UTC'), settledIn('Europe/Berlin'))
     const { queryClient, rerender } = setup()
     await waitFor(() => expect(reports()).toHaveLength(1))
     await settled(queryClient)
 
-    // A later change to the settings, in this window or read from the server.
-    queryClient.setQueryData(['user-settings'], settingsIn('America/New_York'))
+    // The person picks another zone in this window.
+    queryClient.setQueryData(['user-settings'], settledIn('America/New_York'))
     rerender()
-    await queryClient.invalidateQueries({ queryKey: ['user-settings'] })
     await settled(queryClient)
 
     expect(reports()).toHaveLength(1)
-    expect(cachedTimezone(queryClient)).toBe('Asia/Tokyo')
+    expect(cachedTimezone(queryClient)).toBe('America/New_York')
   })
 
   it.each(['fails', 'rejects'] as const)('says nothing when the report %s, and does not try again', async (outcome) => {
-    serverAnswers(settingsIn('UTC'), outcome)
+    serverAnswers(unsettledIn('UTC'), outcome)
     const { queryClient, rerender, result } = setup()
 
     await waitFor(() => expect(reports()).toHaveLength(1))
     await settled(queryClient)
     rerender()
+    // A read that still says the zone is not settled.
+    await queryClient.invalidateQueries({ queryKey: ['user-settings'] })
     await settled(queryClient)
 
     expect(result.current).toBeUndefined()
