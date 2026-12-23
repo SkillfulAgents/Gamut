@@ -31,6 +31,7 @@ import { FileDeliveryRow } from '@renderer/components/ui/file-delivery-row'
 import { AttachedImages } from './attached-images'
 import { isPreviewableImage } from '@renderer/lib/file-types'
 import { collectDeliveries, collectTurnDeliveredFiles, type DeliveredFile } from './delivered-files'
+import { InstalledSkills, collectTurnInstalledSkills } from './installed-skills'
 import { useCheckDeliveredFiles } from '@renderer/components/file-preview/use-reload-when-changed'
 import { useIsOnline } from '@renderer/context/connectivity-context'
 import { useUser } from '@renderer/context/user-context'
@@ -610,6 +611,11 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
     () => collectTurnDeliveredFiles(messages ?? [], !isActive || hasTurnStartingPendingMessage),
     [messages, isActive, hasTurnStartingPendingMessage]
   )
+  // And the skills each completed turn installed from the library.
+  const turnInstalledSkills = useMemo(
+    () => collectTurnInstalledSkills(messages ?? [], !isActive || hasTurnStartingPendingMessage),
+    [messages, isActive, hasTurnStartingPendingMessage]
+  )
   // A file delivered again while it is open in the drawer is rechecked at once.
   const deliveries = useMemo(() => collectDeliveries(messages ?? []), [messages])
   useCheckDeliveredFiles(deliveries, agentSlug)
@@ -1185,6 +1191,9 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
                       <DeliveredFiles files={turnDeliveredFiles.get(item.id)!} agentSlug={agentSlug} />
                     </MessageErrorBoundary>
                   )}
+                  {turnInstalledSkills.has(item.id) && item.id !== deferredElapsedMessageId && (
+                    <InstalledSkills names={turnInstalledSkills.get(item.id)!} />
+                  )}
                 </>
               )
               renderedItem = messageItem
@@ -1346,6 +1355,9 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
           <MessageErrorBoundary kind="delivered files" raw={turnDeliveredFiles.get(deferredElapsedMessageId)} itemId={deferredElapsedMessageId}>
             <DeliveredFiles files={turnDeliveredFiles.get(deferredElapsedMessageId)!} agentSlug={agentSlug} />
           </MessageErrorBoundary>
+        )}
+        {deferredElapsedMessageId && turnInstalledSkills.has(deferredElapsedMessageId) && (
+          <InstalledSkills names={turnInstalledSkills.get(deferredElapsedMessageId)!} />
         )}
 
         {/* Real-time compacting indicator. Above the queued ghosts: a message

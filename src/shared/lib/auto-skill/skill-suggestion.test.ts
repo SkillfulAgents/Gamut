@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { DeliverRequest } from '@shared/lib/agent-actor/types'
+import type { DeliverRequest, DeliverResult } from '@shared/lib/agent-actor/types'
 import type { DiscoverableSkill } from '@shared/lib/types/skillset'
 
 const fake = vi.hoisted(() => ({
@@ -14,6 +14,12 @@ const fake = vi.hoisted(() => ({
   listings: 0,
   decisionModel: true,
   reported: [] as unknown[],
+  /** The agents whose actor was asked for, to send a note again. */
+  required: [] as string[],
+  deliver: vi.fn(async (_request: DeliverRequest): Promise<DeliverResult> => ({ status: 'sent', queued: true })),
+}))
+vi.mock('@shared/lib/agent-actor', () => ({
+  agents: { require: async (slug: string) => { fake.required.push(slug); return { messages: { deliver: fake.deliver } } } },
 }))
 vi.mock('@shared/lib/config/settings', () => ({ getSettings: async () => ({ skillsets: fake.skillsets }) }))
 vi.mock('@shared/lib/services/skillset-service', () => ({
@@ -35,7 +41,7 @@ vi.mock('./suggest-skill', () => ({
 vi.mock('@shared/lib/error-reporting', () => ({ captureException: (error: unknown) => { fake.reported.push(error) } }))
 
 import { forgetInstallableSkills } from '@shared/lib/services/installable-skills-cache'
-import { followUpWithSkillSuggestion, skillSuggestionForMessage } from './skill-suggestion'
+import { followUpWithSkillSuggestion, resendDiscardedSkillSuggestion, skillSuggestionForMessage } from './skill-suggestion'
 
 const depot: DiscoverableSkill = {
   skillsetId: 'community', skillsetName: 'Gamut Community', name: 'depot-intake',
@@ -53,6 +59,7 @@ beforeEach(async () => {
   fake.asked = []
   fake.listingError = null
   fake.reported = []
+  fake.required = []
 })
 
 describe('skillSuggestionForMessage', () => {
@@ -108,39 +115,87 @@ describe('skillSuggestionForMessage', () => {
 })
 
 describe('followUpWithSkillSuggestion', () => {
-  const deliver = vi.fn(async (_request: DeliverRequest) => ({ status: 'sent' as const, queued: true }))
-  beforeEach(() => deliver.mockClear())
+  beforeEach(() => fake.deliver.mockClear())
 
-  it('tells the session of the skill in a hidden note that joins the running turn and starts none of its own', async () => {
-    await followUpWithSkillSuggestion({ deliver }, 'agent-a', 'session-20', Promise.resolve(depot))
-    expect(deliver).toHaveBeenCalledExactlyOnceWith({
+  it('sends the session a note that joins the running turn, with the one for a finished job to send if none runs', async () => {
+    await followUpWithSkillSuggestion({ deliver: fake.deliver }, 'agent-a', 'session-20', Promise.resolve(depot))
+    expect(fake.deliver).toHaveBeenCalledExactlyOnceWith({
       sessionId: 'session-20',
       content: expect.stringMatching(/^\[SYSTEM\] Skill suggestion for the person's last request: [^\n]*"depot-intake"[^\n]*skill_path "skills\/depot-intake\/SKILL\.md"/),
       uuid: expect.any(String),
-      appendWhenIdle: true,
+      whenIdle: { content: expect.stringMatching(/^\[SYSTEM\] Skill suggestion: [^\n]*job you just finished, the skill "depot-intake"/) },
       keepOpenRequests: true,
       context: { sender: { type: 'automated', id: 'skill-suggestion' } },
     })
   })
 
   it('sends nothing when no skill fits, and a skill only once per session', async () => {
-    await followUpWithSkillSuggestion({ deliver }, 'agent-a', 'session-21', Promise.resolve(null))
-    expect(deliver).not.toHaveBeenCalled()
-    await followUpWithSkillSuggestion({ deliver }, 'agent-a', 'session-21', Promise.resolve(depot))
-    await followUpWithSkillSuggestion({ deliver }, 'agent-a', 'session-21', Promise.resolve(depot))
-    expect(deliver).toHaveBeenCalledTimes(1)
+    await followUpWithSkillSuggestion({ deliver: fake.deliver }, 'agent-a', 'session-21', Promise.resolve(null))
+    expect(fake.deliver).not.toHaveBeenCalled()
+    await followUpWithSkillSuggestion({ deliver: fake.deliver }, 'agent-a', 'session-21', Promise.resolve(depot))
+    await followUpWithSkillSuggestion({ deliver: fake.deliver }, 'agent-a', 'session-21', Promise.resolve(depot))
+    expect(fake.deliver).toHaveBeenCalledTimes(1)
     // Another session, or another agent's session of the same id, is told for itself.
-    await followUpWithSkillSuggestion({ deliver }, 'agent-a', 'session-23', Promise.resolve(depot))
-    await followUpWithSkillSuggestion({ deliver }, 'agent-b', 'session-21', Promise.resolve(depot))
-    expect(deliver).toHaveBeenCalledTimes(3)
+    await followUpWithSkillSuggestion({ deliver: fake.deliver }, 'agent-a', 'session-23', Promise.resolve(depot))
+    await followUpWithSkillSuggestion({ deliver: fake.deliver }, 'agent-b', 'session-21', Promise.resolve(depot))
+    expect(fake.deliver).toHaveBeenCalledTimes(3)
   })
 
   it('reports a note that could not be delivered and does not send it again', async () => {
     const refused = new Error('container unavailable')
-    deliver.mockRejectedValueOnce(refused)
-    await followUpWithSkillSuggestion({ deliver }, 'agent-a', 'session-22', Promise.resolve(depot))
+    fake.deliver.mockRejectedValueOnce(refused)
+    await followUpWithSkillSuggestion({ deliver: fake.deliver }, 'agent-a', 'session-22', Promise.resolve(depot))
     expect(fake.reported).toEqual([refused])
-    await followUpWithSkillSuggestion({ deliver }, 'agent-a', 'session-22', Promise.resolve(depot))
-    expect(deliver).toHaveBeenCalledTimes(1)
+    await followUpWithSkillSuggestion({ deliver: fake.deliver }, 'agent-a', 'session-22', Promise.resolve(depot))
+    expect(fake.deliver).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('resendDiscardedSkillSuggestion', () => {
+  beforeEach(() => fake.deliver.mockClear())
+  const sentUuid = () => fake.deliver.mock.calls.at(-1)![0].uuid as string
+
+  it('sends a note again when the turn it waited in was interrupted, into the turn that replaced it and never to start one', async () => {
+    await followUpWithSkillSuggestion({ deliver: fake.deliver }, 'agent-a', 'session-30', Promise.resolve(depot))
+    const first = sentUuid()
+
+    await resendDiscardedSkillSuggestion({ agentSlug: 'agent-a', sessionId: 'session-30', messageUuid: first })
+    expect(fake.required).toEqual(['agent-a'])
+    expect(fake.deliver).toHaveBeenCalledTimes(2)
+    expect(fake.deliver).toHaveBeenLastCalledWith(expect.objectContaining({
+      sessionId: 'session-30',
+      content: expect.stringContaining('"depot-intake"'),
+      whenIdle: 'skip',
+      keepOpenRequests: true,
+    }))
+    // It went under a new id, and the old one is done with.
+    expect(sentUuid()).not.toBe(first)
+    await resendDiscardedSkillSuggestion({ agentSlug: 'agent-a', sessionId: 'session-30', messageUuid: first })
+    expect(fake.deliver).toHaveBeenCalledTimes(2)
+    // The note that went again can be interrupted too.
+    await resendDiscardedSkillSuggestion({ agentSlug: 'agent-a', sessionId: 'session-30', messageUuid: sentUuid() })
+    expect(fake.deliver).toHaveBeenCalledTimes(3)
+  })
+
+  it('does nothing for a discarded message that was not a skill note', async () => {
+    await resendDiscardedSkillSuggestion({ agentSlug: 'agent-a', sessionId: 'session-31', messageUuid: 'someone-typed-this' })
+    expect(fake.deliver).not.toHaveBeenCalled()
+  })
+
+  it('does not remember a note that started a turn of its own: nothing can discard it', async () => {
+    fake.deliver.mockResolvedValueOnce({ status: 'sent', queued: false })
+    await followUpWithSkillSuggestion({ deliver: fake.deliver }, 'agent-a', 'session-32', Promise.resolve(depot))
+    await resendDiscardedSkillSuggestion({ agentSlug: 'agent-a', sessionId: 'session-32', messageUuid: sentUuid() })
+    expect(fake.deliver).toHaveBeenCalledTimes(1)
+  })
+
+  it('lets the skill be suggested again when no turn was running to take the note (the person pressed Stop)', async () => {
+    await followUpWithSkillSuggestion({ deliver: fake.deliver }, 'agent-a', 'session-33', Promise.resolve(depot))
+    fake.deliver.mockResolvedValueOnce({ status: 'skipped' })
+    await resendDiscardedSkillSuggestion({ agentSlug: 'agent-a', sessionId: 'session-33', messageUuid: sentUuid() })
+    expect(fake.deliver).toHaveBeenCalledTimes(2)
+
+    await followUpWithSkillSuggestion({ deliver: fake.deliver }, 'agent-a', 'session-33', Promise.resolve(depot))
+    expect(fake.deliver).toHaveBeenCalledTimes(3)
   })
 })

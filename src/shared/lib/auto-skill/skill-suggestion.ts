@@ -13,11 +13,13 @@
  * Nothing here holds a message back or fails it. Waiting for the decision cost
  * every message about a third of a second, so the message goes as written and
  * the note follows it into the turn it started: the agent reads it after its
- * first step.
+ * first step. An agent that has already finished is told then, in a short
+ * turn of its own.
  */
 import { randomUUID } from 'crypto'
 import { z } from 'zod'
-import type { AgentActor } from '@shared/lib/agent-actor/types'
+import { agents } from '@shared/lib/agent-actor'
+import type { AgentActor, DeliverRequest } from '@shared/lib/agent-actor/types'
 import { appState, defineNamespace } from '@shared/lib/app-state'
 import { getSettings, type AppSettings } from '@shared/lib/config/settings'
 import { automatedSender } from '@shared/lib/container/types'
@@ -28,7 +30,7 @@ import { getDiscoverableSkills } from '@shared/lib/services/skillset-service'
 import type { DiscoverableSkill, SkillsetConfig } from '@shared/lib/types/skillset'
 import { isSystemMessageText } from '@shared/lib/utils/system-message'
 import { parseUserMessageParts } from '@shared/lib/utils/user-message-parts'
-import { buildSkillSuggestionNote } from './skill-suggestion-note'
+import { buildSkillSuggestionNote, buildSkillSuggestionNoteForFinishedJob, type SuggestedSkill } from './skill-suggestion-note'
 import { SUGGEST_SKILL_MAX_SKILLS, suggestSkill } from './suggest-skill'
 
 /** A session's suggestions are forgotten this long after they were made. */
@@ -39,6 +41,16 @@ const suggestedInSession = defineNamespace({
   name: 'auto-skill:suggested',
   consistency: 'strong',
   schema: z.literal(true),
+  expiry: { ttlMs: SUGGESTED_TTL_MS, onUpdate: 'keep' },
+})
+const suggestedKey = (agentSlug: string, sessionId: string, skill: Pick<SuggestedSkill, 'skillsetId' | 'path'>) =>
+  suggestedInSession.key(agentSlug, sessionId, skill.skillsetId, skill.path)
+
+/** A note waiting in a running turn, by its message id, with what it takes to send it again. */
+const queuedNote = defineNamespace({
+  name: 'auto-skill:queued-note',
+  consistency: 'strong',
+  schema: z.object({ name: z.string(), description: z.string(), skillsetId: z.string(), path: z.string() }),
   expiry: { ttlMs: SUGGESTED_TTL_MS, onUpdate: 'keep' },
 })
 
@@ -89,10 +101,7 @@ async function installableSkills(agentSlug: string, skillsets: SkillsetConfig[])
 
 /**
  * Tell a session about the skill found for a message that already went, once
- * `suggesting` settles. Each skill at most once per session. The note joins
- * the turn the message started and leaves its open questions open; when that
- * turn is over it is only added to the transcript, for the agent to read with
- * the next message, since a note must not start a turn of its own. Never rejects.
+ * `suggesting` settles. Each skill at most once per session. Never rejects.
  */
 export async function followUpWithSkillSuggestion(
   messages: Pick<AgentActor['messages'], 'deliver'>,
@@ -103,22 +112,58 @@ export async function followUpWithSkillSuggestion(
   try {
     const skill = await suggesting
     // Claimed before it is sent: a note that may have gone is never sent twice.
-    if (!skill || !(await claimSkillSuggestion(agentSlug, sessionId, skill))) return
-    await messages.deliver({
-      sessionId,
-      content: buildSkillSuggestionNote(skill),
-      uuid: randomUUID(),
-      appendWhenIdle: true,
-      keepOpenRequests: true,
-      context: { sender: automatedSender('skill-suggestion') },
-    })
+    if (!skill || !(await appState().insertIfAbsent(suggestedKey(agentSlug, sessionId, skill), true)).inserted) return
+    // An agent that has finished the job is told so, in a turn the note starts.
+    await sendNote(messages, agentSlug, sessionId, skill, { content: buildSkillSuggestionNoteForFinishedJob(skill) })
   } catch (error) {
     captureException(error, { tags: { component: 'auto-skill', operation: 'follow-up' }, extra: { agentSlug, sessionId }, level: 'warning' })
   }
 }
 
-/** Record that the session was pointed at the skill. True the first time, false when it already was. */
-async function claimSkillSuggestion(agentSlug: string, sessionId: string, skill: Pick<DiscoverableSkill, 'skillsetId' | 'path'>): Promise<boolean> {
-  const claim = await appState().insertIfAbsent(suggestedInSession.key(agentSlug, sessionId, skill.skillsetId, skill.path), true)
-  return claim.inserted
+/**
+ * A queued message of the session was discarded before the agent read it. If
+ * it was a skill note, send it again: a person who types a reply instead of
+ * answering the agent's question interrupts the turn the note waited in, and
+ * their reply starts the turn it now joins. With no turn running (they pressed
+ * Stop) nothing is sent, and the skill may be suggested again. Never rejects.
+ */
+export async function resendDiscardedSkillSuggestion({ agentSlug, sessionId, messageUuid }: { agentSlug: string; sessionId: string; messageUuid: string }): Promise<void> {
+  try {
+    const key = queuedNote.key(agentSlug, sessionId, messageUuid)
+    const skill = (await appState().get(key))?.value
+    if (!skill) return
+    await appState().delete(key)
+    const sent = await sendNote((await agents.require(agentSlug)).messages, agentSlug, sessionId, skill, 'skip')
+    if (!sent) await appState().delete(suggestedKey(agentSlug, sessionId, skill))
+  } catch (error) {
+    captureException(error, { tags: { component: 'auto-skill', operation: 'resend' }, extra: { agentSlug, sessionId }, level: 'warning' })
+  }
+}
+
+/**
+ * Send the note into the turn that is running, where it leaves the agent's
+ * open questions open. A note that waits in a turn is remembered under its
+ * id until then, for `resendDiscardedSkillSuggestion`. False when nothing went.
+ */
+async function sendNote(
+  messages: Pick<AgentActor['messages'], 'deliver'>,
+  agentSlug: string,
+  sessionId: string,
+  skill: SuggestedSkill,
+  whenIdle: DeliverRequest['whenIdle'],
+): Promise<boolean> {
+  const uuid = randomUUID()
+  const key = queuedNote.key(agentSlug, sessionId, uuid)
+  await appState().set(key, { name: skill.name, description: skill.description, skillsetId: skill.skillsetId, path: skill.path })
+  const delivery = await messages.deliver({
+    sessionId,
+    content: buildSkillSuggestionNote(skill),
+    uuid,
+    whenIdle,
+    keepOpenRequests: true,
+    context: { sender: automatedSender('skill-suggestion') },
+  })
+  // Only a note that waits in a turn can be discarded from it.
+  if (!(delivery.status === 'sent' && delivery.queued)) await appState().delete(key)
+  return delivery.status !== 'skipped'
 }

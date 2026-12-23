@@ -126,7 +126,7 @@ export function createSessionDelivery(
     const { sessionId, content, uuid } = request
     return live.inDeliveryTurn(sessionId, async (): Promise<DeliverResult> => {
       const options = { ...request.options }
-      let append = options.shouldQuery === false
+      const append = options.shouldQuery === false
 
       // Read once for the whole send, in its turn: the promotion, the stream's
       // lifecycle, the provider check and the binding all work from it, and
@@ -161,10 +161,6 @@ export function createSessionDelivery(
         throw notSent('unavailable', error)
       }
 
-      // After the attach, which can reveal a running turn: a note for a turn
-      // that is over must not start one of its own.
-      if (request.appendWhenIdle && !live.isActive(sessionId)) append = true
-
       // A transcript-only append starts no turn: there is none to queue
       // behind, nothing to cancel, and an active mark would leave the session
       // "working" with no idle to clear it. It keeps the running turn's runtime.
@@ -178,6 +174,14 @@ export function createSessionDelivery(
 
       // Before the queued decision, so a stop it makes is reflected in it.
       if (request.cancelAwaiting) await live.cancelAwaitingInput(sessionId)
+      // A host note about the turn in progress, with none running. Read here,
+      // after the attach that can reveal a turn and with nothing awaited before
+      // the mark below, so the text that goes is the one for what it meets.
+      let text = content
+      if (request.whenIdle && !live.isActive(sessionId)) {
+        if (request.whenIdle === 'skip') return { status: 'skipped' }
+        text = request.whenIdle.content
+      }
       // Decided with the mark, nothing awaited between: a turn that started
       // while this send waited its turn, or that the attach revealed, counts.
       const mark = request.keepOpenRequests ? live.markSending(sessionId, { keepOpenRequests: true }) : live.markSending(sessionId)
@@ -195,7 +199,7 @@ export function createSessionDelivery(
         ...(options.speed ? { speed: options.speed } : {}),
       }
       echo(sessionId, uuid, mark.queued, request.echo)
-      const sent = await send(sessionId, content, uuid, {
+      const sent = await send(sessionId, text, uuid, {
         ...options,
         messageContext,
         ...(mark.queued ? { preserveRuntime: true } : {}),

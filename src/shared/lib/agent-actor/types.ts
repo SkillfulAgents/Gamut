@@ -729,8 +729,13 @@ export interface DeliverRequest {
   cancelAwaiting?: boolean
   /** Joining a running turn, the session's open asks and approvals stay open: a host notice is not an answer to them. */
   keepOpenRequests?: boolean
-  /** A note on the turn in progress: with no turn running it is appended, as `shouldQuery: false` is, and starts none. */
-  appendWhenIdle?: boolean
+  /**
+   * For a host note about the turn in progress, when no turn is running:
+   * `content` is sent in its place and starts a turn, since a note written
+   * for work under way reads wrong once the work is over; `'skip'` sends
+   * nothing (`status: 'skipped'`).
+   */
+  whenIdle?: { content: string } | 'skip'
   /** Hold the message while the session recovers from a runtime death; the recovery sends it. */
   coalesce?: boolean
   /** The `user_message` the session's viewers see, sent once it is known whether the message is queued. */
@@ -743,6 +748,8 @@ export type DeliverResult = (
   | { status: 'sent'; queued: boolean }
   /** Held for the recovery to send. */
   | { status: 'coalesced' }
+  /** `whenIdle: 'skip'` and no turn was running: nothing was sent. */
+  | { status: 'skipped' }
 ) & {
   /** The provider the session's turns run on, once the container resolved it (the credential that served it). */
   provider?: string

@@ -180,26 +180,35 @@ describe('deliver', () => {
     expect(recordSessionActivity).toHaveBeenCalledWith(store(), SESSION)
   })
 
-  it('joins a running turn when it is a note for the turn in progress', async () => {
+  it('sends a host note about the turn in progress as written when a turn is running', async () => {
     await delivery().attach(SESSION)
     sessions().markActive(SESSION)
 
     expect(await delivery().deliver({
-      sessionId: SESSION, content: '[SYSTEM] note', uuid: 'm4', appendWhenIdle: true, keepOpenRequests: true, context: FROM_WAIT_NOTICE,
+      sessionId: SESSION, content: '[SYSTEM] while you work', uuid: 'm4', whenIdle: { content: '[SYSTEM] now you are done' }, keepOpenRequests: true, context: FROM_WAIT_NOTICE,
     })).toEqual({ status: 'sent', queued: true })
-    expect(send().mock.calls[0][3]).toMatchObject({ preserveRuntime: true })
-    expect(send().mock.calls[0][3]).not.toHaveProperty('shouldQuery')
+    expect(send()).toHaveBeenCalledExactlyOnceWith(SESSION, '[SYSTEM] while you work', 'm4', expect.objectContaining({ preserveRuntime: true }))
   })
 
-  it('appends a note for the turn in progress when no turn runs, so it starts none', async () => {
+  it('sends the text for an idle session in its place when no turn is running, and starts one', async () => {
     await delivery().attach(SESSION)
     expect(sessions().isActive(SESSION)).toBe(false)
 
     expect(await delivery().deliver({
-      sessionId: SESSION, content: '[SYSTEM] note', uuid: 'm5', appendWhenIdle: true, keepOpenRequests: true, context: FROM_WAIT_NOTICE,
+      sessionId: SESSION, content: '[SYSTEM] while you work', uuid: 'm5', whenIdle: { content: '[SYSTEM] now you are done' }, keepOpenRequests: true, context: FROM_WAIT_NOTICE,
     })).toEqual({ status: 'sent', queued: false })
+    expect(send()).toHaveBeenCalledExactlyOnceWith(SESSION, '[SYSTEM] now you are done', 'm5', expect.anything())
+    expect(sessions().isActive(SESSION)).toBe(true)
+  })
+
+  it('sends nothing to an idle session when told to skip it', async () => {
+    await delivery().attach(SESSION)
+
+    expect(await delivery().deliver({
+      sessionId: SESSION, content: '[SYSTEM] while you work', uuid: 'm6', whenIdle: 'skip', keepOpenRequests: true, context: FROM_WAIT_NOTICE,
+    })).toEqual({ status: 'skipped' })
+    expect(send()).not.toHaveBeenCalled()
     expect(sessions().isActive(SESSION)).toBe(false)
-    expect(send()).toHaveBeenCalledExactlyOnceWith(SESSION, '[SYSTEM] note', 'm5', expect.objectContaining({ shouldQuery: false, preserveRuntime: true }))
   })
 
   it('cancels what the session waits on before it decides the message is queued', async () => {
