@@ -18,13 +18,15 @@ import { useBlockBreakout } from './use-block-breakout'
 // How agent-written text looks on every screen that shows it. Screens own only
 // their wrapper; parsing and link/image policy stay in ui/markdown.
 
+export const CODE_BLOCK_CLASS = cn(
+  'relative group rounded-card p-3 text-sm leading-relaxed border code-scrollbar',
+  'bg-black/[0.03] dark:bg-white/[0.06] border-border/60 text-foreground'
+)
+
 function CodeBlock({ children }: { children: ReactNode }) {
   const getText = useCallback(() => extractText(children), [children])
   return (
-    <pre className={cn(
-      'relative group rounded-card p-3 text-sm leading-relaxed border code-scrollbar',
-      'bg-black/[0.03] dark:bg-white/[0.06] border-border/60 text-foreground'
-    )}>
+    <pre className={CODE_BLOCK_CLASS}>
       <CodeCopyButton getText={getText} />
       {children}
     </pre>

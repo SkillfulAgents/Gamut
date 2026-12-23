@@ -1212,8 +1212,8 @@ test.describe('File Preview', () => {
 
     await expect(tray.getByText('Line 3: > "The build is green."')).toBeVisible()
     await expect(tray.getByText('Line 9: > "Ship it."')).toBeVisible()
-    await expect(doc.getByText('1', { exact: true })).toBeVisible()
-    await expect(doc.getByText('2', { exact: true })).toBeVisible()
+    await expect(page.locator('[data-comment-marker]').getByText('1', { exact: true })).toBeVisible()
+    await expect(page.locator('[data-comment-marker]').getByText('2', { exact: true })).toBeVisible()
     expect(await page.evaluate(() => CSS.highlights.has('file-comment'))).toBe(true)
 
     await tray.getByRole('button', { name: 'Submit' }).click()

@@ -138,7 +138,7 @@ export function useCommentBox(
 
     const onClick = async (e: MouseEvent) => {
       const request = ++generation
-      if (!inFile(e.target) || e.target.closest(OWN_UI)) return
+      if (!inFile(e.target) || e.target.closest(OWN_UI) || isTyping(e.target)) return
       const at: PointerAt = { on: 'click', target: e.target, clientX: e.clientX, clientY: e.clientY }
       const surface = latest.current.surface
       if (!surface?.resolveClick) {

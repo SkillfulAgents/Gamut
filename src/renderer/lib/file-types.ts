@@ -1,3 +1,5 @@
+import { MARKDOWN_EXTENSIONS } from '@shared/lib/utils/editable-markdown-path'
+
 /**
  * Coarse file-type categories shared by the preview and the file icon.
  * Unknown types are `other`.
@@ -61,7 +63,7 @@ const FILE_TYPES: readonly FileTypeGroup[] = [
   { category: 'document', preview: 'docx', exts: ['docx'] },
   { category: 'document', exts: ['doc', 'odt', 'fodt', 'rtf', 'pages', 'epub', 'wpd', 'wps', 'tex'] },
 
-  { category: 'text', preview: 'markdown', exts: ['md', 'markdown'] },
+  { category: 'text', preview: 'markdown', exts: MARKDOWN_EXTENSIONS },
   {
     category: 'text',
     preview: 'text',

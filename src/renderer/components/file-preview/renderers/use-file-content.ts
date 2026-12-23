@@ -9,6 +9,8 @@ export const MAX_CONTENT_CHARS = 5_000_000
 
 export interface FileContent {
   text: string
+  etag?: string
+  editable?: boolean
   /** True when the file exceeded MAX_CONTENT_CHARS and `text` is a prefix. */
   truncated: boolean
 }
@@ -35,11 +37,13 @@ export function useFileContent(url: string) {
     queryFn: async ({ signal }) => {
       const res = await fetch(url, { signal })
       if (!res.ok) throw await readHttpError(res, 'Failed to load file')
-      const text = await res.text()
+      const etag = res.headers.get('etag') ?? undefined
+      const editable = !!etag && res.headers.get('X-File-Editable') === '1'
+      const text = editable ? new TextDecoder('utf-8', { ignoreBOM: true }).decode(await res.arrayBuffer()) : await res.text()
       if (text.length > MAX_CONTENT_CHARS) {
-        return { text: text.slice(0, MAX_CONTENT_CHARS), truncated: true }
+        return { text: text.slice(0, MAX_CONTENT_CHARS), truncated: true, etag, editable }
       }
-      return { text, truncated: false }
+      return { text, truncated: false, etag, editable }
     },
     staleTime: 30_000,
     // A refusal or a missing file answers the same way again: show it at once.
