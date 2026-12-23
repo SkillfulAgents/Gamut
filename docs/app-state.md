@@ -257,11 +257,11 @@ A manifest moves one way through three states:
 
 **The claim.** The commit of the last chunk moves the upload to `finalizing` in the same compare-and-set, and that request runs `finish`. Nobody else ever does: a request that finds `finalizing` or `ended` gets 409. Nothing lists bytes to decide completion.
 
-**`finish`** gets the upload's `size`, a `stream()` and a `toFile()`, and the upload ends with it, whatever happens.
+**`finish`** gets the upload's `size`, a `stream()` and a `readRange()`, and the upload ends with it, whatever happens.
 
 - `stream()` reads the committed chunks in order through the byte store, opening each only when the one before it has been read through. It closes only after the last chunk proved the size in the manifest. A chunk that is missing, unreadable, shorter or longer errors it, so a consumer cannot take part of an upload for the whole.
-- `toFile()` writes that stream to a file under `assembled/`, for a consumer that needs a path, and the file is removed after `finish`. Nothing is written unless someone asks.
-- The workspace route streams into `FileOps.write`, which leaves nothing behind when its stream errors. Template import asks for a file, because a ZIP reader seeks.
+- `readRange(start, end)` reads only the chunks that hold those bytes, each piece proved to be its size the same way. Nothing holds the whole upload, in memory or on disk.
+- The workspace route streams into `FileOps.write`, which leaves nothing behind when its stream errors. Template and skill imports read by range, because a ZIP reader seeks.
 
 **Any failure ends the attempt.** A failed write, a failed read or a `finish` that throws moves the upload to `ended` and removes its bytes. Nothing is retried, and no answer is kept. A compare-and-set whose answer is lost fails the request with no retry and no read-back: it may have landed, even as the claim, and a request that does not know it won does not run `finish`. It ends the attempt if it can.
 
@@ -274,7 +274,7 @@ A manifest moves one way through three states:
 - A chunk, or the attempt in the write slot, stays at any age while its manifest is live.
 - Bytes the manifest does not name stay dead whatever happens after the read, since a commit needs the slot and an attempt takes it before it writes.
 - Age comes from the key, by the writer's clock, because another store's listing need not give one. It only decides when unreferenced bytes go, so no clock can cost a live upload its bytes.
-- Files `toFile` wrote that are older than an hour go too, unless the upload is `finalizing`. So does anything left in the layout from before manifests, by age alone.
+- Anything left in an older layout goes by age alone: the layout from before manifests, and the `assembled/` files from before uploads were read by range.
 
 With `LocalAppState` the manifests live in memory, so a restart forgets uploads in progress, and their bytes are swept later. A client that goes on sending gets 409 for its next chunk and sends the file again.
 ## Agent creation

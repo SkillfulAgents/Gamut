@@ -123,6 +123,8 @@ vi.mock('@shared/lib/platform-auth/config', () => ({
 // assertions read from disk keep meaning what they always did.
 vi.mock('@shared/lib/agent-actor', async () => {
   const workspacePath = await import('@shared/lib/agent-actor/workspace-path')
+  const { AgentLocks } = await import('@shared/lib/agent-actor/agent-locks')
+  const locks = new AgentLocks()
   const { createLocalFileOps } = await import('@shared/lib/agent-actor/local-file-ops')
   const { directoryExists, getAgentDir, getAgentsDir, listDirectories } = await import('@shared/lib/utils/file-storage')
   const { getAgentWorkspaceDir } = await import('@shared/lib/utils/file-storage')
@@ -133,6 +135,7 @@ vi.mock('@shared/lib/agent-actor', async () => {
       exists: (slug: string) => directoryExists(getAgentDir(slug)),
       require: (slug: string) => ({
         slug,
+        locks,
         // The real file ops, with each call noted: on some hosts every one is a round trip to the agent.
         files: new Proxy(createLocalFileOps(slug, { getAgentWorkspaceDir }), {
           get(target, key) {
@@ -177,8 +180,11 @@ import {
   validateSkillZip,
   importSkillFromZip,
 } from './skillset-service'
+import { LocalFileOps } from '@shared/lib/agent-actor/local-file-ops'
 import { closeAppState, initializeLocalAppState } from '@shared/lib/app-state'
 import { createZipBuffer, openZipFromBuffer } from '@shared/lib/utils/zip'
+import { storeUploadChunk } from '@shared/lib/utils/chunked-upload'
+import { uploadByteStore } from '@shared/lib/utils/chunked-upload-bytes'
 import { getSettings } from '@shared/lib/config/settings'
 import { DEFAULT_PUBLIC_SKILLSET } from '@shared/lib/skillset-provider/default-public-skillset'
 
@@ -3351,6 +3357,75 @@ metadata:
   })
 
   describe('importSkillFromZip', () => {
+    it('rolls back the skill when a ZIP chunk is missing and lets a retry use the original name', async () => {
+      const slug = 'chunked-skill'
+      fs.mkdirSync(path.join(testDir, 'agents', slug, 'workspace'), { recursive: true })
+      // The first read-ahead and the central directory fit outside the missing
+      // middle chunk. Only extraction of the large asset has to read it.
+      const zip = await createZipBuffer({
+        'SKILL.md': MINIMAL_SKILL_MD,
+        'assets/notes.txt': 'This file is already written when the next fails.',
+        'assets/report.bin': crypto.randomBytes(4 * 1024 * 1024),
+      })
+      const third = Math.ceil(zip.length / 3)
+      const store = uploadByteStore()
+      async function upload(loseMiddleChunk: boolean) {
+        const uploadId = crypto.randomUUID()
+        const send = (chunkIndex: number) => {
+          const bytes = zip.subarray(chunkIndex * third, (chunkIndex + 1) * third)
+          return storeUploadChunk({
+            ownerId: 'owner', uploadId, target: `skill-import:${slug}`, chunkIndex, totalChunks: 3,
+            maxTotalBytes: zip.length,
+            chunk: { size: bytes.length, stream: new Blob([new Uint8Array(bytes)]).stream() },
+          }, (assembled) => importSkillFromZip(slug, assembled))
+        }
+        const put = vi.spyOn(store, 'put')
+        try {
+          await send(0)
+          await send(1)
+          if (loseMiddleChunk) await store.delete(put.mock.calls[1][0])
+          return await send(2)
+        } finally {
+          put.mockRestore()
+        }
+      }
+
+      fileCalls.length = 0
+      await expect(upload(true)).rejects.toThrow('is missing')
+      expect(fileCalls).toContain('write .claude/skills/test-skill/assets/notes.txt')
+      expect(fileCalls).not.toContain('write .claude/skills/test-skill/SKILL.md')
+      expect(await getAgentSkillsWithStatus(slug, [])).toHaveLength(0)
+      await expect(upload(false)).resolves.toMatchObject({ status: 'finished', result: { skillDir: 'test-skill' } })
+    })
+
+    it('reserves separate directories for simultaneous imports with the same name', async () => {
+      const slug = 'parallel-skills'
+      fs.mkdirSync(path.join(testDir, 'agents', slug, 'workspace'), { recursive: true })
+      const buf = await makeSkillZip({ 'SKILL.md': MINIMAL_SKILL_MD })
+      const results = await Promise.all([importSkillFromZip(slug, buf), importSkillFromZip(slug, buf)])
+      expect(results.map((result) => result.skillDir).sort()).toEqual(['test-skill', 'test-skill-1'])
+    })
+
+    it('reports both errors if a failed write cannot be cleaned up and leaves the existing skill alone', async () => {
+      const slug = 'existing-skill'
+      await createSkillDir(slug, 'test-skill', MINIMAL_SKILL_MD)
+      const buf = await makeSkillZip({ 'SKILL.md': MINIMAL_SKILL_MD })
+      const writeError = new Error('write failed')
+      const cleanupError = new Error('cleanup failed')
+      const write = vi.spyOn(LocalFileOps.prototype, 'write').mockRejectedValueOnce(writeError)
+      const remove = vi.spyOn(LocalFileOps.prototype, 'delete').mockRejectedValueOnce(cleanupError)
+      try {
+        await expect(importSkillFromZip(slug, buf)).rejects.toMatchObject({
+          cause: writeError,
+          errors: [writeError, cleanupError],
+        })
+        expect(remove).toHaveBeenCalledExactlyOnceWith('.claude/skills/test-skill-1', { recursive: true })
+      } finally {
+        write.mockRestore()
+        remove.mockRestore()
+      }
+    })
+
     it('imports a valid zip and returns skill info', async () => {
       const agentSlug = 'import-agent'
       // Create the agent workspace dir

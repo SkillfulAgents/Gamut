@@ -48,6 +48,10 @@ export class CloudflareUploadByteStore implements UploadByteStore {
     return (await this.bucket.get(uploadObjectKey(key)))?.body ?? null
   }
 
+  async streamRange(key: string, offset: number, length: number): Promise<ReadableStream<Uint8Array> | null> {
+    return (await this.bucket.get(uploadObjectKey(key), { range: { offset, length } }))?.body ?? null
+  }
+
   async delete(key: string): Promise<void> {
     await this.bucket.delete(uploadObjectKey(key))
   }
@@ -66,7 +70,7 @@ export class CloudflareUploadByteStore implements UploadByteStore {
   }
 
   streamInOrder(parts: readonly UploadBytesPart[]): ReadableStream<Uint8Array> {
-    return readPartsInOrder((key) => this.stream(key), parts)
+    return readPartsInOrder((part) => this.stream(part.key), parts)
   }
 }
 

@@ -1167,9 +1167,8 @@ async function handleChunkedImport(c: Context, formData: FormData, chunk: Upload
       return c.json({ error: formatUploadTooLargeMessage(assembled.size, MAX_COMPRESSED_SIZE) }, 413)
     }
     markStarted()
-    // A ZIP reader seeks, so it needs a file: import from one instead of pinning
-    // the whole (up to 500MB) ZIP in memory.
-    return await runImport(c, formData, async () => ({ filePath: await assembled.toFile() }))
+    // Only the request that claims the import reads ranges from the stored chunks.
+    return await runImport(c, formData, async () => assembled)
   })
 
   if (result.status === 'received') {
@@ -6590,7 +6589,7 @@ agents.post('/:id/skills/import-zip', AgentAdmin(), uploadRequestBodyLimit, asyn
         if (assembled.size > SKILL_MAX_COMPRESSED_SIZE) {
           return c.json({ error: formatUploadTooLargeMessage(assembled.size, SKILL_MAX_COMPRESSED_SIZE) }, 413)
         }
-        return await respondSkillImport(c, agentSlug, { filePath: await assembled.toFile() })
+        return await respondSkillImport(c, agentSlug, assembled)
       })
       if (stored.status === 'received') {
         return c.json({ status: 'chunk_received', chunkIndex: parsed.chunkIndex })

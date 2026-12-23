@@ -903,10 +903,14 @@ vi.mock('@shared/lib/utils/file-storage', async (importOriginal) => ({
 }))
 
 const mockStoreUploadChunk = vi.fn()
-/** The coordinator's part once the last chunk is committed: hands `finish` the upload, here a file at `filePath`. */
-function assembleTo(filePath: string, size = 10, toFile = vi.fn(async () => filePath)) {
+/** An upload of `size` bytes, as the coordinator hands it to `finish`. */
+function assembledUpload(size = 10) {
+  return { size, stream: () => new Blob(['final chunk']).stream(), readRange: vi.fn() }
+}
+/** The coordinator's part once the last chunk is committed: hands `finish` the upload. */
+function assembleTo(assembled = assembledUpload()) {
   return async (_input: unknown, finish: (assembled: unknown) => Promise<unknown>) => (
-    { status: 'finished', result: await finish({ size, stream: () => new Blob(['final chunk']).stream(), toFile }) }
+    { status: 'finished', result: await finish(assembled) }
   )
 }
 vi.mock('@shared/lib/utils/chunked-upload', () => {
@@ -2675,8 +2679,8 @@ describe('POST /api/agents/import-template (chunked)', () => {
   })
 
   it('assembles and processes on final chunk', async () => {
-    const assembledPath = '/mock/tmp/uploads/22222222-2222-2222-2222-222222222222.assembled'
-    mockStoreUploadChunk.mockImplementation(assembleTo(assembledPath))
+    const assembled = assembledUpload()
+    mockStoreUploadChunk.mockImplementation(assembleTo(assembled))
 
     const form = buildChunkForm({
       chunk: 'data-part-1',
@@ -2691,17 +2695,31 @@ describe('POST /api/agents/import-template (chunked)', () => {
 
     const body = await res.json()
     expect(body.slug).toBe('imported-agent')
-    // The assembled upload is imported straight from disk, not read into memory.
+    // The ZIP is read by range from the stored chunks, never whole in memory or on disk.
     expect(importAgentFromTemplate).toHaveBeenCalledWith(
-      { filePath: assembledPath },
+      assembled,
       undefined,
       'full',
     )
   })
 
+  it('imports the stored chunks only once when a retry reuses the import id', async () => {
+    const importId = crypto.randomUUID()
+    const first = assembledUpload()
+    mockStoreUploadChunk.mockImplementationOnce(assembleTo(first)).mockImplementationOnce(assembleTo())
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const form = buildChunkForm({ chunk: 'last', uploadId: crypto.randomUUID(), chunkIndex: 1, totalChunks: 2, mode: 'full' })
+      form.append('importId', importId)
+      const res = await postFormData(app, '/api/agents/import-template', form)
+      expect(res.status).toBe(201)
+      expect(await res.json()).toMatchObject({ slug: 'imported-agent' })
+    }
+    expect(importAgentFromTemplate).toHaveBeenCalledExactlyOnceWith(first, undefined, 'full')
+  })
+
   it('passes name override on final chunk', async () => {
-    const assembledPath = '/mock/tmp/uploads/33333333-3333-3333-3333-333333333333.assembled'
-    mockStoreUploadChunk.mockImplementation(assembleTo(assembledPath))
+    const assembled = assembledUpload()
+    mockStoreUploadChunk.mockImplementation(assembleTo(assembled))
 
     const form = buildChunkForm({
       chunk: 'zipdata',
@@ -2715,7 +2733,7 @@ describe('POST /api/agents/import-template (chunked)', () => {
     const res = await postFormData(app, '/api/agents/import-template', form)
     expect(res.status).toBe(201)
     expect(importAgentFromTemplate).toHaveBeenCalledWith(
-      { filePath: assembledPath },
+      assembled,
       'My Agent',
       'template',
     )
@@ -2792,9 +2810,8 @@ describe('POST /api/agents/import-template (chunked)', () => {
 
   it('rejects when assembled compressed size exceeds limit', async () => {
     const uploadId = '77777777-7777-7777-7777-777777777777'
-    const assembledPath = `/mock/tmp/uploads/${uploadId}.assembled`
     const MAX = 500 * 1024 * 1024
-    mockStoreUploadChunk.mockImplementation(assembleTo(assembledPath, MAX + 1))
+    mockStoreUploadChunk.mockImplementation(assembleTo(assembledUpload(MAX + 1)))
 
     const form = buildChunkForm({
       chunk: 'data',
@@ -2821,7 +2838,7 @@ describe('POST /api/agents/import-template (chunked)', () => {
   })
 
   it('answers a failed import with its own message', async () => {
-    mockStoreUploadChunk.mockImplementation(assembleTo('/mock/tmp/uploads/x'))
+    mockStoreUploadChunk.mockImplementation(assembleTo())
     vi.mocked(importAgentFromTemplate).mockRejectedValueOnce(new Error('not a template'))
 
     const form = buildChunkForm({ chunk: 'data', uploadId: '99999999-9999-9999-9999-999999999999', chunkIndex: 0, totalChunks: 1 })
@@ -2832,7 +2849,7 @@ describe('POST /api/agents/import-template (chunked)', () => {
   })
 
   it('says the result is unknown when a step after the import fails', async () => {
-    mockStoreUploadChunk.mockImplementation(assembleTo('/mock/tmp/uploads/x'))
+    mockStoreUploadChunk.mockImplementation(assembleTo())
     vi.mocked(hasOnboardingSkill).mockRejectedValueOnce(new Error('workspace went away'))
 
     const form = buildChunkForm({ chunk: 'data', uploadId: '99999999-9999-9999-9999-999999999999', chunkIndex: 0, totalChunks: 1 })
@@ -5014,9 +5031,8 @@ describe('file upload with relativePath — POST /:id/upload-file', () => {
     }
   })
 
-  it('streams the chunked upload into the workspace, without asking for a file', async () => {
-    const toFile = vi.fn(async () => '/mock/never')
-    mockStoreUploadChunk.mockImplementation(assembleTo('/mock/never', 11, toFile))
+  it('streams the chunked upload into the workspace', async () => {
+    mockStoreUploadChunk.mockImplementation(assembleTo(assembledUpload(11)))
     mockFsStat.mockResolvedValue({ isFile: () => true, isDirectory: () => false, size: 11 })
 
     const form = new FormData()
@@ -5034,7 +5050,6 @@ describe('file upload with relativePath — POST /:id/upload-file', () => {
     expect(body.size).toBe(11)
     expect(body.path).toMatch(/^\/workspace\/uploads\/report/)
     expect(vi.mocked(writeFileAtomicStream)).toHaveBeenCalledWith(expect.stringContaining('/mock/workspace/uploads/report'), expect.anything(), expect.anything())
-    expect(toFile).not.toHaveBeenCalled()
     expect(mockFsRename).not.toHaveBeenCalled()
     expect(mockStoreUploadChunk).toHaveBeenCalledWith({
       ownerId: 'test-user-id',
@@ -5119,7 +5134,7 @@ describe('file upload with relativePath — POST /:id/upload-file', () => {
   it('puts a chunked file where a relativePath sent after the chunk says', async () => {
     mockStoreUploadChunk.mockImplementation(async (input: { chunk: { stream: ReadableStream<Uint8Array> } }, finish: (assembled: unknown) => Promise<unknown>) => {
       await new Response(input.chunk.stream).arrayBuffer()
-      return { status: 'finished', result: await finish({ size: 5, stream: () => new Blob(['final']).stream(), toFile: vi.fn() }) }
+      return { status: 'finished', result: await finish({ size: 5, stream: () => new Blob(['final']).stream(), readRange: vi.fn() }) }
     })
     mockFsStat.mockResolvedValue({ isFile: () => true, isDirectory: () => false, size: 5 })
     const form = new FormData()
@@ -5153,7 +5168,7 @@ describe('file upload with relativePath — POST /:id/upload-file', () => {
   })
 
   it('answers a plain failure when the write into the workspace fails', async () => {
-    mockStoreUploadChunk.mockImplementation(assembleTo('/mock/never', 11))
+    mockStoreUploadChunk.mockImplementation(assembleTo(assembledUpload(11)))
     vi.mocked(writeFileAtomicStream).mockRejectedValueOnce(new Error('disk full'))
 
     const res = await postFormData(app, '/api/agents/test-agent/upload-file', chunkForm())
@@ -10782,10 +10797,10 @@ describe('POST /api/agents/:id/skills/import-zip', () => {
     expect(body.error).toBe('No file or chunk provided')
   })
 
-  it('imports the assembled upload from disk on the final chunk', async () => {
+  it('imports the assembled upload by range on the final chunk', async () => {
     vi.mocked(importSkillFromZip).mockResolvedValue({ skillDir: 'imported-skill', skillName: 'Imported Skill' })
-    const assembledPath = '/mock/tmp/uploads/44444444-4444-4444-4444-444444444444.assembled'
-    mockStoreUploadChunk.mockImplementation(assembleTo(assembledPath))
+    const assembled = assembledUpload()
+    mockStoreUploadChunk.mockImplementation(assembleTo(assembled))
 
     const form = new FormData()
     form.append('chunk', new File(['data-part-1'], 'chunk.bin', { type: 'application/octet-stream' }))
@@ -10801,7 +10816,7 @@ describe('POST /api/agents/:id/skills/import-zip', () => {
       totalChunks: 2,
       maxTotalBytes: 100 * 1024 * 1024,
     }), expect.any(Function))
-    expect(importSkillFromZip).toHaveBeenCalledWith('my-agent', { filePath: assembledPath })
+    expect(importSkillFromZip).toHaveBeenCalledWith('my-agent', assembled)
   })
 
   it('returns 409 with what to do when a chunk is refused', async () => {
