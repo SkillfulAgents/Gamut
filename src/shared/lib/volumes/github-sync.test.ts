@@ -969,6 +969,41 @@ it('shows a mount a file GitHub deleted while it wrote back what it read, until 
   await expect(volume.delete('gone.txt')).rejects.toMatchObject({ code: 'not-found' })
 })
 
+it.each(['another agent', 'GitHub', 'another agent, after a merge'])('makes a file again when its writer sends the same bytes after %s deleted it', async who => {
+  const { sync, volume, row, write, text } = await setup({ 'notes.txt': 'a\n1\nb\n2\nc\n' })
+  const other = new GithubMountableVolume('mount-2', row.name, row.config, row.id, 'other')
+  const name = who === 'another agent, after a merge' ? 'notes.txt' : 'report.txt'
+  const sent = 'a\n1\nb\n2\nC\n'
+  if (name === 'notes.txt') {
+    await text(name)
+    await other.write(name, new Blob(['a longer first line\n1\nb\n2\nc\n']).stream())
+  }
+  await write(name, sent)
+  await sync.run(true)
+  if (who === 'GitHub') { teammate({ [name]: null }); await sync.run() } else await other.delete(name)
+  await expect(other.stat(name)).rejects.toMatchObject({ code: 'not-found' })
+  await write(name, sent)
+  expect(await new Response(await (await other.read(name)).stream()).text()).toBe(sent)
+  await sync.run(true)
+  expect(remote[name].toString()).toBe(sent)
+  expect(sync.attention).toBeNull()
+  // Sent once more, as rclone does after a lost reply, it is already applied.
+  await write(name, sent)
+  expect(sync.unpushed).toBe(0)
+  expect(await volume.stat(name)).toEqual(await other.stat(name))
+})
+
+it('drops a replayed upload again when the drive had dropped it for a delete on GitHub', async () => {
+  const { sync, volume, write, text } = await setup({ 'notes.txt': 'kept', 'gone.txt': 'old' })
+  await text('gone.txt')
+  teammate({ 'gone.txt': null })
+  await sync.run()
+  await write('gone.txt', 'old')
+  await write('gone.txt', 'old')
+  expect((await volume.list('')).map(entry => entry.name)).toEqual(['notes.txt'])
+  expect(sync.unpushed).toBe(0)
+})
+
 it('keeps a conflict held when the upload that made it is replayed', async () => {
   const { sync, write, text } = await setup({ 'notes.txt': 'one\ntwo\n' })
   await text('notes.txt')

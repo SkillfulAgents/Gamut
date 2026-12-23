@@ -66,7 +66,7 @@ export class GithubSync {
   /** Per mount and path, what it last uploaded: its base until it reads again, since it still holds those bytes. */
   private sent = new Map<string, Map<string, string>>()
   /** Per mount and path, the size of an upload stored as other bytes (merged or marked): rclone holds it until it downloads the file. */
-  private altered = new Map<string, Map<string, { size: number; until: number }>>()
+  private altered = new Map<string, Map<string, { size: number; until: number; dropped?: true }>>()
   private policyHeld = new Map<string, string>()
   private rules = new Map<string, string>()
   /** Versions in `versions/` that GitHub lacks and a served or sent record names: a later upload may merge against one. */
@@ -357,7 +357,11 @@ export class GithubSync {
   /** Records that the bytes kept for `mount`'s upload of `name` are not the `sent` bytes, or that they are. */
   private storedAs(mount: string, name: string, sent: Buffer, stored: Buffer | null): void {
     if (stored?.equals(sent)) this.altered.get(mount)?.delete(name)
-    else this.holds(mount, name, sent.length)
+    else {
+      this.holds(mount, name, sent.length)
+      const map = this.altered.get(mount)!
+      if (!stored) map.set(name, { ...map.get(name)!, dropped: true })
+    }
   }
 
   /** Records that `mount`'s rclone holds `size` bytes of its own for `name`, other than the copy's. */
@@ -536,7 +540,12 @@ export class GithubSync {
     await chunks.return(undefined)
     const sha = blobSha(upload)
     const versions = this.seen(mount).get(name) ?? []
-    const base = versions[0] ?? this.sentBy(mount).get(name) ?? this.current(name)
+    /** The mount already sent these bytes, and has not read the file since. */
+    const resent = () => !this.seen(mount).has(name) && this.sentBy(mount).get(name) === sha
+    // The file it sent them to was stored, and someone deleted it since: this makes the file again. An upload the
+    // drive dropped in favor of a delete, or a file in conflict, is not that: sent again, it changes nothing.
+    const recreates = () => resent() && this.current(name) === null && !own(this.edits.held, name) && !this.altered.get(mount)?.get(name)?.dropped
+    const base = recreates() ? null : versions[0] ?? this.sentBy(mount).get(name) ?? this.current(name)
     const fetched = new Map<string, Buffer | null>()
     const bytesOf = async (version: string | null | undefined) => {
       if (!version) return null
@@ -550,7 +559,7 @@ export class GithubSync {
     await serialize([this.key], async () => {
       throwIfUploadAborted(signal)
       // The same bytes again, with no read since: a replayed upload, already applied.
-      if (!this.seen(mount).has(name) && this.sentBy(mount).get(name) === sha) {
+      if (resent() && !recreates()) {
         this.storedAs(mount, name, upload, await this.bytes(name))
         return
       }
