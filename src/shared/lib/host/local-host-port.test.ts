@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   publish: vi.fn(),
   afterSessionSettled: vi.fn(),
+  dashboardWorkEnded: vi.fn(async () => {}),
   sessionStarted: vi.fn(),
   openWidgetRepairSession: vi.fn(async () => ({ started: true, sessionId: 'repair-1' })),
   afterCalleeEvent: vi.fn(async () => {}),
@@ -12,6 +13,7 @@ const mocks = vi.hoisted(() => ({
 // The feed only hints to clients; here it reaches no one, so whatever the
 // host does next cannot have come through it.
 vi.mock('@shared/lib/notifications/global-feed', () => ({ globalFeed: { publish: mocks.publish } }))
+vi.mock('@shared/lib/dashboard-work/lifecycle', () => ({ dashboardWorkEnded: mocks.dashboardWorkEnded }))
 vi.mock('@shared/lib/services/widget-refresh-service', () => ({
   widgetRefreshService: { afterSessionSettled: mocks.afterSessionSettled },
 }))
@@ -40,6 +42,24 @@ describe('the local host port: an actor\'s feed events', () => {
     localHostPort.send('global', event)
 
     expect(mocks.publish).toHaveBeenCalledWith(event)
+  })
+
+  it('notifies waiting sessions even while dashboard cleanup is still running', async () => {
+    const cleanup = Promise.withResolvers<void>()
+    mocks.dashboardWorkEnded.mockReturnValueOnce(cleanup.promise)
+    const event = { type: 'session_idle', agentSlug: 'a', sessionId: 's' }
+    try {
+      localHostPort.send('global', event)
+      await vi.waitFor(() => expect(mocks.dashboardWorkEnded).toHaveBeenCalledWith('a', 's'))
+      await vi.waitFor(() => expect(mocks.afterCalleeEvent).toHaveBeenCalledWith(event))
+    } finally {
+      cleanup.resolve()
+    }
+  })
+
+  it('closes dashboard work on a failed turn too', async () => {
+    localHostPort.send('global', { type: 'session_error', agentSlug: 'a', sessionId: 's' })
+    await vi.waitFor(() => expect(mocks.dashboardWorkEnded).toHaveBeenCalledWith('a', 's'))
   })
 
   it('runs the after-run widget sweep itself when a session settles', async () => {

@@ -26,6 +26,14 @@ export interface DashboardHeaderRegistration {
       /** The dashboard isn't up yet, so there is nothing to comment on. */
       disabled?: boolean
     }
+    /**
+     * The agent is drawn on this dashboard (at the element it works on, or on
+     * what it changed): a switch that hides it for this person, in this browser.
+     */
+    agentOnDashboard?: {
+      hidden: boolean
+      onToggle: () => void
+    }
   } | null
 }
 

@@ -1,0 +1,177 @@
+/* What the app draws over a dashboard at its elements: the agent where it is
+   working, and its outline on what it changed (dashboard-pointing-layer.tsx).
+   The layer takes no click from the dashboard: only its own buttons and cards
+   take the pointer. Nothing here moves by itself; the agent's avatar brings
+   its own motion. */
+
+.dashboard-point-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  overflow: hidden;
+  pointer-events: none;
+  --point-hud: 14 165 233; /* sky-500, comment mode's own color: never a person's */
+}
+.dashboard-point-layer button,
+.dashboard-point-layer a {
+  pointer-events: auto;
+}
+
+/* Cards drawn over the dashboard */
+.dashboard-point-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--radius-popover);
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--popover));
+  color: hsl(var(--popover-foreground));
+  box-shadow: 0 8px 28px rgb(0 0 0 / 0.22);
+  pointer-events: auto;
+}
+/* A card that is open at an outline: a Radix popover rendered inside the layer
+   (dashboard-point-card.tsx), which places it. An open card is read, not
+   passed over: it sits above outlines, and Radix gives the element it
+   positions the same z-index. */
+.dashboard-point-card-popover {
+  z-index: 3;
+  width: 320px;
+  outline: none;
+  pointer-events: auto;
+}
+.dashboard-point-link {
+  align-self: flex-start;
+  color: hsl(var(--muted-foreground));
+  font-size: 11px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* The word that marks the agent */
+.dashboard-point-agent-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 15px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: hsl(var(--muted));
+  color: hsl(var(--muted-foreground));
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  text-transform: uppercase;
+  flex-shrink: 0;
+}
+
+/* The agent at work */
+.dashboard-point-agent {
+  position: absolute;
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 6px;
+  transform: translate(-13px, -13px);
+}
+.dashboard-point-agent-avatar {
+  display: inline-flex;
+  border-radius: 9999px;
+  filter: drop-shadow(0 1px 4px rgb(0 0 0 / 0.35));
+  flex-shrink: 0;
+}
+.dashboard-point-agent-column {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 2px;
+}
+.dashboard-point-agent-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 260px;
+  height: 22px;
+  padding: 0 6px 0 4px;
+  border-radius: 6px;
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--popover));
+  color: hsl(var(--popover-foreground));
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.22);
+  cursor: pointer;
+}
+.dashboard-point-agent-steps {
+  width: 232px;
+  gap: 7px;
+}
+
+/* What the agent changed */
+.dashboard-point-changed {
+  position: absolute;
+  border-radius: 10px;
+  background: rgb(var(--point-hud) / 0.05);
+  /* A white edge under the blue: the page is the agent's, light or dark, whatever the app's theme. */
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.7), 0 0 0 3px rgb(var(--point-hud) / 0.8);
+}
+.dashboard-point-changed-tag {
+  position: absolute;
+  right: 10px;
+  top: -13px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px 0 4px;
+  border-radius: 9999px;
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--popover));
+  color: hsl(var(--popover-foreground));
+  font-size: 11px;
+  white-space: nowrap;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.2);
+  cursor: pointer;
+}
+.dashboard-point-changed-card {
+  width: 260px;
+}
+
+/* The element the agent is working on, before it says what it changed: the
+   same outline, quieter, with no tag. */
+.dashboard-point-working {
+  background: rgb(var(--point-hud) / 0.03);
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 0.7), 0 0 0 2px rgb(var(--point-hud) / 0.45);
+}
+
+/* Finished work leaves: shown for a few seconds on an open dashboard, then gone
+   (DASHBOARD_FINISHED_WORK_SHOWN_MS in use-seen-dashboard-work.ts removes it;
+   this eases it out over the last third). It holds, then lets go slowly at
+   first and settles, the way a highlight dims: the outline loosens a little as
+   it goes so it reads as leaving, not as being switched off. Runs once. */
+.dashboard-point-leaving {
+  animation: dashboard-point-leave 4s both;
+}
+
+@keyframes dashboard-point-leave {
+  0%, 62% {
+    opacity: 1;
+    /* `scale`, not `transform`: it leaves an element's own transform alone. */
+    scale: 1;
+    filter: blur(0);
+    animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+  }
+  100% {
+    opacity: 0;
+    scale: 1.012;
+    filter: blur(1.5px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  @keyframes dashboard-point-leave {
+    0%, 62% { opacity: 1; }
+    100% { opacity: 0; }
+  }
+}

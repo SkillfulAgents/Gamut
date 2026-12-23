@@ -50,6 +50,7 @@ import {
   startDashboardRenderer,
   listDashboardsRenderer,
   getDashboardLogsRenderer,
+  markDashboardChangeRenderer,
 } from './dashboard-tools/renderer'
 import {
   listAgentsRenderer,
@@ -129,6 +130,7 @@ const toolRenderers = new Map([
   startDashboardRenderer,
   listDashboardsRenderer,
   getDashboardLogsRenderer,
+  markDashboardChangeRenderer,
   listAgentsRenderer,
   createAgentRenderer,
   invokeAgentRenderer,
