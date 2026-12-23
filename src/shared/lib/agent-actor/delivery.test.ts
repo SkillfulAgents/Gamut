@@ -199,6 +199,19 @@ describe('deliver', () => {
     })).toEqual({ status: 'sent', queued: false })
     expect(send()).toHaveBeenCalledExactlyOnceWith(SESSION, '[SYSTEM] now you are done', 'm5', expect.anything())
     expect(sessions().isActive(SESSION)).toBe(true)
+
+    // The person heard the work finish already: this turn's end is not announced, the next one's is.
+    const announced = () => live.host.sent('notification').filter((event) => event.kind === 'session_complete')
+    const endTurn = async () => {
+      client.emit({ type: 'result', subtype: 'success', is_error: false, num_turns: 1, usage: { input_tokens: 1, output_tokens: 1 } })
+      await vi.waitFor(() => expect(sessions().isActive(SESSION)).toBe(false))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+    await endTurn()
+    expect(announced()).toEqual([])
+    await delivery().deliver({ sessionId: SESSION, content: 'thanks', context: FROM_APP })
+    await endTurn()
+    await vi.waitFor(() => expect(announced()).toHaveLength(1))
   })
 
   it('sends nothing to an idle session when told to skip it', async () => {

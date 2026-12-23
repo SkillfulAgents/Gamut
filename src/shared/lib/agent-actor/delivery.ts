@@ -17,6 +17,7 @@ import { sessionMetadataHolds } from '@shared/lib/services/session-metadata-hold
 import { sessionOrigin } from '@shared/lib/services/session-visibility'
 import type { SessionMetadata } from '@shared/lib/types/agent'
 import { DeliveryError, StartError, type DeliveryErrorCode } from './delivery-errors'
+import type { SendMarkOptions } from './live/live-session'
 import type { LiveSessions } from './live/live-sessions'
 import type { HostPort } from './host-port'
 import type { SessionStore } from './session-store'
@@ -178,13 +179,15 @@ export function createSessionDelivery(
       // after the attach that can reveal a turn and with nothing awaited before
       // the mark below, so the text that goes is the one for what it meets.
       let text = content
+      const markOptions: SendMarkOptions = request.keepOpenRequests ? { keepOpenRequests: true } : {}
       if (request.whenIdle && !live.isActive(sessionId)) {
         if (request.whenIdle === 'skip') return { status: 'skipped' }
         text = request.whenIdle.content
+        markOptions.muteCompletion = true
       }
       // Decided with the mark, nothing awaited between: a turn that started
       // while this send waited its turn, or that the attach revealed, counts.
-      const mark = request.keepOpenRequests ? live.markSending(sessionId, { keepOpenRequests: true }) : live.markSending(sessionId)
+      const mark = Object.keys(markOptions).length > 0 ? live.markSending(sessionId, markOptions) : live.markSending(sessionId)
       // A message joining a running turn must not carry the runtime: the
       // container treats a change as an interrupt and restart of the turn.
       if (mark.queued) {

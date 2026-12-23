@@ -733,7 +733,8 @@ export interface DeliverRequest {
    * For a host note about the turn in progress, when no turn is running:
    * `content` is sent in its place and starts a turn, since a note written
    * for work under way reads wrong once the work is over; `'skip'` sends
-   * nothing (`status: 'skipped'`).
+   * nothing (`status: 'skipped'`). The end of a turn started this way is not
+   * announced: people already heard that the work finished.
    */
   whenIdle?: { content: string } | 'skip'
   /** Hold the message while the session recovers from a runtime death; the recovery sends it. */
