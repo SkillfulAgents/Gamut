@@ -1,4 +1,5 @@
 import pLimit from 'p-limit'
+import { perRequest } from '../background'
 import type { DriveFile } from './google-drive-schema'
 
 export type Export = Uint8Array<ArrayBuffer> | 'too-large'
@@ -14,8 +15,9 @@ const keyOf = (accountId: string, file: DriveFile) => JSON.stringify([accountId,
 export class GoogleDriveExportCache {
   private readonly exports = new Map<string, Export>()
   private readonly sizes = new Map<string, ExportSize>()
-  private readonly pending = new Map<string, Promise<Export>>()
-  private readonly limit = pLimit(PARALLEL_EXPORTS)
+  // Per request: on Workers an export another request started fails here once that request ends.
+  private readonly pending = perRequest(() => new Map<string, Promise<Export>>())
+  private readonly limit = perRequest(() => pLimit(PARALLEL_EXPORTS))
   private bytes = 0
 
   size(accountId: string, file: DriveFile): ExportSize | undefined { return this.sizes.get(keyOf(accountId, file)) }
@@ -32,9 +34,10 @@ export class GoogleDriveExportCache {
     const held = this.exports.get(key)
     if (held !== undefined) return held
     if (this.sizes.get(key) === 'too-large') return 'too-large'
-    const pending = this.pending.get(key)
+    const inFlight = this.pending()
+    const pending = inFlight.get(key)
     if (pending) return pending
-    const request = this.limit(exporter).then(exported => {
+    const request = this.limit()(exporter).then(exported => {
       this.drop(key)
       this.exports.set(key, exported)
       this.sizes.delete(key)
@@ -43,8 +46,8 @@ export class GoogleDriveExportCache {
       while (this.exports.size > MAX_EXPORTS || this.bytes > MAX_BYTES) this.drop(this.exports.keys().next().value!)
       while (this.sizes.size > MAX_EXPORTS) this.sizes.delete(this.sizes.keys().next().value!)
       return exported
-    }).finally(() => this.pending.delete(key))
-    this.pending.set(key, request)
+    }).finally(() => inFlight.delete(key))
+    inFlight.set(key, request)
     return request
   }
 

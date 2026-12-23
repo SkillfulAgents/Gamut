@@ -84,6 +84,31 @@ export function runWithBackground<T>(lifetime: RequestLifetime, fn: () => T): T 
   return requestLifetime.run(lifetime, fn)
 }
 
+/**
+ * The request whose code is running; undefined outside one (desktop, a Durable Object). On Workers a
+ * promise belongs to the request that made it, and another request that awaits it fails once that
+ * request ends, so work in flight is shared only within the request that started it.
+ */
+export function currentRequest(): RequestLifetime | undefined {
+  return requestLifetime.getStore()
+}
+
+const outsideRequests = {}
+
+/** A value per request, made on first use; code outside a request shares one. */
+export function perRequest<T>(make: () => T): () => T {
+  const made = new WeakMap<object, T>()
+  return () => {
+    const owner = requestLifetime.getStore() ?? outsideRequests
+    let value = made.get(owner)
+    if (value === undefined) {
+      value = make()
+      made.set(owner, value)
+    }
+    return value
+  }
+}
+
 /** Never rejects: reporting a failure must not become one. */
 async function reportFailure(name: string, error: unknown): Promise<void> {
   console.error(`[background] ${name} failed:`, error)

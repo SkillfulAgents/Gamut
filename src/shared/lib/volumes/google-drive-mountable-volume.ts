@@ -3,7 +3,7 @@ import path from 'node:path'
 import type { z } from 'zod'
 import { BaseMountableVolume, type VolumeEntry, type VolumeFile } from './base-mountable-volume'
 import { WorkspaceFileError } from '@shared/lib/agent-actor/workspace-path'
-import { background } from '@shared/lib/background'
+import { background, perRequest } from '@shared/lib/background'
 import { DriveExportTooLargeError, driveRequest, driveUpload, requireGoogleDriveAccount, withGoogleDriveAccount, type DriveRequest } from './google-drive-client'
 import pLimit from 'p-limit'
 import { googleDriveBrowseSchema, googleDriveCreateFolderSchema, DRIVE_FILE_FIELDS, FOLDER_MIME_TYPE, SHORTCUT_MIME_TYPE, driveFileListSchema, driveFileSchema, driveListSchema, driveSchema, type DriveFile, type GoogleDriveVolumeConfig } from './google-drive-schema'
@@ -50,8 +50,9 @@ const WALK_MS = 10_000
 /** Folders listed ahead of a walk: at most this many per listing, this many at a time per account. */
 const PREFETCH_MAX = 32
 const PREFETCH_PARALLEL = 4
-const prefetchLimits = new Map<string, ReturnType<typeof pLimit>>()
-const prefetching = new Set<string>()
+// Per request: on Workers a listing queued behind another request's limit fails once that request ends.
+const prefetchLimits = perRequest(() => new Map<string, ReturnType<typeof pLimit>>())
+const prefetchingFolders = perRequest(() => new Set<string>())
 
 /** The latest check that each volume root is alive, by account and folder ID, shared while it runs. */
 export const googleDriveRootChecks = new Map<string, { at: number; check: Promise<unknown> }>()
@@ -413,10 +414,12 @@ export class GoogleDriveMountableVolume extends BaseMountableVolume<GoogleDriveV
     for (const [key, at] of googleDriveRecentListings) if (at < now - WALK_MS) googleDriveRecentListings.delete(key)
     googleDriveRecentListings.set(keyOf(accountId, folderId), now)
     if (!parentId || !googleDriveRecentListings.has(keyOf(accountId, parentId))) return
-    let limit = prefetchLimits.get(accountId)
+    const limits = prefetchLimits()
+    const prefetching = prefetchingFolders()
+    let limit = limits.get(accountId)
     if (!limit) {
       limit = pLimit(PREFETCH_PARALLEL)
-      prefetchLimits.set(accountId, limit)
+      limits.set(accountId, limit)
     }
     const siblings = googleDriveListingCache.recent(keyOf(accountId, parentId), Infinity)?.entries ?? []
     const ahead = [...siblings, ...children].filter(file => isFolder(file) && !file.shortcutId && file.id !== folderId).slice(0, PREFETCH_MAX)
