@@ -227,7 +227,7 @@ class LocalOpenFile implements OpenFile {
     return stat.size
   }
 
-  async readAt(offset: number, length: number, signal?: AbortSignal): Promise<Uint8Array> {
+  async readAt(offset: number, length: number, signal?: AbortSignal, options?: { allowShortRead?: boolean }): Promise<Uint8Array> {
     const buffer = Buffer.allocUnsafe(length)
     let filled = 0
     while (filled < length) {
@@ -237,6 +237,7 @@ class LocalOpenFile implements OpenFile {
         .catch(fromFsError)
       if (bytesRead === 0) break
       filled += bytesRead
+      if (options?.allowShortRead) break
     }
     return buffer.subarray(0, filled)
   }
@@ -873,7 +874,7 @@ export class LocalFileOps implements StoreFileOps {
     const mode = modeBits(stat)
     const birthtimeMs = stat.birthtimeMs
     if (stat.isDirectory()) return { kind: 'directory', size: stat.size, mtimeMs: stat.mtimeMs, mode, birthtimeMs }
-    if (stat.isFile()) return { kind: 'file', size: stat.size, mtimeMs: stat.mtimeMs, mode, birthtimeMs }
+    if (stat.isFile()) return { kind: 'file', size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, mode, birthtimeMs }
     return null
   }
 
@@ -888,7 +889,10 @@ export class LocalFileOps implements StoreFileOps {
       return rel === '' ? { kind: 'directory', size: 0, mtimeMs: 0 } : null
     }
     if (facts.kind !== 'file' && facts.kind !== 'directory') return null
-    return { kind: facts.kind, size: facts.size, mtimeMs: facts.mtimeMs, mode: facts.mode, birthtimeMs: facts.birthtimeMs }
+    return {
+      kind: facts.kind, size: facts.size, mtimeMs: facts.mtimeMs, ctimeMs: facts.ctimeMs,
+      mode: facts.mode, birthtimeMs: facts.birthtimeMs,
+    }
   }
 
   async open(workspacePath: string, options?: { confined?: boolean }): Promise<OpenFile> {

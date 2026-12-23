@@ -44,6 +44,7 @@ CI uploads as an artifact.
 | `harness.ts` | `bootPerfApp()` (seeds, boots the router, sends one unmeasured warm-up request), `measure()`, `expectWithinBudget()`. |
 | `home-scenarios.ts` | The iOS home-page scenarios, parameterised by profile. |
 | `session-send.perf.ts` | Creating a session and sending it messages: operations before the container has the message, and to the response. |
+| `usage.perf.ts` | Usage totals and transcript reads on a first visit, an unchanged refresh and a refresh after one append. |
 | `*.perf.ts` | One file per profile: calls the scenario definition with that profile's budgets. Each file runs in its own fork, so profiles share no process state. |
 | `../vitest.perf.config.ts` | Separate config: `perf/**/*.perf.ts`, single fork, no concurrency. |
 

@@ -80,7 +80,7 @@ export function registerLegacyFileRoutes(app: Hono, workspaceRoot = '/workspace'
       }
       return c.json({
         name: path.posix.basename(filePath), path: filePath, type: 'file', size: stats.size, modifiedAt: stats.mtime,
-        mode: stats.mode & 0o777,
+        mode: stats.mode & 0o777, ctimeMs: stats.ctimeMs,
       })
     } catch (error) {
       if (error instanceof WorkspaceFileError) return c.json(errorBody(error), error.status, error.headers)

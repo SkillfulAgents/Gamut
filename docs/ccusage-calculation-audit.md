@@ -90,6 +90,28 @@ For all 20 live responses, Platform calculated $0.172117005 for inference plus $
 
 A local mock app read 1,000 repetitions of all 20 responses with two copies of each, for 40,000 rows and 20,000 distinct requests. The session and dashboard APIs agreed on 364,940,000 tokens and $192.630755 across the 1, 7, 14, 30 and 90 day views. Chromium displayed $192.63. The proxy calculation gave $192.117005. The $0.51375 difference equals 1,000 times the one-hour write difference above. This test made no additional model requests.
 
+### Checking Usage scan costs
+
+Run `npm run test:perf -- perf/usage.perf.ts` to measure the Usage API on five local agents with 260 files and 10 ms of simulated latency per storage operation. The [benchmark](../perf/usage.perf.ts) gives an old file a recent billable request. It checks the amount on every load, including after another request is appended. The first visit opened 260 files. Refreshing opened zero and read zero bytes. After the append the API opened one file and read 14,916 bytes. All three visits listed five directories and checked 260 file versions.
+
+The [scanner](../src/shared/lib/services/usage-transcript-files.ts) gets the session ID during the existing read of a recent file. An unfamiliar old file still needs a timestamp check because restores can preserve the old modification time. Small files fit in a single read. Larger files start with a 16 KiB tail and may need a header to resolve renamed sessions. Long or undated records and ambiguous groups can require a full read. The one-session menu still streams its own transcripts on demand.
+
+Each agent keeps up to 16,384 file summaries and 8,192 unpriced request rows in memory. The [cache tests](../src/shared/lib/services/usage-service.cache.test.ts) cover replacements with unchanged size and modification time, growing files, changing prices and regrouping copies. Reuse requires the same settled filesystem change time or object version along with matching metadata. A restart, missing version information, a recent write or a limit can require more reads. A damaged file is retried independently. Each load applies current prices, fork ownership, duplicate resolution and the requested dates. There is no new work on agent turns or on credit refreshes.
+
+Median loader time in milliseconds over nine alternating runs with the same local synthetic logs, after two warmups per variant. Main is the PR base `e1485cf5f` and the previous PR is `bc66f181f`. Each file has 12 requests and is about 129 KiB. The first scan uses a new agent cache. The last column changes one recent file's version. Every run verified the token totals.
+
+| Recent / total | Main | Previous PR | First scan | Unchanged | One change |
+|---|---:|---:|---:|---:|---:|
+| 500 / 500 | 42.78 | 55.94 | 58.78 | 7.48 | 7.68 |
+| 50 / 500 | 9.16 | 29.80 | 25.81 | 5.87 | 6.05 |
+| 0 / 500 | 5.49 | 24.75 | 17.53 | 5.78 | — |
+| 200 / 2,000 | 37.75 | 117.71 | 101.90 | 24.35 | 24.70 |
+| 0 / 2,000 | 21.83 | 95.61 | 69.00 | 23.00 | — |
+
+For 50 recent files out of 500 the first scan read 20.35 MiB, down from 44.57 MiB on the previous PR. Main read 6.29 MiB and could miss restored usage. The unchanged scan read zero bytes and a single changed file required 0.13 MiB. These times measure the loader on a Mac with warm local storage and stubbed settings. They exclude the network, database and renderer.
+
+Clearing the cache after those 500-file scans released about 0.42 MiB of JavaScript heap per agent for the mixed history, 2.90 MiB for all recent files and 0.12 MiB for all old files. These are medians of three trials with four agents each, using forced garbage collection before and after clearing the entries. Heap use varies with the number and length of request and session IDs.
+
 ### Limits of reconciliation
 
 The proxy exposes a current credit snapshot to this app. It does not expose a per-day ledger under the same credential. Deleted sessions, interrupted requests that the proxy estimates, separate services, adjustments, account switches, and historical pricing changes can all cause differences.

@@ -246,6 +246,8 @@ export function createCloudflareFileOps(callContainer: ContainerFetch, sleeping:
       if (!found) return null
       if (Array.isArray(found)) return { kind: 'directory', size: 0, mtimeMs: 0 }
       const stat: FileStat = { kind: found.type, size: found.size ?? 0, mtimeMs: found.modifiedAt ? Date.parse(found.modifiedAt) : 0 }
+      if (typeof found.version === 'string' && found.version) stat.version = found.version
+      if (Number.isFinite(found.ctimeMs)) stat.ctimeMs = found.ctimeMs
       return found.mode === undefined ? stat : { ...stat, mode: found.mode }
     },
 
@@ -359,13 +361,14 @@ export function createCloudflareFileOps(callContainer: ContainerFetch, sleeping:
     if (appended !== 'done') throw new WorkspaceFileError(appended)
     },
 
-    async open(path): Promise<OpenFile> {
+    async open(path, options): Promise<OpenFile> {
       const rel = normalizeWorkspacePath(path)
       const found = await info(rel)
       if (!found) throw new WorkspaceFileError('not-found')
       if (Array.isArray(found)) throw new WorkspaceFileError('not-a-file')
       // A small file once, whole; a large one by range, so opening it downloads nothing (OPEN_WHOLE_BYTES).
-      let whole: Uint8Array | null = (found.size ?? 0) <= OPEN_WHOLE_BYTES ? await content(rel) : null
+      let whole: Uint8Array | null = options?.readAhead !== false && (found.size ?? 0) <= OPEN_WHOLE_BYTES
+        ? await content(rel) : null
       let closed = false
       const assertOpen = () => {
         if (closed) throw new Error(`${rel} is closed`)

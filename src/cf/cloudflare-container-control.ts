@@ -20,7 +20,16 @@ type AgentObjects = DurableObjectNamespace<AgentDurableObject>
 export const ASLEEP_HEADER = 'X-Agent-Asleep'
 
 /** A saved file or folder, in the shape of the container's file API. */
-export type StoredEntry = { name: string; path: string; type: 'file' | 'directory'; size?: number; modifiedAt?: string; mode?: number }
+export type StoredEntry = {
+  name: string
+  path: string
+  type: 'file' | 'directory'
+  size?: number
+  modifiedAt?: string
+  mode?: number
+  ctimeMs?: number
+  version?: string
+}
 
 /**
  * A change the saved workspace refuses as the agent's disk would, by its WorkspaceFileError code:

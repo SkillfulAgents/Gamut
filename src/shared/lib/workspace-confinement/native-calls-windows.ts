@@ -521,6 +521,7 @@ export async function bindWindows(): Promise<NativeCallsLoad> {
       kind: kindOf(fileAttributes, info.readUInt32LE(60)),
       size: Number(info.readBigInt64LE(48)),
       mtimeMs: filetimeMs(info.readBigInt64LE(24)),
+      ctimeMs: filetimeMs(info.readBigInt64LE(32)),
       birthtimeMs: filetimeMs(info.readBigInt64LE(8)),
       // What Node reports on Windows: read-only or not, for everyone.
       mode: fileAttributes & FILE_ATTRIBUTE_READONLY ? 0o444 : 0o666,

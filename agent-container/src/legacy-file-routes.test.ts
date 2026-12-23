@@ -65,7 +65,10 @@ it('lists and stats entries named content, including nested entries', async () =
   const listing = await app.request('/files/content')
   expect(await listing.json()).toEqual([expect.objectContaining({ name: 'content', type: 'file' })])
   const metadata = await app.request('/files/content/content')
-  expect(await metadata.json()).toMatchObject({ path: 'content/content', type: 'file', size: 4 })
+  expect(await metadata.json()).toMatchObject({
+    path: 'content/content', type: 'file', size: 4,
+    ctimeMs: (await fs.promises.stat(path.join(root, 'content', 'content'))).ctimeMs,
+  })
   const bytes = await app.request('/files/content/content/content')
   expect(await bytes.text()).toBe('data')
 })

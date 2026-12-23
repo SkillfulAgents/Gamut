@@ -151,6 +151,35 @@ const unused: SleepingStore = {
 }
 
 describe('Cloudflare file ops while the container runs', () => {
+  it('opens a sparse transcript probe without downloading the small file first', async () => {
+    const container = fakeContainer({ 'a.jsonl': 'first\nlast\n' })
+    const ranges: (string | null)[] = []
+    const files = createCloudflareFileOps(async (url, init) => {
+      if (url.endsWith('/content')) ranges.push(new Headers(init?.headers).get('range'))
+      const response = await container.call(url, init)
+      if (!response || url !== '/files/a.jsonl') return response
+      return Response.json({ ...await response.json(), ctimeMs: 1234 })
+    }, unused)
+    expect(await files.stat('a.jsonl')).toMatchObject({ ctimeMs: 1234 })
+    const file = await files.open('a.jsonl', { readAhead: false })
+    expect(ranges).toEqual([])
+    expect(text(await file.readAt(6, 4))).toBe('last')
+    expect(ranges).toEqual(['bytes=6-9'])
+    await file.close()
+  })
+
+  it('preserves the saved object version when a sleeping file is replaced at the same size', async () => {
+    const saved = fakeSleeping({ 'a.jsonl': 'old' })
+    let version = 'v1'
+    const files = createCloudflareFileOps(async () => null, {
+      ...saved.store,
+      entry: async () => ({ name: 'a.jsonl', path: 'a.jsonl', type: 'file', size: 3, version }),
+    })
+    expect(await files.stat('a.jsonl')).toMatchObject({ size: 3, version: 'v1' })
+    version = 'v2'
+    expect(await files.stat('a.jsonl')).toMatchObject({ size: 3, version: 'v2' })
+  })
+
   it('lists, stats and reads files through the container API', async () => {
     const container = fakeContainer({ 'notes/todo.md': '- ship CI', 'notes/done.md': 'tests' })
     const files = createCloudflareFileOps(container.call, unused)

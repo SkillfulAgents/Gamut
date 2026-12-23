@@ -5,17 +5,17 @@ import type { ContextRateCard, PricingEntry, RateCard, SpeedMultipliers } from '
 import type { GlobalModelPricing, ModelPricing } from '../llm-provider/global-pricing-schema'
 import pLimit from 'p-limit'
 import type { StoreFileOps } from '@shared/lib/agent-actor/types'
-import { streamLines } from '@shared/lib/agent-actor/jsonl-files'
 import { WorkspaceFileError, workspaceDirname } from '@shared/lib/agent-actor/workspace-path'
 import type { SessionUsageTotals } from '../types/usage'
 import type { SessionMetadata } from '../types/agent'
 import { dedupeSnapshots, type CountedUsage, type ParsedTokenUsage } from './usage-dedupe'
 import { ResponseChains } from './usage-response-chain'
-import { filesSince, transcriptSessionId } from './usage-transcript-files'
+import { scanUsageFiles, type FileUsage, type UsageScanCache } from './usage-transcript-files'
 import {
   serverToolUseSchema,
   transcriptLinkSchema,
   parseUsageEntry,
+  usageEntrySchema,
   type TokenUsage,
   type UsageEntry,
 } from './usage-transcript-schema'
@@ -60,6 +60,7 @@ interface UsageSource {
 /** Every `.jsonl` at or below `dir` in the agent's workspace. */
 interface LoadOptions extends CommonLoadOptions, UsageSource {
   dir: string
+  cache?: UsageScanCache
 }
 
 /** One session's transcript plus the transcripts beside it. */
@@ -322,9 +323,9 @@ function isAsciiWhitespaceByte(byte: number): boolean {
 export async function loadDailyUsageData(
   options: LoadOptions | SessionLoadOptions,
 ): Promise<DailyUsageData[]> {
-  const { since, concurrency = 10, loadStatus } = options
+  const { since, concurrency = 10, loadStatus = { incomplete: false } } = options
   const markIncomplete = () => {
-    if (loadStatus) loadStatus.incomplete = true
+    loadStatus.incomplete = true
   }
 
   const { files: workspace } = options
@@ -380,9 +381,11 @@ export async function loadDailyUsageData(
     try {
       files = await findJsonlFiles(workspace, options.dir, concurrency, markIncomplete)
     } catch (error) {
-      if (!isMissingPathError(error)) markIncomplete()
+      if (isMissingPathError(error)) options.cache?.clear()
+      else markIncomplete()
       return []
     }
+    if (!files.length && !loadStatus.incomplete) options.cache?.clear()
   }
 
   if (files.length === 0) return []
@@ -398,10 +401,13 @@ export async function loadDailyUsageData(
   }
 
   const root = 'transcript' in options ? workspaceDirname(options.transcript) : options.dir
-  if (sinceDate) {
-    files = await filesSince(workspace, files, root, sinceDate.getTime(), concurrency, markIncomplete)
-    if (files.length === 0) return []
-  }
+
+  const selected = await scanUsageFiles({
+    files: workspace, paths: files, root, sinceMs: sinceDate?.getTime(), concurrency,
+    status: loadStatus, cache: 'dir' in options ? options.cache : undefined,
+    startFile: createUsageReader,
+  })
+  if (selected.length === 0) return []
 
   // Read shared custom prices once per load and cache each model rate card.
   const globalPricing = (await getSettings()).modelPricing ?? {}
@@ -414,10 +420,6 @@ export async function loadDailyUsageData(
     return rateCard
   }
 
-  // Stream-read files with concurrency limit.
-  // Pre-filter lines with a cheap string check before JSON.parse — most lines
-  // in session JSONL files are user/assistant messages without usage data.
-  const limit = pLimit(concurrency)
   const countedByKey = new Map<string, CountedUsage[]>()
   const unkeyedUsages: CountedUsage[] = []
   let hasForeignSession = false
@@ -435,192 +437,12 @@ export async function loadDailyUsageData(
     }
   >()
 
-  await Promise.all(
-    files.sort().map((file, fileOrder) =>
-      limit(async () => {
-        const chains = new ResponseChains()
-        const pathSession = transcriptSessionId(file, root)
-        try {
-          for await (const line of streamLines(workspace, file)) {
-            processLine(line, chains, pathSession, fileOrder)
-          }
-        } catch {
-          markIncomplete()
-        }
-      }),
-    ),
-  )
-
-  function processLine(line: Buffer, chains: ResponseChains, pathSession: string, fileOrder: number) {
-    // Some exported JSONL files have a UTF-8 byte order mark.
-    if (line[0] === 0xef && line[1] === 0xbb && line[2] === 0xbf) line = line.subarray(3)
-    let start = 0
-    let end = line.length
-    while (start < end && isAsciiWhitespaceByte(line[start])) start++
-    while (end > start && isAsciiWhitespaceByte(line[end - 1])) end--
-    if (start === end) return
-    if (line[start] !== OPEN_BRACE_BYTE || line[end - 1] !== CLOSE_BRACE_BYTE) {
-      markIncomplete()
-      return
+  for (const file of selected) {
+    for (const row of file.rows ?? []) {
+      hasForeignSession ||= row.sessionId !== row.pathSession
+      // A new or deleted sibling may have changed the order for a tie.
+      retainUsage(row.key, row.fileOrder === file.order ? row : { ...row, fileOrder: file.order })
     }
-
-    // Only requestless calls require the intervening parent links. JSON
-    // unicode escapes can also spell any of these ASCII field names.
-    if (!line.includes(USAGE_MARKER) && !line.includes(SEARCH_MARKER) && !line.includes(ESCAPE_MARKER)
-        && !(chains.tracking && line.includes(PARENT_MARKER))) return
-
-    let entry: UsageEntry
-    let sessionId: string
-    try {
-      const value: unknown = JSON.parse(line.toString('utf8'))
-      const row = transcriptLinkSchema.parse(value)
-      sessionId = row.sessionId ?? pathSession
-      // A fork contains earlier requests with new UUIDs. They were billed
-      // to the source even if its transcript has since been deleted (#2744).
-      const source = row.forkedFrom?.sessionId
-      if (source && source !== sessionId) return
-      const parsed = parseUsageEntry(value, row)
-      if (!parsed?.message?.usage) {
-        if (chains.tracking) chains.link(row, sessionId)
-        return
-      }
-      entry = parsed
-    } catch {
-      markIncomplete()
-      return
-    }
-
-    const usage = entry.message?.usage
-    if (!usage) return
-    if (!entry.timestamp) {
-      markIncomplete()
-      return
-    }
-    const ts = new Date(entry.timestamp)
-    if (Number.isNaN(ts.getTime())) {
-      markIncomplete()
-      return
-    }
-    const iterations = usage.iterations ?? []
-    const messages = mainIterations(iterations)
-    const mainUsage = parseTokenUsage(usage, messages)
-    if (!mainUsage) return
-    // Auto-compaction can leave billed-looking advisor rows on a zeroed copy.
-    if (!hasAnyTokens(mainUsage) && messages.some(reportsTokens)) return
-
-    const msgId = entry.message?.id
-    hasForeignSession ||= sessionId !== pathSession
-    const responseId = chains.block(
-      entry, sessionId, mainUsage.inputTokens,
-      mainUsage.cacheCreation5mTokens + mainUsage.cacheCreation1hTokens, mainUsage.cacheReadTokens,
-    )
-    const identity = {
-      date: `${ts.getFullYear()}-${String(ts.getMonth() + 1).padStart(2, '0')}-${String(ts.getDate()).padStart(2, '0')}`,
-      timestampMs: ts.getTime(),
-      sessionId, pathSession, responseId, fileOrder,
-      hasProvenance: Boolean(entry.sessionId || entry.uuid || entry.parentUuid),
-      requestId: entry.requestId, isSidechain: entry.isSidechain === true,
-    }
-    if (hasAnyTokens(mainUsage) || mainUsage.webSearchRequests) {
-      retainUsage(msgId && `message:${msgId}`, {
-        ...mainUsage, ...identity, model: entry.message?.model ?? 'unknown', recordsCost: entry.costUSD != null,
-      })
-    }
-
-    // Each valid advisor is billed separately. Ordinary message iterations
-    // only describe the main response, including its cache durations.
-    let advisorOrdinal = 0
-    for (const iteration of iterations) {
-      if (iteration?.type !== 'advisor_message') continue
-      const model = iteration.model || entry.advisorModel
-      if (!model) {
-        markIncomplete()
-        continue
-      }
-      const advisorUsage = parseTokenUsage(iteration, mainIterations(iteration.iterations ?? []))
-      if (!advisorUsage) continue
-      const ordinal = advisorOrdinal++
-      if (!hasAnyTokens(advisorUsage) && !advisorUsage.webSearchRequests) continue
-      retainUsage(msgId && `advisor:${msgId}:${ordinal}`, {
-        ...advisorUsage, ...identity, model, recordsCost: false,
-      })
-    }
-  }
-
-  function mainIterations(iterations: ((TokenUsage & { type?: string }) | null)[]) {
-    const messages: TokenUsage[] = []
-    for (const item of iterations) {
-      if (item === null || 'damaged' in item) markIncomplete()
-      if (item?.type === 'message') messages.push(item)
-    }
-    return messages
-  }
-
-  function reportsTokens(usage: TokenUsage): boolean {
-    return Boolean(
-      usage.input_tokens || usage.output_tokens || usage.cache_read_input_tokens ||
-      usage.cache_creation_input_tokens || usage.cache_creation?.ephemeral_5m_input_tokens ||
-      usage.cache_creation?.ephemeral_1h_input_tokens,
-    )
-  }
-
-  function parseTokenUsage(usage: TokenUsage, messages: TokenUsage[]): ParsedTokenUsage | null {
-    // On advisor turns the parent split can describe just the first iteration.
-    // Only sum splits if every main-model iteration has one (ccusage #2085).
-    let short = usage.cache_creation?.ephemeral_5m_input_tokens ?? 0
-    let long = usage.cache_creation?.ephemeral_1h_input_tokens ?? 0
-    const completeSplits = messages.length > 0 && messages.every((item) => item.cache_creation)
-    if (completeSplits) {
-      short = 0
-      long = 0
-      for (const item of messages) {
-        short += item.cache_creation?.ephemeral_5m_input_tokens ?? 0
-        long += item.cache_creation?.ephemeral_1h_input_tokens ?? 0
-      }
-    }
-
-    // The SDK pads translated GPT replies with zero TTLs even when the final
-    // usage delta reports writes. A present aggregate (including zero) is the
-    // count. The split only identifies the 1h share of that count.
-    const writes = usage.cache_creation_input_tokens ?? (short + long)
-    const cacheCreation1hTokens = Math.min(long, writes)
-    const inputTokens = usage.input_tokens ?? 0
-    const outputTokens = usage.output_tokens ?? 0
-    const cacheReadTokens = usage.cache_read_input_tokens ?? 0
-    if (!Number.isSafeInteger(writes + inputTokens + outputTokens + cacheReadTokens)) {
-      markIncomplete()
-      return null
-    }
-
-    let webSearchRequests = 0
-    if (usage.server_tool_use != null) {
-      const tools = serverToolUseSchema.safeParse(usage.server_tool_use)
-      if (tools.success) webSearchRequests = tools.data.web_search_requests ?? 0
-      else markIncomplete()
-    }
-
-    return {
-      inputTokens,
-      outputTokens,
-      cacheCreation5mTokens: writes - cacheCreation1hTokens,
-      cacheCreation1hTokens,
-      cacheReadTokens,
-      webSearchRequests,
-      // A zero-padded split supplies no duration information for real writes.
-      hasCacheSplit: short > 0 || long > 0,
-      speed: usage.speed === 'slow' || usage.speed === 'fast' ? usage.speed : undefined,
-      hasSpeedMetadata: usage.speed === 'slow' || usage.speed === 'fast' || usage.speed === 'standard',
-    }
-  }
-
-  function hasAnyTokens(usage: ParsedTokenUsage): boolean {
-    return (
-      usage.inputTokens !== 0 ||
-      usage.outputTokens !== 0 ||
-      usage.cacheCreation5mTokens !== 0 ||
-      usage.cacheCreation1hTokens !== 0 ||
-      usage.cacheReadTokens !== 0
-    )
   }
 
   function retainUsage(key: string | undefined, candidate: CountedUsage) {
@@ -716,12 +538,8 @@ export async function loadDailyUsageData(
   // Convert to output format
   const results: DailyUsageData[] = []
   for (const [date, day] of dateMap) {
-    // Round cost values to 10 decimal places (sub-nanocent precision) at the
-    // output boundary. Cost is summed by `+=` across files read concurrently;
-    // floating-point addition is non-associative, so completion-order jitter
-    // produces 1-ULP differences (10⁻¹⁵ scale) that break idempotence tests
-    // and make displayed values jitter run-to-run. Rounding here is well below
-    // any visible precision and makes the function deterministic.
+    // Round only after summing to suppress floating-point noise below any
+    // visible precision. Leave the individual requests at full precision.
     const round = (n: number) => Math.round(n * 1e10) / 1e10
     const modelBreakdowns: ModelBreakdown[] = []
     for (const [modelName, data] of day.models) {
@@ -743,6 +561,193 @@ export async function loadDailyUsageData(
   // Sort by date descending (newest first, matching ccusage)
   results.sort((a, b) => b.date.localeCompare(a.date))
   return results
+}
+
+/** Each transcript has its own response chains and error state. Store only
+ * token and identity fields so changing a price never needs another read. */
+function createUsageReader({ owner: pathSession, order: fileOrder, rows, markIncomplete }: FileUsage) {
+  const chains = new ResponseChains()
+  return processLine
+
+  function processLine(line: Buffer) {
+    // Some exported JSONL files have a UTF-8 byte order mark.
+    if (line[0] === 0xef && line[1] === 0xbb && line[2] === 0xbf) line = line.subarray(3)
+    let start = 0
+    let end = line.length
+    while (start < end && isAsciiWhitespaceByte(line[start])) start++
+    while (end > start && isAsciiWhitespaceByte(line[end - 1])) end--
+    if (start === end) return
+    if (line[start] !== OPEN_BRACE_BYTE || line[end - 1] !== CLOSE_BRACE_BYTE) {
+      markIncomplete()
+      return
+    }
+
+    // Only requestless calls require the intervening parent links. JSON
+    // unicode escapes can also spell any of these ASCII field names.
+    if (!line.includes(USAGE_MARKER) && !line.includes(SEARCH_MARKER) && !line.includes(ESCAPE_MARKER)
+        && !(chains.tracking && line.includes(PARENT_MARKER))) return
+
+    let entry: UsageEntry
+    let sessionId: string
+    try {
+      // The common response needs only one schema parse. Inspect the
+      // envelope first for fork copies, progress wrappers and parent links.
+      const value = JSON.parse(line.toString('utf8'))
+      if (value?.message?.usage != null && !value.forkedFrom) {
+        entry = usageEntrySchema.parse(value)
+        sessionId = entry.sessionId ?? pathSession
+      } else {
+        const row = transcriptLinkSchema.parse(value)
+        sessionId = row.sessionId ?? pathSession
+        // A fork contains earlier requests with new UUIDs. They were billed
+        // to the source even if its transcript has since been deleted (#2744).
+        const source = row.forkedFrom?.sessionId
+        if (source && source !== sessionId) return
+        const parsed = parseUsageEntry(value, row)
+        if (!parsed?.message?.usage) {
+          if (chains.tracking) chains.link(row, sessionId)
+          return
+        }
+        entry = parsed
+      }
+    } catch {
+      markIncomplete()
+      return
+    }
+
+    const usage = entry.message?.usage
+    if (!usage) return
+    if (!entry.timestamp) {
+      markIncomplete()
+      return
+    }
+    const ts = new Date(entry.timestamp)
+    if (Number.isNaN(ts.getTime())) {
+      markIncomplete()
+      return
+    }
+    const iterations = usage.iterations ?? []
+    const messages = mainIterations(iterations)
+    const mainUsage = parseTokenUsage(usage, messages)
+    if (!mainUsage) return
+    // Auto-compaction can leave billed-looking advisor rows on a zeroed copy.
+    if (!hasAnyTokens(mainUsage) && messages.some(reportsTokens)) return
+
+    const msgId = entry.message?.id
+    const responseId = chains.block(
+      entry, sessionId, mainUsage.inputTokens,
+      mainUsage.cacheCreation5mTokens + mainUsage.cacheCreation1hTokens, mainUsage.cacheReadTokens,
+    )
+    const identity = {
+      date: `${ts.getFullYear()}-${String(ts.getMonth() + 1).padStart(2, '0')}-${String(ts.getDate()).padStart(2, '0')}`,
+      timestampMs: ts.getTime(),
+      sessionId, pathSession, responseId, fileOrder,
+      hasProvenance: Boolean(entry.sessionId || entry.uuid || entry.parentUuid),
+      requestId: entry.requestId, isSidechain: entry.isSidechain === true,
+    }
+    if (hasAnyTokens(mainUsage) || mainUsage.webSearchRequests) {
+      rows.push({
+        key: msgId && `message:${msgId}`,
+        ...mainUsage, ...identity, model: entry.message?.model ?? 'unknown', recordsCost: entry.costUSD != null,
+      })
+    }
+
+    // Each valid advisor is billed separately. Ordinary message iterations
+    // only describe the main response, including its cache durations.
+    let advisorOrdinal = 0
+    for (const iteration of iterations) {
+      if (iteration?.type !== 'advisor_message') continue
+      const model = iteration.model || entry.advisorModel
+      if (!model) {
+        markIncomplete()
+        continue
+      }
+      const advisorUsage = parseTokenUsage(iteration, mainIterations(iteration.iterations ?? []))
+      if (!advisorUsage) continue
+      const ordinal = advisorOrdinal++
+      if (!hasAnyTokens(advisorUsage) && !advisorUsage.webSearchRequests) continue
+      rows.push({
+        key: msgId && `advisor:${msgId}:${ordinal}`,
+        ...advisorUsage, ...identity, model, recordsCost: false,
+      })
+    }
+  }
+
+  function mainIterations(iterations: ((TokenUsage & { type?: string }) | null)[]) {
+    const messages: TokenUsage[] = []
+    for (const item of iterations) {
+      if (item === null || 'damaged' in item) markIncomplete()
+      if (item?.type === 'message') messages.push(item)
+    }
+    return messages
+  }
+
+  function reportsTokens(usage: TokenUsage): boolean {
+    return Boolean(
+      usage.input_tokens || usage.output_tokens || usage.cache_read_input_tokens ||
+      usage.cache_creation_input_tokens || usage.cache_creation?.ephemeral_5m_input_tokens ||
+      usage.cache_creation?.ephemeral_1h_input_tokens,
+    )
+  }
+
+  function parseTokenUsage(usage: TokenUsage, messages: TokenUsage[]): ParsedTokenUsage | null {
+    // On advisor turns the parent split can describe just the first iteration.
+    // Only sum splits if every main-model iteration has one (ccusage #2085).
+    let short = usage.cache_creation?.ephemeral_5m_input_tokens ?? 0
+    let long = usage.cache_creation?.ephemeral_1h_input_tokens ?? 0
+    const completeSplits = messages.length > 0 && messages.every((item) => item.cache_creation)
+    if (completeSplits) {
+      short = 0
+      long = 0
+      for (const item of messages) {
+        short += item.cache_creation?.ephemeral_5m_input_tokens ?? 0
+        long += item.cache_creation?.ephemeral_1h_input_tokens ?? 0
+      }
+    }
+
+    // The SDK pads translated GPT replies with zero TTLs even when the final
+    // usage delta reports writes. A present aggregate (including zero) is the
+    // count. The split only identifies the 1h share of that count.
+    const writes = usage.cache_creation_input_tokens ?? (short + long)
+    const cacheCreation1hTokens = Math.min(long, writes)
+    const inputTokens = usage.input_tokens ?? 0
+    const outputTokens = usage.output_tokens ?? 0
+    const cacheReadTokens = usage.cache_read_input_tokens ?? 0
+    if (!Number.isSafeInteger(writes + inputTokens + outputTokens + cacheReadTokens)) {
+      markIncomplete()
+      return null
+    }
+
+    let webSearchRequests = 0
+    if (usage.server_tool_use != null) {
+      const tools = serverToolUseSchema.safeParse(usage.server_tool_use)
+      if (tools.success) webSearchRequests = tools.data.web_search_requests ?? 0
+      else markIncomplete()
+    }
+
+    return {
+      inputTokens,
+      outputTokens,
+      cacheCreation5mTokens: writes - cacheCreation1hTokens,
+      cacheCreation1hTokens,
+      cacheReadTokens,
+      webSearchRequests,
+      // A zero-padded split supplies no duration information for real writes.
+      hasCacheSplit: short > 0 || long > 0,
+      speed: usage.speed === 'slow' || usage.speed === 'fast' ? usage.speed : undefined,
+      hasSpeedMetadata: usage.speed === 'slow' || usage.speed === 'fast' || usage.speed === 'standard',
+    }
+  }
+
+  function hasAnyTokens(usage: ParsedTokenUsage): boolean {
+    return (
+      usage.inputTokens !== 0 ||
+      usage.outputTokens !== 0 ||
+      usage.cacheCreation5mTokens !== 0 ||
+      usage.cacheCreation1hTokens !== 0 ||
+      usage.cacheReadTokens !== 0
+    )
+  }
 }
 
 /**

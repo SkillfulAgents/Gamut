@@ -130,13 +130,35 @@ describe('CCUsage date windows and transcript groups (#1794, #2376, #2431)', () 
   })
 
   it('keeps the readable totals and flags folders past the traversal limit', async () => {
-    const { read, loadStatus, streamed } = await logs({
+    const { files, read, loadStatus, streamed } = await logs({
       's.jsonl': [current],
       ['nested/'.repeat(16) + 'too-deep.jsonl']: [{ ...current, requestId: 'other' }],
     })
     expect(await read()).toMatchObject([{ inputTokens: 100, outputTokens: 25 }])
-    expect(streamed).toEqual(['logs/s.jsonl'])
+    // The restored transcript fits in the first read.
+    expect(vi.mocked(files.open).mock.calls.map(([path]) => path)).toEqual(['logs/s.jsonl'])
+    expect(streamed).toEqual([])
     expect(loadStatus.incomplete).toBe(true)
+  })
+
+  it.each(['append', 'short read'])('streams instead of trusting an inconsistent probe after a %s', async change => {
+    const { files, read, loadStatus, streamed } = await logs({
+      'a.jsonl': change === 'append' ? [old] : [old, current],
+    })
+    const path = 'logs/a.jsonl'
+    const open = vi.mocked(files.open).getMockImplementation()!
+    vi.mocked(files.open).mockImplementationOnce(async name => {
+      if (change === 'append') await files.append(name, JSON.stringify(current) + '\n')
+      const file = await open(name)
+      if (change === 'short read') {
+        const short = Buffer.from(JSON.stringify(old) + '\n')
+        vi.spyOn(file, 'readAt').mockResolvedValueOnce(short)
+      }
+      return file
+    })
+    expect(await read()).toMatchObject([{ inputTokens: 100, outputTokens: 25 }])
+    expect(streamed).toEqual([path])
+    expect(loadStatus.incomplete).toBe(false)
   })
 
   it('closes a failed probe and attempts the full read', async () => {

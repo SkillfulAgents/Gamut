@@ -68,6 +68,7 @@ export const transcriptProbeSchema = z.object({
 })
 
 export const usageEntrySchema = provenanceSchema.extend({
+  type: z.string().optional(),
   timestamp: z.iso.datetime({ offset: true }).optional(),
   version: z.string().regex(/^\d+\.\d+\.\d/).optional(),
   requestId: z.string().min(1).optional(),

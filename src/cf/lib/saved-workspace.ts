@@ -120,7 +120,7 @@ export class SavedWorkspace {
   /** A file, a folder's children, or null when neither exists. A link to a file reads as that file, at the link's path. */
   async entry(rel: string): Promise<StoredEntry | StoredEntry[] | null> {
     const file = rel ? await this.fileAt(rel) : null
-    if (file) return fileEntry(rel, file.object)
+    if (file) return { ...fileEntry(rel, file.object), version: file.object.version }
     const prefix = this.files + (rel ? `${rel}/` : '')
     const children: StoredEntry[] = []
     let exists = !rel
