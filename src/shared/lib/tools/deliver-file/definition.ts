@@ -19,8 +19,12 @@ function getSummary(input: unknown): string | null {
   return filePath ? getPathName(filePath) : null
 }
 
-/** The machine-readable line the container appends; see deliver-file-schema.ts. */
-const DELIVERED_LINE = /^Delivered: (\{.*\})$/m
+/**
+ * The machine-readable line the container appends; see deliver-file-schema.ts.
+ * Only the last line counts: a filename earlier in the text can contain a
+ * newline and a fake `Delivered:` line.
+ */
+const DELIVERED_LINE = /(?:^|\n)Delivered: (\{.*\})$/
 
 /**
  * Size from a transcript written before the `Delivered:` line existed, when the
