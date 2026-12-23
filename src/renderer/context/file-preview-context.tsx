@@ -119,7 +119,7 @@ class MarkdownDraft {
       this.client.setQueryData(revisionKey(this.apiPath), tag)
       this.update('saved')
     } catch (error) {
-      if (read !== this.pending && error instanceof HttpError && error.status === 413) return
+      if (!overwrite && read !== this.pending && error instanceof HttpError && error.status === 413) return
       this.error = error instanceof Error ? error : new Error('Failed to save the file')
     }
   }

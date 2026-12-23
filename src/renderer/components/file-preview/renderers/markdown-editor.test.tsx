@@ -241,7 +241,30 @@ it('saves a shortened file when the refusal of the longer one arrives late', asy
     await vi.advanceTimersByTimeAsync(0)
   })
   expect(request).toHaveBeenCalledTimes(3)
+  expect(request.mock.lastCall![1].body).toBe(text.replace('Hello', 'Short'))
   expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it('keeps unsaved typing and shows the notice when the file changes underneath it', async () => {
+  const request = vi.fn(async (_url: string, _init?: RequestInit) => new Response(text, { headers: { ETag: '"1"', 'X-File-Editable': '1' } }))
+  vi.stubGlobal('fetch', request)
+  function Drawer() {
+    const { reloadIfChanged } = useFilePreview()
+    return <><button onClick={() => reloadIfChanged(path, 'a', '"2"')}>Poll</button><Preview /></>
+  }
+  render(<QueryClientProvider client={new QueryClient()}><FilePreviewProvider><Drawer /></FilePreviewProvider></QueryClientProvider>)
+  const editor = await screen.findByRole('textbox', { name: 'Markdown editor' })
+  vi.useFakeTimers()
+  await act(async () => {
+    editor.querySelector('p:last-child')!.firstChild!.nodeValue = 'Mine'
+    fireEvent.input(editor)
+    await vi.advanceTimersByTimeAsync(0)
+  })
+  fireEvent.click(screen.getByText('Poll'))
+  await act(() => vi.advanceTimersByTimeAsync(700))
+  expect(screen.getByRole('alert')).toHaveTextContent('This file changed since you opened it')
+  expect(screen.getByRole('textbox', { name: 'Markdown editor' })).toHaveTextContent('Mine')
+  expect(request.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false)
 })
 
 it.each([
