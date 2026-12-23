@@ -3,9 +3,16 @@ import { apiFetch } from '@renderer/lib/api'
 import { uploadFileChunked, type UploadProgress } from '@renderer/lib/upload'
 import { downloadBlob } from '@renderer/lib/download'
 import { useQuery, useMutation, useQueryClient, type QueryClient } from '@tanstack/react-query'
+import { useNavigate } from '@tanstack/react-router'
+import { toast } from 'sonner'
+import { agentHomeDraftKey, useDraftsStore } from '@renderer/context/drafts-context'
+import { useStartOnboardingSession } from '@renderer/hooks/use-start-onboarding-session'
+import { completeAgentTemplateHandoff } from '@renderer/lib/agent-template-handoff'
 import { useAnalyticsTracking } from '@renderer/context/analytics-context'
+import { HttpError, readHttpError } from '@renderer/lib/http-error'
 import { useSkillsets } from '@renderer/hooks/use-skillsets'
 import { seedOwnerRole } from '@renderer/hooks/use-agents'
+import type { AgentPackageMode } from '@shared/lib/services/agent-package-import'
 import type { ApiAgentTemplateInstallResult, ApiDiscoverableAgent, ApiItemStatus } from '@shared/lib/types/api'
 import { AGENT_PACKAGE_EXTENSION } from '@shared/lib/utils/package-extensions'
 import {
@@ -227,6 +234,82 @@ export function useImportAgentTemplate() {
       seedOwnerRole(queryClient, result.slug)
       queryClient.invalidateQueries({ queryKey: ['agents'] })
       queryClient.invalidateQueries({ queryKey: ['my-agent-roles'] })
+    },
+  })
+}
+
+const DUPLICATE_UNCONFIRMED = 'The copy may have been created. Check the sidebar before trying again.'
+
+/** Duplicate an agent as Export's template or full agent. One toast follows it and ends in Open. */
+export function useDuplicateAgent(agentSlug: string, agentName: string) {
+  const queryClient = useQueryClient()
+  const { track } = useAnalyticsTracking()
+  const navigate = useNavigate()
+  const draftsStore = useDraftsStore()
+  const startOnboardingSession = useStartOnboardingSession()
+
+  return useMutation<
+    ApiAgentTemplateInstallResult,
+    Error,
+    AgentPackageMode,
+    string | number
+  >({
+    meta: { skipGlobalErrorToast: true },
+    mutationFn: async (mode) => {
+      const res = await apiFetch(`/api/agents/${encodeURIComponent(agentSlug)}/duplicate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode }),
+      })
+      if (!res.ok) throw await readHttpError(res, DUPLICATE_UNCONFIRMED)
+      return res.json()
+    },
+    onMutate: () => {
+      markHostExportBusy(queryClient)
+      return toast.loading(`Duplicating ${agentName}…`)
+    },
+    onSuccess: (copy, _variables, toastId) => {
+      track('agent_created', { source: 'duplicate', has_template_prompt: Boolean(copy.templatePrompt) })
+      seedOwnerRole(queryClient, copy.slug)
+      queryClient.invalidateQueries({ queryKey: ['agents'] })
+      queryClient.invalidateQueries({ queryKey: ['my-agent-roles'] })
+      toast.success(`${copy.name} is ready`, {
+        id: toastId,
+        duration: Infinity,
+        closeButton: true,
+        action: {
+          label: 'Open',
+          onClick: () => {
+            const openAgent = () => { void navigate({ to: '/agents/$slug', params: { slug: copy.displaySlug } }) }
+            // The copy was opened and typed in since: keep that draft.
+            if (draftsStore.get(agentHomeDraftKey(copy.slug))?.text) return openAgent()
+            void completeAgentTemplateHandoff({
+              draftsStore,
+              agentSlug: copy.slug,
+              hasOnboarding: copy.hasOnboarding,
+              templatePrompt: copy.templatePrompt,
+              onboardingFirstPrompt: copy.onboardingFirstPrompt,
+              openAgent,
+              startOnboardingSession,
+            })
+          },
+        },
+      })
+    },
+    onError: (error, _mode, toastId) => {
+      // The copy may exist even so.
+      queryClient.invalidateQueries({ queryKey: ['agents'] })
+      // Refused before it started (another export is running): nothing to check.
+      if (error instanceof HttpError && error.status === 409) {
+        toast.error(`Could not duplicate ${agentName}`, { id: toastId, description: error.message })
+        return
+      }
+      // A lost response or an unreadable error body says nothing about the copy, which may still land.
+      const description = error instanceof HttpError ? error.message : DUPLICATE_UNCONFIRMED
+      toast.error(`Duplicating ${agentName} did not finish`, { id: toastId, description, duration: Infinity, closeButton: true })
+    },
+    onSettled: () => {
+      settleHostExportStatus(queryClient)
     },
   })
 }
