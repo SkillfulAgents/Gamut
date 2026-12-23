@@ -84,6 +84,10 @@ The Worker uses Smart Placement (`placement` in `wrangler.jsonc`): once Cloudfla
 
 Each drive has a Durable Object (`src/cf/objects/cloudflare-drive.ts`) that serves the requests for its files: every agent's mount of it and its pages in the app. They share its listings, its limits and the order of its changes there, as they do in one process on desktop. The MCP drive tools, signed file links and health checks still run where they are asked for, and share nothing with it.
 
+A GitHub drive is a copy of a repository folder with edits waiting to be pushed, so all of it lives in its object (`src/cf/objects/cloudflare-github-drive.ts`): the copy is in the object's SQLite storage (`src/cf/lib/github-object-disk.ts`), and everything else, health checks and MCP tools included, reaches it by RPC. The storage also keeps which version each agent's mount read and sent, because an object can restart between an agent's read and its write. The sync pushes on its own timer; the object's alarm, 2.5 minutes after a change, pushes only what a restart left behind. Deleting the drive empties the object; a task tries again if the object cannot be reached.
+
+A folder up to 250 MB is downloaded at once. A larger one is listed at once, and each file comes from GitHub when it is first read and is kept, so a search through all of it costs one GitHub request per file: select a subfolder for that. The same happens to a folder whose download twice took the object down. More than 60,000 files and folders are refused with a message, because the object keeps the list of them in memory.
+
 ## Cost
 
 - The org's task manager object stays awake, because it holds the chat and webhook connections.
