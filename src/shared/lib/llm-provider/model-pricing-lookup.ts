@@ -1,44 +1,57 @@
 import MODEL_PRICING from '../services/model-pricing.json'
 import { modelPricingCandidates } from './model-pricing-ids'
+import { modelPricingTableSchema, type PricingEntry, type RateCard, type SpeedMultipliers } from './model-pricing-schema'
 
-interface SpeedMultipliers {
-  slow?: number
-  fast?: number
+const PRICING = modelPricingTableSchema.parse(MODEL_PRICING)
+
+// CCUsage v20.1.4 lists these deployments at exactly the base model's
+// fast rate in all four buckets. A suffix alone is insufficient evidence,
+// e.g. kimi-k3-fast has a different price from Platform's fast Kimi K3.
+const FAST_DEPLOYMENTS = new Set([
+  'gpt-5.4', 'gpt-5.5', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna',
+  'gpt-6-astra', 'gpt-6-luna', 'gpt-6-sol', 'gpt-6.1-sol', 'gpt-6.1-terra',
+  'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.3-astra', 'grok-4.7',
+  'claude-opus-4-8', 'claude-opus-5', 'claude-opus-5-5', 'claude-fable-5-2',
+])
+
+/** Only used as a fallback for a runtime name without its own card. */
+export function fastDeploymentBase(id: string): string | undefined {
+  for (const candidate of modelPricingCandidates(id)) {
+    if (!candidate.endsWith('-fast')) continue
+    const base = candidate.slice(0, -5)
+    if (FAST_DEPLOYMENTS.has(base)) return base
+  }
 }
 
-interface PricingRates {
-  input: number
-  output: number
-  cacheCreation: number
-  cacheCreation1h?: number
-  cacheRead: number
+/** A transcript's id is arbitrary text, and `constructor` is not a rate card. */
+export function builtinPricingId(id: string): string | undefined {
+  return modelPricingCandidates(id).find((candidate) => Object.hasOwn(PRICING, candidate))
 }
 
-interface HistoricalPricingRates extends PricingRates {
-  /** This rate card applies strictly before this ISO-8601 instant. */
-  before: string
-}
-
-interface PricingEntry extends PricingRates {
-  speedMultipliers?: SpeedMultipliers
-  historicalRates?: HistoricalPricingRates[]
-}
-
-const PRICING = MODEL_PRICING as Record<string, PricingEntry>
-
-/** The static card for an id or any of its aliases. hasOwn: ids are arbitrary text. */
-function staticEntry(id: string): PricingEntry | undefined {
-  const key = modelPricingCandidates(id).find((candidate) => Object.hasOwn(PRICING, candidate))
+export function builtinRateCard(id: string): PricingEntry | undefined {
+  const key = builtinPricingId(id)
   return key === undefined ? undefined : PRICING[key]
 }
 
-function effectiveRates(entry: PricingEntry, now: number): PricingRates {
-  const historical = entry.historicalRates
-    ?.map((rates) => ({ rates, cutoff: Date.parse(rates.before) }))
-    .filter(({ cutoff }) => Number.isFinite(cutoff) && now < cutoff)
-    .sort((a, b) => a.cutoff - b.cutoff)[0]?.rates
+export function ratesForTimestamp(pricing: PricingEntry, timestampMs?: number): RateCard {
+  if (timestampMs === undefined || !Number.isFinite(timestampMs)) return pricing
 
-  return historical ?? entry
+  let selected: { cutoffMs: number; rates: RateCard } | undefined
+  for (const historical of pricing.historicalRates ?? []) {
+    const cutoffMs = Date.parse(historical.before)
+    // With multiple historical eras, the earliest cutoff after the row is the
+    // applicable one: <2025 chooses the <2025 card, not a later <2026 card.
+    if (
+      Number.isFinite(cutoffMs) &&
+      timestampMs < cutoffMs &&
+      (selected === undefined || cutoffMs < selected.cutoffMs)
+    ) {
+      selected = { cutoffMs, rates: historical }
+    }
+  }
+  if (!selected) return pricing
+  // Historical cards inherit served tiers unless the multiplier also changed.
+  return { speedMultipliers: pricing.speedMultipliers, ...selected.rates }
 }
 
 interface TokenRates {
@@ -58,17 +71,13 @@ interface TokenRates {
  * same way makes it a real override.
  */
 export function restatesBuiltinRate(id: string, rates: TokenRates): boolean {
-  const entry = staticEntry(id)
+  const entry = builtinRateCard(id)
   if (!entry) return false
-  if (
-    rates.speedMultipliers &&
-    (rates.speedMultipliers.slow !== entry.speedMultipliers?.slow ||
-      rates.speedMultipliers.fast !== entry.speedMultipliers?.fast)
-  ) {
-    return false
-  }
   return [entry, ...(entry.historicalRates ?? [])].some(
     (card) =>
+      (!rates.speedMultipliers ||
+        (rates.speedMultipliers.slow === (card.speedMultipliers ?? entry.speedMultipliers)?.slow &&
+          rates.speedMultipliers.fast === (card.speedMultipliers ?? entry.speedMultipliers)?.fast)) &&
       rates.inputPerMtok === card.input &&
       rates.outputPerMtok === card.output &&
       (rates.cacheCreationPerMtok ?? card.cacheCreation) === card.cacheCreation &&
@@ -98,9 +107,9 @@ export function pricingFor(
       speedMultipliers?: SpeedMultipliers
     }
   | undefined {
-  const entry = staticEntry(id)
+  const entry = builtinRateCard(id)
   if (!entry) return undefined
-  const rates = effectiveRates(entry, at.getTime())
+  const rates = ratesForTimestamp(entry, at.getTime())
   return {
     inputPerMtok: rates.input,
     outputPerMtok: rates.output,
@@ -109,6 +118,6 @@ export function pricingFor(
       ? { cacheCreation1hPerMtok: rates.cacheCreation1h }
       : {}),
     cacheReadPerMtok: rates.cacheRead,
-    ...(entry.speedMultipliers ? { speedMultipliers: entry.speedMultipliers } : {}),
+    ...(rates.speedMultipliers ? { speedMultipliers: rates.speedMultipliers } : {}),
   }
 }

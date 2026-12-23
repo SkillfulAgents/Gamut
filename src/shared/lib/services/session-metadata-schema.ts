@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { invokedSessionSchema } from './x-agent/invoked-session-schema'
 import type { SessionMetadata } from '@shared/lib/types/agent'
 import { savedContextSchema } from '@shared/lib/container/context-breakdown-schema'
+import { hourlyCacheMessageIdSchema } from './usage-transcript-schema'
 
 /**
  * Zod schema for what the app keeps about a session, validated wherever it
@@ -104,6 +105,7 @@ export const sessionMetadataSchema = z
     model: z.string().optional(),
     llmProviderId: z.string().nullish(),
     errorProviders: z.record(z.string(), z.string()).optional(),
+    platformHourlyCacheIds: z.array(hourlyCacheMessageIdSchema).optional().catch(undefined),
     invokedSessions: z.array(invokedSessionSchema).optional(),
     invokedByAgentSlug: z.string().optional(),
     // Started through the MCP server: who, and through which client.

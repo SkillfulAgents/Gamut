@@ -995,7 +995,7 @@ const PLATFORM_EXTRA_MODELS: ModelDefinition[] = [
   ...MUSE_SPARK_MODELS,
   ...MUSE_EMBER_MODELS,
   {
-    // Bare id matches the platform proxy's glm-5.3-flash → cloudflare route.
+    // Bare id matches the Platform proxy's Fireworks chat route.
     id: 'glm-5.3-flash',
     label: 'GLM-5.3 Flash',
     blurb: 'Z.AI GLM, served via Platform',
@@ -1010,8 +1010,6 @@ const PLATFORM_EXTRA_MODELS: ModelDefinition[] = [
     supportsWebFetch: false,
     supportsImageInput: true,
     contextWindow: 1_048_576,
-    // Cloudflare Workers AI list rates (2026-08-26). Cache write is unpublished,
-    // so cacheCreation mirrors input — same convention as Fireworks/Meta.
     pricing: pricingFor('glm-5.3-flash'),
   },
   {

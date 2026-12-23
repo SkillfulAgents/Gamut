@@ -31,6 +31,7 @@ import { parseBackgroundTasksChanged } from '@shared/lib/container/background-ta
 import { parseCommandLifecycle } from '@shared/lib/container/command-lifecycle'
 import { mergeCanonicalSlashCommands } from '@shared/lib/container/slash-commands'
 import { slashCommandListSchema } from '@shared/lib/services/session-metadata-schema'
+import { hourlyCacheMessageId } from '@shared/lib/services/usage-transcript-schema'
 import { credentialSource } from '@shared/lib/llm-provider/connection-runtime'
 import { getActiveLlmProvider, getLlmProvider } from '@shared/lib/llm-provider'
 import type { ProviderErrorPresentation } from '@shared/lib/llm-provider/error-presentation'
@@ -41,7 +42,7 @@ import { parseUserTags } from '@shared/lib/utils/mentions'
 import { stripMarkdownPreview } from '@shared/lib/markdown-preview'
 import type { SubagentCapture } from '@shared/lib/container/subagent-capture'
 import { appendInformationalEntry } from '@shared/lib/services/session-transcript-append'
-import { finalizeAutomationStatus, recordErrorProvider } from '@shared/lib/services/session-service'
+import { finalizeAutomationStatus, recordErrorProvider, recordPlatformHourlyCacheWrite } from '@shared/lib/services/session-service'
 import {
   recordProvisionalSessionActivity,
   recordSessionActivity,
@@ -1104,6 +1105,18 @@ export class LiveSession {
     // A workflow's real run id arrives only in its tool result, the next
     // message after its task_started.
     this.background.wireWorkflowFromToolResult(content)
+
+    // Capture the provider before dispatching both main and subagent frames.
+    // A replay may run under a later connection, so it cannot establish this.
+    if (content.type === 'assistant' && !content.replayed && !content.error &&
+        this.ctx.modelRuntime()?.provider === 'platform') {
+      const messageId = hourlyCacheMessageId(content.message)
+      if (messageId) {
+        background(recordPlatformHourlyCacheWrite(this.ctx.store, this.ctx.sessionId, messageId), {
+          name: 'live-session.record-platform-hourly-cache',
+        })
+      }
+    }
 
     // A subagent's frames don't touch the main stream's state, but its task
     // lifecycle frames describe a launch the main stream tracks.

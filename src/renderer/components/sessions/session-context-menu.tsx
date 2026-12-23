@@ -322,10 +322,12 @@ export function SessionContextMenu({
               <span className="col-span-2 text-muted-foreground">Usage unavailable</span>
             ) : (
               <>
-                <span className="text-muted-foreground">Cost</span>
+                <span className="text-muted-foreground">
+                  {usage.totals.priceMissing && usage.totals.totalCost > 0 ? 'Partial estimate' : 'Estimated cost'}
+                </span>
                 <span className="text-right tabular-nums text-muted-foreground">
-                  {usage.totals.priceMissing
-                    ? 'Model price missing'
+                  {usage.totals.priceMissing && usage.totals.totalCost === 0
+                    ? 'Price unavailable'
                     : formatCost(usage.totals.totalCost)}
                 </span>
                 <span className="text-muted-foreground">Tokens</span>

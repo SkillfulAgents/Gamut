@@ -510,11 +510,13 @@ describe('createAgentRegistry', () => {
 
     it('usage.daily reads every transcript the CLI wrote for this agent', async () => {
       const actor = createAgentRegistry(fake.deps).get('a')
-      await actor.usage.daily({ since: '2026-09-01' })
+      await expect(actor.usage.daily({ since: '20260901' })).resolves.toEqual({ daily: [], incomplete: false })
       expect(fake.loadDailyUsageData).toHaveBeenCalledWith({
         files: actor.files,
         dir: '.claude/projects/-workspace',
-        since: '2026-09-01',
+        since: '20260901',
+        loadStatus: { incomplete: false },
+        loadUsageMetadata: expect.any(Function),
       })
     })
 
@@ -539,6 +541,24 @@ describe('createAgentRegistry', () => {
       expect(fake.loadSessionUsageTotals).toHaveBeenCalledWith({
         files: actor.files,
         transcript: '.claude/projects/-workspace/s1.jsonl',
+        loadUsageMetadata: expect.any(Function),
+      })
+    })
+
+    it('looks up Platform cache writes for the requested session or the whole agent', async () => {
+      indexStorage.use = createInMemorySessionIndexStorage
+      const actor = createAgentRegistry(fake.deps).get('a') as LocalAgentActor
+      await actor.store.index.update('s1', () => ({ platformHourlyCacheIds: ['msg-1'] }))
+      await actor.store.index.update('s2', () => ({ platformHourlyCacheIds: ['msg-2'] }))
+      await actor.store.index.update('s3', () => ({ name: 'No hourly writes' }))
+
+      await actor.sessions.usage('s1')
+      await actor.usage.daily()
+      const session = fake.loadSessionUsageTotals.mock.calls[0][0]
+      const daily = fake.loadDailyUsageData.mock.calls[0][0]
+      expect(await session.loadUsageMetadata?.()).toEqual({ s1: { platformHourlyCacheIds: ['msg-1'] } })
+      expect(await daily.loadUsageMetadata?.()).toMatchObject({
+        s1: { platformHourlyCacheIds: ['msg-1'] }, s2: { platformHourlyCacheIds: ['msg-2'] },
       })
     })
 

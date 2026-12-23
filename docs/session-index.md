@@ -36,6 +36,12 @@ A transcript the listing lacks is confirmed gone by its own stat before its entr
 
 A directory's mtime cannot tell two changes in one tick of the filesystem's clock apart, and a network filesystem can tick as slowly as once a second. So an mtime is trusted to mean "unchanged" only once the directory has been listed a whole tick (`DIRECTORY_TICK_MS`) after that mtime was first seen, or when it was already long past by then; until that, every read lists the directory again (a listing, no stats). That is what catches a transcript removed by hand a moment after a listing. Independently, activity recorded for a transcript the index has not seen makes the next read list the directory again, whatever its mtime says (`index.lookAgain()`).
 
+## Cache-write pricing
+
+Claude and Gamut Platform can report identical one-hour cache writes but charge different rates. The live session saves the API message ID in `platformHourlyCacheIds` only for Platform responses that report these writes. It ignores replayed frames and stores each ID once across repeated content blocks. The IDs belong to the session that incurred the charge. They survive provider changes and a full export. A fork starts with its own set.
+
+A usage read consults the index for one-hour writes or a mismatch between a file's owning session and the session recorded inside it. The latter can happen when a fork copies subagent files verbatim. The loader checks `forkedFromSessionId` before excluding a copied file's charges, so renamed imports still count. See the [calculation audit](ccusage-calculation-audit.md).
+
 ## Last activity
 
 A session's last activity is **not** its transcript's mtime after the first sighting. Every transcript write the host knows of goes through `recordSessionActivity()` (`services/session-activity.ts`): a message sent, a stream frame received, an append, a rewrite. The index stores those behind the caller, and every read stores what is recorded first, so a read never answers with less than was recorded. A new place that writes a transcript must record it, or the session will not move up the list.

@@ -11,6 +11,7 @@ vi.mock('../config/settings', () => ({
 
 import { calculateCost, loadDailyUsageData, loadSessionUsageTotals } from './usage-service'
 import { LocalFileOps } from '@shared/lib/agent-actor/local-file-ops'
+import { isCcusage2013, referenceTotals } from './testing/ccusage-reference'
 
 /** A fixture's Claude directory as a workspace: the usage loaders read through file operations. */
 function dailyOptions(claudePath: string) {
@@ -67,6 +68,40 @@ function assistantEntry(options: {
 describe('CCUsage post-v15.2 calculation regressions', () => {
   beforeEach(() => {
     settingsMock.mockReturnValue({ llmProvider: 'anthropic' })
+  })
+
+  it('respects a price set for a fast deployment and a base override without stacking premiums', async () => {
+    const base = { inputPerMtok: 3, outputPerMtok: 10, speedMultipliers: { fast: 4 } }
+    settingsMock.mockReturnValue({ modelPricing: { 'gpt-5.5': base } })
+    expect(await calculateCost('gpt-5.5-fast', 1_000, 0, 0, 0)).toBeCloseTo(0.012, 10)
+    settingsMock.mockReturnValue({ modelPricing: {
+      'gpt-5.5': base, 'gpt-5.5-fast': { inputPerMtok: 8, outputPerMtok: 30 },
+    } })
+    expect(await calculateCost('gpt-5.5-fast', 1_000, 0, 0, 0)).toBeCloseTo(0.008, 10)
+    const row = assistantEntry({
+      id: 'm', model: 'gpt-5.5-fast', usage: { speed: 'fast', input_tokens: 1_000, output_tokens: 0 },
+    })
+    await withTranscript([row], async ({ sessionPath }) => {
+      expect(await loadSessionUsageTotals(sessionOptions(sessionPath))).toMatchObject({
+        totalTokens: 1_000, totalCost: 0.008, priceMissing: false,
+      })
+    })
+  })
+
+  it('keeps an explicit one-hour rate on a model that normally has one write price', async () => {
+    const model = 'gemini-4-carbon'
+    settingsMock.mockReturnValue({ modelPricing: {
+      [model]: { inputPerMtok: 4, outputPerMtok: 20, cacheCreation1hPerMtok: 7 },
+    } })
+    const entry = assistantEntry({ id: 'hourly', model, usage: {
+      cache_creation_input_tokens: 200, cache_creation: { ephemeral_1h_input_tokens: 150 },
+    } })
+    await withTranscript([entry], async ({ sessionPath }) => {
+      const total = await loadSessionUsageTotals({
+        ...sessionOptions(sessionPath), loadUsageMetadata: async () => ({ session: { platformHourlyCacheIds: ['hourly'] } }),
+      })
+      expect(total.totalCost).toBeCloseTo((50 * 4 + 150 * 7) / 1e6, 10)
+    })
   })
 
   it('uses the richer total-usage snapshot when output token counts tie (ccusage #984)', async () => {
@@ -232,15 +267,15 @@ describe('CCUsage post-v15.2 calculation regressions', () => {
     },
   )
 
-  it('uses nested cache durations and bills 1h writes at 2x input (ccusage #1221)', async () => {
+  it('uses the flat write total and the nested 1h share (ccusage #1221, #2726)', async () => {
     const entries = [
       assistantEntry({
         id: 'msg-cache-duration',
         usage: {
           input_tokens: 0,
           output_tokens: 0,
-          // Deliberate sentinel from the upstream regression: nested duration
-          // buckets are authoritative when present, rather than this flat total.
+          // The split can describe only part of the request. The remaining
+          // writes are billed at the regular write rate.
           cache_creation_input_tokens: 999,
           cache_read_input_tokens: 30,
           cache_creation: {
@@ -253,8 +288,150 @@ describe('CCUsage post-v15.2 calculation regressions', () => {
 
     await withTranscript(entries, async ({ sessionPath }) => {
       await expect(loadSessionUsageTotals({ ...sessionOptions(sessionPath) })).resolves.toMatchObject({
-        totalTokens: 60,
-        totalCost: 0.0001665,
+        totalTokens: 1_029,
+        totalCost: (979 * 3.75 + 20 * 6 + 30 * 0.3) / 1_000_000,
+      })
+    })
+  })
+
+  it.each([
+    [0, 0, 7_765],
+    [40, 30, 50],
+    [undefined, 30, 50],
+    [null, 30, 50],
+    [80, 30, 50],
+  ] as const)('bounds 1h cache writes by the reported total %s (ccusage #2726)', async (total, short, long) => {
+    const entry = assistantEntry({
+      id: 'msg-bounded',
+      usage: {
+        cache_creation_input_tokens: total,
+        cache_creation: { ephemeral_5m_input_tokens: short, ephemeral_1h_input_tokens: long },
+      },
+    })
+    await withTranscript([entry], async ({ sessionPath }) => {
+      const count = total ?? short + long
+      const oneHour = Math.min(count, long)
+      await expect(loadSessionUsageTotals(sessionOptions(sessionPath))).resolves.toMatchObject({
+        totalTokens: count,
+        totalCost: ((count - oneHour) * 3.75 + oneHour * 6) / 1_000_000,
+        usageIncomplete: false,
+      })
+    })
+  })
+
+  it('keeps billed tokens when the Messages API sends null cache and delta fields', async () => {
+    const row = assistantEntry({
+      id: 'no-cache',
+      usage: {
+        input_tokens: null, output_tokens: 15, cache_creation_input_tokens: null,
+        cache_read_input_tokens: null, cache_creation: null, server_tool_use: null,
+      },
+    })
+    await withTranscript([row], async ({ sessionPath }) => {
+      await expect(loadSessionUsageTotals(sessionOptions(sessionPath))).resolves.toEqual({
+        totalTokens: 15, totalCost: 15 * 15 / 1_000_000, priceMissing: false, usageIncomplete: false,
+      })
+    })
+  })
+
+  it('prices only identified Platform writes at the flat rate, even after switching providers', async () => {
+    // Live Haiku 5.5 usage with an explicit 1h TTL. Native Claude and the
+    // proxy send the same duration fields, but price them differently.
+    const model = 'claude-haiku-5-5'
+    const usage = {
+      input_tokens: 22, output_tokens: 4, cache_creation_input_tokens: 6_850,
+      cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 6_850 },
+    }
+    const rows = ['platform', 'direct'].map((id) => assistantEntry({
+      id, model, usage, timestamp: '2026-12-23T12:00:00Z',
+    }))
+    const loadUsageMetadata = vi.fn(async () => ({ session: { platformHourlyCacheIds: ['platform'] } }))
+    await withTranscript(rows, async ({ claudePath, sessionPath }) => {
+      const [day] = await loadDailyUsageData({ ...dailyOptions(claudePath), loadUsageMetadata })
+      expect(day.cacheCreationTokens).toBe(13_700)
+      expect(day.totalCost).toBeCloseTo(0.00086045 + 0.0013742, 10)
+      settingsMock.mockReturnValue({ llmProvider: 'platform' })
+      await expect(loadSessionUsageTotals({ ...sessionOptions(sessionPath), loadUsageMetadata }))
+        .resolves.toMatchObject({ totalCost: day.totalCost, totalTokens: 13_752, usageIncomplete: false })
+      expect(loadUsageMetadata).toHaveBeenCalledTimes(2)
+      await expect(loadSessionUsageTotals({
+        ...sessionOptions(sessionPath), loadUsageMetadata: async () => { throw new Error('unavailable') },
+      })).resolves.toMatchObject({ totalTokens: 13_752, usageIncomplete: true })
+
+      settingsMock.mockReturnValue({
+        modelPricing: { [model]: { inputPerMtok: 1, outputPerMtok: 5, cacheCreation1hPerMtok: 0 } },
+      })
+      await expect(loadSessionUsageTotals({ ...sessionOptions(sessionPath), loadUsageMetadata }))
+        .resolves.toMatchObject({ totalCost: 2 * (22 + 4 * 5) / 1_000_000, totalTokens: 13_752 })
+    })
+  })
+
+  it('avoids a session index read for ordinary cache writes', async () => {
+    const loadUsageMetadata = vi.fn(async () => ({}))
+    const row = assistantEntry({ id: 'ordinary', usage: { cache_creation_input_tokens: 100 } })
+    await withTranscript([row], async ({ sessionPath }) => {
+      await loadSessionUsageTotals({ ...sessionOptions(sessionPath), loadUsageMetadata })
+      expect(loadUsageMetadata).not.toHaveBeenCalled()
+    })
+  })
+
+  it('sums complete main iteration splits without adding the advisor to its parent (#2085)', async () => {
+    const entry = assistantEntry({
+      id: 'msg-iterations',
+      usage: {
+        input_tokens: 4,
+        cache_creation_input_tokens: 12_323,
+        cache_creation: { ephemeral_5m_input_tokens: 1_181 },
+        iterations: [
+          { type: 'message', input_tokens: 2, cache_creation: { ephemeral_5m_input_tokens: 1_181 } },
+          { type: 'advisor_message', model: 'claude-opus-5', cache_creation: { ephemeral_1h_input_tokens: 999 } },
+          { type: 'message', input_tokens: 2, cache_creation: { ephemeral_1h_input_tokens: 11_142 } },
+        ],
+      },
+    })
+    await withTranscript([entry], async ({ sessionPath }) => {
+      await expect(loadSessionUsageTotals(sessionOptions(sessionPath))).resolves.toMatchObject({
+        totalTokens: 4 + 12_323 + 999,
+        totalCost: (4 * 3 + 1_181 * 3.75 + 11_142 * 6 + 999 * 10) / 1_000_000,
+      })
+    })
+  })
+
+  it('falls back to the parent split when a message iteration lacks its split', async () => {
+    const entry = assistantEntry({
+      id: 'msg-incomplete-split',
+      usage: {
+        cache_creation_input_tokens: 100,
+        cache_creation: { ephemeral_1h_input_tokens: 10 },
+        iterations: [
+          { type: 'message', model: null, cache_creation: { ephemeral_1h_input_tokens: 80 } },
+          { type: 'message', cache_creation_input_tokens: 20 },
+        ],
+      },
+    })
+    await withTranscript([entry], async ({ sessionPath }) => {
+      await expect(loadSessionUsageTotals(sessionOptions(sessionPath))).resolves.toMatchObject({
+        totalTokens: 100,
+        totalCost: (90 * 3.75 + 10 * 6) / 1_000_000,
+      })
+    })
+  })
+
+  it('does not charge the stale split or advisor on a zeroed compaction copy (#2726)', async () => {
+    const entry = assistantEntry({
+      id: 'msg-compact',
+      usage: {
+        input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0,
+        cache_creation: { ephemeral_1h_input_tokens: 7_765 },
+        iterations: [
+          { type: 'message', cache_creation: { ephemeral_1h_input_tokens: 7_765 } },
+          { type: 'advisor_message', model: 'claude-opus-5', input_tokens: 100_000 },
+        ],
+      },
+    })
+    await withTranscript([entry], async ({ sessionPath }) => {
+      await expect(loadSessionUsageTotals(sessionOptions(sessionPath))).resolves.toMatchObject({
+        totalTokens: 0, totalCost: 0, usageIncomplete: false,
       })
     })
   })
@@ -305,8 +482,14 @@ describe('CCUsage post-v15.2 calculation regressions', () => {
       expect(day).toMatchObject({
         inputTokens: 159_421,
         outputTokens: 8_296,
-        totalCost: (2 * 3 + 491 * 15 + 7853 * 3.75 + 200000 * 0.3 + 26584 * 0.6 + 159419 * 15 + 7805 * 75) / 1_000_000,
+        // ccusage 20.1.4 --mode calculate. Sonnet crossed 200K. The
+        // independent Opus advisor did not. The parent's costUSD is stale.
+        totalCost: 3.1825674,
       })
+      expect(day.modelBreakdowns).toEqual(expect.arrayContaining([
+        expect.objectContaining({ modelName: 'claude-sonnet-4-20250514', cost: 0.2059074 }),
+        expect.objectContaining({ modelName: 'claude-opus-4-20250514', cost: 2.97666 }),
+      ]))
       expect(day.modelBreakdowns.map(({ modelName }) => modelName).sort()).toEqual([
         'claude-opus-4-20250514',
         'claude-sonnet-4-20250514',
@@ -332,23 +515,22 @@ describe('CCUsage post-v15.2 calculation regressions', () => {
     })
   })
 
-  it('applies marginal >200K rates to historical Claude 1M-context usage (ccusage #651)', async () => {
-    const expected =
-      (200_000 * 3 + 100_000 * 6 +
-        200_000 * 15 + 50_000 * 22.5 +
-        200_000 * 3.75 + 100_000 * 7.5 +
-        200_000 * 0.3 + 50_000 * 0.6) /
-      1_000_000
-
-    expect(
-      await calculateCost('claude-4-sonnet-20250514', 300_000, 250_000, 300_000, 250_000),
-    ).toBeCloseTo(expected, 9)
+  it.each([
+    'claude-4-sonnet-20250514', 'claude-sonnet-4-20250514', 'claude-sonnet-4',
+    'claude-sonnet-4-5', 'claude-sonnet-4-5-20250929', 'claude-sonnet-4-5@20250929',
+    'anthropic.claude-sonnet-4-5-20250929-v1:0', 'claude-sonnet-4-5-20250929-thinking',
+  ])('prices the entire %s request above 200K prompt tokens (ccusage #2235)', async (model) => {
+    const before = (3 * 3 + 1_000 * 15 + 100_000 * 3.75 + 99_997 * 0.3) / 1e6
+    const after = (3 * 6 + 1_000 * 22.5 + 100_001 * 7.5 + 99_997 * 0.6) / 1e6
+    expect(await calculateCost(model, 3, 1_000, 100_000, 99_997)).toBeCloseTo(before, 10)
+    expect(await calculateCost(model, 3, 1_000, 100_001, 99_997)).toBeCloseTo(after, 10)
+    expect(await calculateCost(model, 300_000, 1_000, 0, 0)).toBeCloseTo(1.8225, 10)
   })
 
-  it('applies marginal >200K rates independently to nested 1h cache writes', async () => {
+  it('applies the 200K tier to every nested hourly write', async () => {
     const entries = [
       assistantEntry({
-        id: 'msg-marginal-1h-cache',
+        id: 'msg-long-1h-cache',
         model: 'claude-4-sonnet-20250514',
         usage: {
           input_tokens: 0,
@@ -367,9 +549,39 @@ describe('CCUsage post-v15.2 calculation regressions', () => {
         loadSessionUsageTotals({ ...sessionOptions(sessionPath) }),
       ).resolves.toMatchObject({
         totalTokens: 300_000,
-        // 200K at $6/M plus the remaining 100K at $12/M.
-        totalCost: 2.4,
+        totalCost: 3.6,
       })
+    })
+  })
+
+  it.each([
+    ['claude-sonnet-4-6', 1.8225, 0.915],
+    ['anthropic/claude-sonnet-4.6', 1.8225, 0.915],
+    ['claude-opus-4-6', 3.0375, 1.525],
+    ['claude-opus-4-6-20260205', 3.0375, 1.525],
+    ['claude-opus-4-7', 1.525, 1.525],
+  ] as const)('ends the beta long-context premium at 1M GA on %s (#2451)', async (model, beta, ga) => {
+    const cutoff = Date.parse('2026-03-13T00:00:00Z')
+    expect(await calculateCost(model, 300_000, 1_000, 0, 0, cutoff - 1)).toBeCloseTo(beta, 10)
+    expect(await calculateCost(model, 300_000, 1_000, 0, 0, cutoff)).toBeCloseTo(ga, 10)
+  })
+
+  it.each([
+    ['standard', 10, 37.5, 12.5, 20, 1],
+    ['fast', 30, 150, 37.5, 60, 3],
+  ] as const)('prices pre-GA Opus 4.6 %s across both TTLs and the UTC cutoff (#2451)', async (
+    speed, fresh, output, short, long, read,
+  ) => {
+    const entry = assistantEntry({
+      id: 'msg-beta', model: 'claude-opus-4-6', timestamp: '2026-03-13T01:59:59.999+02:00',
+      usage: {
+        speed, input_tokens: 3, output_tokens: 1_000, cache_read_input_tokens: 98,
+        cache_creation: { ephemeral_5m_input_tokens: 100_000, ephemeral_1h_input_tokens: 99_900 },
+      },
+    })
+    await withTranscript([entry], async ({ sessionPath }) => {
+      const total = await loadSessionUsageTotals(sessionOptions(sessionPath))
+      expect(total.totalCost).toBeCloseTo((3 * fresh + 1_000 * output + 100_000 * short + 99_900 * long + 98 * read) / 1e6, 10)
     })
   })
 
@@ -381,7 +593,204 @@ describe('CCUsage post-v15.2 calculation regressions', () => {
     )
   })
 
-  it('counts nested 1h cache writes in a whole-request context cliff and prices the 1h bucket', async () => {
+  // Usage fields reproduced through the Platform Messages endpoint and Agent
+  // SDK 0.3.356. The SDK supplies zero TTLs for vendors without a TTL split.
+  it('counts GPT cache writes in both the billed prompt and the daily and session token counts', async () => {
+    const row = assistantEntry({
+      id: 'msg-luna',
+      model: 'gpt-6-luna',
+      timestamp: '2026-12-23T12:00:00Z',
+      usage: {
+        input_tokens: 3, output_tokens: 32,
+        cache_creation_input_tokens: 293_027, cache_read_input_tokens: 0,
+        cache_creation: { ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 0 },
+        server_tool_use: { web_search_requests: 0, web_fetch_requests: 0 },
+        iterations: [], speed: 'standard',
+      },
+    })
+    await withTranscript([row, row], async ({ claudePath, sessionPath }) => {
+      // CCUsage 20.1.3 reproduces the loss. The same record is fixed
+      // upstream in 20.1.4. Our expectations never depend on the runner.
+      expect(await referenceTotals([row, row])).toEqual(isCcusage2013
+        ? { tokens: 35, cost: expect.closeTo(0.0000163, 10) }
+        : { tokens: 293_062, cost: expect.closeTo(0.07328135, 10) })
+      const [day] = await loadDailyUsageData(dailyOptions(claudePath))
+      expect(day).toMatchObject({
+        inputTokens: 3, cacheCreationTokens: 293_027, outputTokens: 32,
+        totalCost: 0.07328135,
+        modelBreakdowns: [{ modelName: 'gpt-6-luna', cacheCreationTokens: 293_027, cost: 0.07328135 }],
+      })
+      await expect(loadSessionUsageTotals(sessionOptions(sessionPath))).resolves.toEqual({
+        totalTokens: 293_062, totalCost: 0.07328135, usageIncomplete: false, priceMissing: false,
+      })
+    })
+  })
+
+  it.each([
+    ['gpt-6.1-terra', 4_147, 50, 4_460, 0, 1, (4_147 + 50 * 5 + 4_460 * 1.25) * 2 / 1_000_000 + 0.01],
+    ['grok-4.7', 5_588, 189, 0, 4_352, 2, (5_588 * 2 + 189 * 6 + 4_352 * 0.5) * 2 / 1_000_000 + 0.01],
+    ['claude-opus-5-5', 1, 2, 0, 0, 3, (4 + 2 * 20) * 2 / 1_000_000 + 0.03],
+  ] as const)('prices reported %s hosted searches once, outside token multipliers', async (model, input, output, writes, reads, searches, cost) => {
+    const usage = {
+      input_tokens: input, output_tokens: output,
+      cache_creation_input_tokens: writes, cache_read_input_tokens: reads,
+      cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 0 },
+      speed: 'fast',
+    }
+    const response = { id: 'msg-search', model, timestamp: '2026-12-23T12:00:00Z' }
+    const row = assistantEntry({
+      ...response,
+      usage: { ...usage, server_tool_use: { web_search_requests: searches, web_fetch_requests: 5 } },
+    })
+    const partial = assistantEntry({ ...response, usage })
+    await withTranscript([partial, row, row], async ({ sessionPath }) => {
+      const totals = await loadSessionUsageTotals(sessionOptions(sessionPath))
+      expect(totals.totalCost).toBeCloseTo(cost, 10)
+      expect(totals.totalTokens).toBe(input + output + writes + reads)
+    })
+  })
+
+  it('retains valid token charges when a search count is malformed and flags the gap', async () => {
+    const row = assistantEntry({
+      id: 'bad-search', model: 'gpt-6-sol',
+      usage: { input_tokens: 100, server_tool_use: { web_search_requests: -10 } },
+    })
+    await withTranscript([row], async ({ sessionPath }) => {
+      await expect(loadSessionUsageTotals(sessionOptions(sessionPath))).resolves.toMatchObject({
+        totalTokens: 100, totalCost: 0.0002, usageIncomplete: true,
+      })
+    })
+  })
+
+  it('never invents a web search price for an unsupported model', async () => {
+    const row = assistantEntry({
+      id: 'no-hosted-search', model: 'gemini-4-hydrogen',
+      usage: { input_tokens: 1_000, server_tool_use: { web_search_requests: 9 } },
+    })
+    await withTranscript([row], async ({ sessionPath }) => {
+      await expect(loadSessionUsageTotals(sessionOptions(sessionPath))).resolves.toMatchObject({
+        totalTokens: 1_000, totalCost: 0.0015, priceMissing: true,
+      })
+    })
+  })
+
+  it('prefers a reported flex tier when an equally complete copy lacks speed', async () => {
+    const row = { id: 'msg-flex', model: 'gpt-6-sol', usage: { input_tokens: 1_000 } }
+    const entries = [assistantEntry(row), assistantEntry({ ...row, usage: { ...row.usage, speed: 'slow' } })]
+    await withTranscript(entries, async ({ sessionPath }) => {
+      await expect(loadSessionUsageTotals(sessionOptions(sessionPath))).resolves.toMatchObject({
+        totalTokens: 1_000, totalCost: 0.001,
+      })
+    })
+  })
+
+  it.each([true, false])('combines cumulative search, token and speed snapshots once (reverse=%s)', async (reverse) => {
+    const model = 'gpt-6-sol'
+    const rows = [
+      { input_tokens: 100, speed: 'slow', server_tool_use: { web_search_requests: 1 } },
+      { input_tokens: 900, server_tool_use: { web_search_requests: 2 } },
+      { input_tokens: 1_000, output_tokens: 10 },
+    ].map((usage) => assistantEntry({ id: 'msg-stream', model, usage }))
+    await withTranscript(reverse ? rows.reverse() : rows, async ({ sessionPath }) => {
+      await expect(loadSessionUsageTotals(sessionOptions(sessionPath))).resolves.toMatchObject({
+        totalTokens: 1_010, totalCost: (1_000 * 2 + 10 * 10) * 0.5 / 1_000_000 + 0.02,
+        priceMissing: false, usageIncomplete: false,
+      })
+    })
+  })
+
+  it('does not import counts or speed from a sidechain replay into its parent', async () => {
+    const parent = { id: 'msg-parent', model: 'gpt-6-sol', usage: { input_tokens: 1_000 } }
+    const replay = assistantEntry({
+      ...parent, isSidechain: true,
+      usage: { ...parent.usage, speed: 'fast', server_tool_use: { web_search_requests: 5 } },
+    })
+    await withTranscript([replay, assistantEntry(parent)], async ({ sessionPath }) => {
+      await expect(loadSessionUsageTotals(sessionOptions(sessionPath))).resolves.toMatchObject({
+        totalTokens: 1_000, totalCost: 0.002,
+      })
+    })
+  })
+
+  it('counts a reported search even when this row contains no token counters', async () => {
+    const row = assistantEntry({ id: 'msg-only-search', usage: { server_tool_use: { web_search_requests: 1 } } })
+    await withTranscript([row, row], async ({ sessionPath }) => {
+      await expect(loadSessionUsageTotals(sessionOptions(sessionPath))).resolves.toEqual({
+        totalTokens: 0, totalCost: 0.01, priceMissing: false, usageIncomplete: false,
+      })
+    })
+  })
+
+  it('flags undated usage without losing dated records', async () => {
+    const row = assistantEntry({ id: 'msg-dated', usage: { input_tokens: 10 } })
+    const undated = { ...row, timestamp: undefined }
+    await withTranscript([row, undated], async ({ sessionPath }) => {
+      await expect(loadSessionUsageTotals(sessionOptions(sessionPath))).resolves.toMatchObject({
+        totalTokens: 10, usageIncomplete: true,
+      })
+    })
+  })
+
+  it.each(['progress only', 'progress first', 'direct first'])(
+    'counts nested subagent usage once with its own date, search and advisor (%s, ccusage #977)', async (order) => {
+      const direct = assistantEntry({
+        id: 'msg-sub', requestId: 'req-sub', timestamp: '2026-12-22T12:00:00Z', isSidechain: true,
+        usage: {
+          input_tokens: 1_000,
+          server_tool_use: { web_search_requests: 1 },
+          iterations: [{ type: 'advisor_message', model: 'claude-opus-5', input_tokens: 100 }],
+        },
+      })
+      const progress = {
+        type: 'progress', timestamp: '2026-11-01T12:00:00Z', requestId: 'outer',
+        data: { type: 'agent_progress', message: direct },
+      }
+      const rows = order === 'progress only' ? [progress] : [progress, direct]
+      if (order === 'direct first') rows.reverse()
+      await withTranscript(rows, async ({ claudePath, sessionPath }) => {
+        const daily = await loadDailyUsageData({ ...dailyOptions(claudePath), since: '20261215' })
+        expect(daily).toMatchObject([{ inputTokens: 1_100, totalCost: 0.0135 }])
+        await expect(loadSessionUsageTotals(sessionOptions(sessionPath))).resolves.toEqual({
+          totalTokens: 1_100, totalCost: 0.0135, priceMissing: false, usageIncomplete: false,
+        })
+      })
+    },
+  )
+
+  it('never treats unrelated progress or a copied parent as another billed subagent', async () => {
+    const parent = assistantEntry({ id: 'parent', requestId: 'req', usage: { input_tokens: 1 } })
+    const replay = assistantEntry({ id: 'parent', requestId: 'copy', usage: { input_tokens: 10_000 } })
+    const unrelated = assistantEntry({ id: 'other', usage: { output_tokens: 20_000 } })
+    await withTranscript([
+      { type: 'progress', data: { type: 'agent_progress', message: replay } },
+      { type: 'progress', data: { type: 'bash_progress', message: unrelated } },
+      { type: 'user', data: { type: 'agent_progress', message: unrelated } },
+      parent,
+    ], async ({ sessionPath }) => {
+      await expect(loadSessionUsageTotals(sessionOptions(sessionPath))).resolves.toEqual({
+        totalTokens: 1, totalCost: 0.000003, priceMissing: false, usageIncomplete: false,
+      })
+    })
+  })
+
+  it('keeps readable siblings when an agent subdirectory cannot be listed', async () => {
+    const row = assistantEntry({ id: 'msg-readable', usage: { input_tokens: 10 } })
+    await withTranscript([row], async ({ claudePath }) => {
+      const options = dailyOptions(claudePath)
+      const list = options.files.list.bind(options.files)
+      vi.spyOn(options.files, 'list').mockImplementation(async (dir) => {
+        if (dir === 'projects/broken') throw new Error('directory unreadable')
+        const entries = await list(dir)
+        if (dir !== 'projects') return entries
+        return [...entries, { ...entries[0], name: 'broken', path: 'projects/broken' }]
+      })
+      const loadStatus = { incomplete: false }
+      expect(await loadDailyUsageData({ ...options, loadStatus })).toMatchObject([{ inputTokens: 10 }])
+      expect(loadStatus.incomplete).toBe(true)
+    })
+  })
+
+  it('counts nested 1h cache writes toward Grok’s context tier at its single write rate', async () => {
     const entries = [
       assistantEntry({
         id: 'msg-whole-request-1h-cache',
@@ -403,8 +812,8 @@ describe('CCUsage post-v15.2 calculation regressions', () => {
         loadSessionUsageTotals({ ...sessionOptions(sessionPath) }),
       ).resolves.toMatchObject({
         totalTokens: 202_000,
-        // All buckets use Grok's >200K tier; a 1h write is 2x the $4/M input rate.
-        totalCost: 1.58,
+        // All prompt tokens use Grok's >=200K tier, including $4/M for writes.
+        totalCost: 0.816,
       })
     })
   })

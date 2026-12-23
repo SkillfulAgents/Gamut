@@ -977,7 +977,7 @@ export interface AccountReauthOps {
 /** Model usage read from this agent's transcripts — usage-service. */
 export interface UsageOps {
   /** `loadDailyUsageData` over every transcript the CLI wrote for this agent. */
-  daily(options?: CommonLoadOptions): Promise<DailyUsageData[]>
+  daily(options?: Omit<CommonLoadOptions, 'loadStatus'>): Promise<{ daily: DailyUsageData[]; incomplete: boolean }>
 }
 
 /** A transcript inside a session: a subagent's, or, with `workflowRunId`, one agent's of that workflow run. */

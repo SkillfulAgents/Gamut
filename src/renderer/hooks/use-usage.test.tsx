@@ -43,4 +43,13 @@ describe('useUsageData', () => {
     await waitFor(() => expect(mockApiFetch).toHaveBeenCalledTimes(2))
     expect(mockApiFetch).toHaveBeenLastCalledWith('/api/usage?days=14&global=true')
   })
+
+  it('reads recent agent activity again when Usage reopens within a minute', async () => {
+    const first = renderHook(() => useUsageData(7, false), { wrapper })
+    await waitFor(() => expect(first.result.current.isSuccess).toBe(true))
+    first.unmount()
+    const reopened = renderHook(() => useUsageData(7, false), { wrapper })
+    await waitFor(() => expect(reopened.result.current.isFetchedAfterMount).toBe(true))
+    expect(mockApiFetch).toHaveBeenCalledTimes(2)
+  })
 })

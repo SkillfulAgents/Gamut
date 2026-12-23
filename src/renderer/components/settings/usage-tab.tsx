@@ -31,10 +31,13 @@ import {
   useHideSettingsHeader,
 } from '@renderer/components/settings/settings-page'
 import { useUser } from '@renderer/context/user-context'
+import { useBillingInfo } from '@renderer/hooks/use-billing-info'
+import { usePlatformAuthStatus } from '@renderer/hooks/use-platform-auth'
 import { useModelSettings } from '@renderer/hooks/use-settings'
 import { useUsageData } from '@renderer/hooks/use-usage'
 import type { LlmProviderId } from '@shared/lib/config/settings'
 import { cn } from '@shared/lib/utils/cn'
+import { UsagePlatformCredits } from './usage-platform-credits'
 
 type Segmentation = 'byModel' | 'byAgent'
 type Metric = 'cost' | 'tokens'
@@ -44,6 +47,7 @@ interface BreakdownRow {
   label: string
   cost: number
   totalTokens: number
+  priceMissing?: boolean
 }
 
 interface ChartSegment {
@@ -107,11 +111,12 @@ function formatCurrency(value: number, compact = false): string {
   if (compact && Math.abs(value) >= 1_000) {
     return `$${formatCompactNumber(value)}`
   }
+  if (!compact && value > 0 && value < 0.0001) return '<$0.0001'
   return new Intl.NumberFormat(undefined, {
     style: 'currency',
     currency: 'USD',
     minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
+    maximumFractionDigits: value > 0 && value < 0.01 ? 4 : 2,
   }).format(value)
 }
 
@@ -140,7 +145,8 @@ function modelProviderIcon(model: string): string | undefined {
   if (id.includes('minimax')) return 'minimax'
   if (id.includes('qwen')) return 'qwen'
   if (id.startsWith('z-ai/') || id.startsWith('zai/') || id.includes('glm')) return 'zai'
-  if (id.startsWith('meta/') || id.includes('llama')) return 'meta'
+  if (id.startsWith('meta/') || id.startsWith('muse-') || id.includes('llama')) return 'meta'
+  if (id.includes('deepseek')) return 'deepseek'
   if (id.startsWith('google/') || id.includes('gemini')) return 'gemini'
   return undefined
 }
@@ -151,12 +157,18 @@ export function UsageTab() {
 
   const { isAuthMode, isAdmin } = useUser()
   const { data: settings } = useModelSettings()
+  const authQuery = usePlatformAuthStatus()
+  const auth = authQuery.data
+  const connected = auth?.connected === true && !authQuery.isError
+  const authUnavailable = authQuery.isError && (auth?.connected || settings?.llmProvider === 'platform')
+  const billing = useBillingInfo(connected, { live: true })
   const [days, setDays] = useState(7)
   const [globalView, setGlobalView] = useState(!isAuthMode || isAdmin)
   const [segmentation, setSegmentation] = useState<Segmentation>('byModel')
-  const [metric, setMetric] = useState<Metric>('cost')
+  const [preferredMetric, setMetric] = useState<Metric>('cost')
   const [selection, setSelection] = useState<UsageSelection | null>(null)
-  const { data, isLoading, isFetching, refetch } = useUsageData(days, globalView)
+  const { data, isLoading, isFetching, isError, refetch } = useUsageData(days, globalView)
+  const refreshing = isFetching || (connected && billing.isFetching)
 
   const daily = useMemo(() => data?.daily ?? [], [data?.daily])
   const totalCost = daily.reduce((sum, day) => sum + day.totalCost, 0)
@@ -164,6 +176,9 @@ export function UsageTab() {
   const activeDays = daily.filter((day) => day.totalCost > 0 || day.totalTokens > 0).length
   const dateRange = dateRangeLabel(daily.map((day) => day.date))
   const hasUsage = totalCost > 0 || totalTokens > 0
+  const partial = data?.usageIncomplete || data?.priceMissing
+  const noPrice = data?.priceMissing && totalCost === 0
+  const loadingUsage = isLoading || (isFetching && !data)
 
   const breakdown = useMemo<BreakdownRow[]>(() => {
     const aggregate = new Map<string, BreakdownRow>()
@@ -177,6 +192,7 @@ export function UsageTab() {
             label: item.model,
             cost: (existing?.cost ?? 0) + item.cost,
             totalTokens: (existing?.totalTokens ?? 0) + (item.totalTokens ?? 0),
+            priceMissing: existing?.priceMissing || item.priceMissing,
           })
         }
       } else {
@@ -187,16 +203,33 @@ export function UsageTab() {
             label: item.agentName,
             cost: (existing?.cost ?? 0) + item.cost,
             totalTokens: (existing?.totalTokens ?? 0) + item.totalTokens,
+            priceMissing: existing?.priceMissing || item.priceMissing,
           })
         }
       }
     }
 
-    return Array.from(aggregate.values()).sort((a, b) => b.cost - a.cost)
-  }, [daily, segmentation])
+    return Array.from(aggregate.values()).sort((a, b) => noPrice ? b.totalTokens - a.totalTokens : b.cost - a.cost)
+  }, [daily, segmentation, noPrice])
+
+  const activeSelection = useMemo(() => {
+    if (!selection) return null
+    const available = new Map(breakdown.map((row) => [row.key, row]))
+    const sourceKeys = selection.sourceKeys.filter((key) => available.has(key))
+    if (!sourceKeys.length) return null
+    const unpriced = sourceKeys.every((key) => {
+      const row = available.get(key)
+      return row?.priceMissing && row.cost === 0
+    })
+    return { ...selection, sourceKeys, unpriced }
+  }, [breakdown, selection])
+
+  // A missing price should never look like a free model in the daily tooltip.
+  const tokensOnly = noPrice || activeSelection?.unpriced
+  const metric = tokensOnly ? 'tokens' : preferredMetric
 
   const chartSegments = useMemo<ChartSegment[]>(() => {
-    const ranked = [...breakdown].sort((a, b) => {
+    const ranked = breakdown.filter((row) => metric === 'tokens' || !row.priceMissing || row.cost > 0).sort((a, b) => {
       const aValue = metric === 'cost' ? a.cost : a.totalTokens
       const bValue = metric === 'cost' ? b.cost : b.totalTokens
       return bValue - aValue
@@ -217,13 +250,6 @@ export function UsageTab() {
 
     return visible
   }, [breakdown, metric])
-
-  const activeSelection = useMemo(() => {
-    if (!selection) return null
-    const availableKeys = new Set(breakdown.map((row) => row.key))
-    const sourceKeys = selection.sourceKeys.filter((key) => availableKeys.has(key))
-    return sourceKeys.length > 0 ? { ...selection, sourceKeys } : null
-  }, [breakdown, selection])
 
   const displayedChartSegments = useMemo<ChartSegment[]>(() => activeSelection
     ? [{
@@ -326,12 +352,18 @@ export function UsageTab() {
 
   return (
     <div className="mx-auto w-full max-w-[1180px] space-y-6 pb-8">
+      <h2 className="hidden text-xl font-medium md:block">Usage</h2>
+      {connected && <UsagePlatformCredits auth={auth} query={billing} />}
+      {authUnavailable && (
+        <p className="text-sm text-amber-700 dark:text-amber-400" role="alert">
+          Couldn’t check your Platform account balance. Refresh to try again.
+        </p>
+      )}
       <div>
-        <h2 className="mb-8 hidden text-xl font-medium md:block">Usage</h2>
         <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
           <div>
             <p className="text-sm text-muted-foreground">
-              Estimated model usage across {isAuthMode && !globalView ? 'your agents' : 'all agents'}.
+              Usage from saved sessions across {isAuthMode && !globalView ? 'your agents' : 'all agents'}.
             </p>
             {dateRange && (
               <div className="mt-1.5 flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -374,19 +406,33 @@ export function UsageTab() {
               size="sm"
               variant="soft"
               className="h-8 px-2.5 text-xs"
-              onClick={() => refetch()}
-              disabled={isFetching}
+              onClick={() => {
+                void refetch()
+                if (connected) void billing.refetch()
+                if (authUnavailable) void authQuery.refetch()
+              }}
+              disabled={refreshing}
             >
-              <RefreshCw className={cn('h-3.5 w-3.5', isFetching && 'animate-spin')} aria-hidden="true" />
+              <RefreshCw className={cn('h-3.5 w-3.5', refreshing && 'animate-spin')} aria-hidden="true" />
               Refresh
             </Button>
           </div>
         </div>
       </div>
 
-      {isLoading || (isFetching && !data) ? (
-        <UsageSkeleton />
-      ) : !hasUsage ? (
+      {(isError || partial) && (
+        <Alert className="border-amber-500/25 bg-amber-500/[0.04]">
+          <AlertTriangle className="h-4 w-4 text-amber-600 dark:text-amber-400" />
+          <AlertTitle>{isError ? 'Couldn’t refresh usage' : 'Some usage is missing from this estimate'}</AlertTitle>
+          <AlertDescription>
+            {isError && (data ? 'Showing the last available data. ' : 'Refresh to try again. ')}
+            {data?.usageIncomplete && 'Some sessions could not be read in full. '}
+            {data?.priceMissing && 'Usage without a known price counts toward tokens only.'}
+          </AlertDescription>
+        </Alert>
+      )}
+      {loadingUsage && <UsageSkeleton />}
+      {!loadingUsage && !hasUsage && !isError && !partial && (
         <div className="flex min-h-[360px] flex-col items-center justify-center rounded-card border bg-card/50 px-6 text-center">
           <div className="mb-4 flex h-11 w-11 items-center justify-center rounded-full bg-muted">
             <Gauge className="h-5 w-5 text-muted-foreground" aria-hidden="true" />
@@ -396,29 +442,37 @@ export function UsageTab() {
             Model activity will appear here after an agent completes a request.
           </p>
         </div>
-      ) : (
+      )}
+      {hasUsage && (
         <>
           <section className="overflow-hidden rounded-card border bg-card/70 shadow-sm" aria-labelledby="usage-overview-heading">
             <div className="flex flex-col gap-5 border-b px-5 py-5 sm:px-6 lg:flex-row lg:items-start lg:justify-between">
               <div>
-                <p className="text-xs font-medium uppercase tracking-[0.08em] text-muted-foreground">Estimated spend</p>
+                <p className="text-xs font-medium uppercase tracking-[0.08em] text-muted-foreground">
+                  {partial ? 'Partial cost estimate' : 'Estimated model cost'}
+                </p>
                 <div className="mt-1.5 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                  <h3 id="usage-overview-heading" className="text-3xl font-semibold tracking-tight tabular-nums sm:text-4xl">
-                    {activeSelection && selectedColor ? (
+                  <h3 id="usage-overview-heading" className="text-2xl font-semibold tracking-tight tabular-nums sm:text-3xl">
+                    {noPrice ? 'Unavailable' : activeSelection && selectedColor ? (
                       <MetricFraction
-                        selected={formatCurrency(selectedTotalCost)}
+                        selected={activeSelection.unpriced ? '—' : formatCurrency(selectedTotalCost)}
                         total={formatCurrency(totalCost)}
                         accent={selectedColor}
                       />
                     ) : formatCurrency(totalCost)}
                   </h3>
-                  <span className="text-xs text-muted-foreground">
-                    {formatCurrency(
-                      (activeSelection ? selectedTotalCost : totalCost) /
-                      Math.max(activeSelection ? selectedActiveDays : activeDays, 1),
-                    )} per active day
-                  </span>
+                  {!tokensOnly && (
+                    <span className="text-xs text-muted-foreground">
+                      {formatCurrency(
+                        (activeSelection ? selectedTotalCost : totalCost) /
+                        Math.max(activeSelection ? selectedActiveDays : activeDays, 1),
+                      )} per active day
+                    </span>
+                  )}
                 </div>
+                <p className="mt-1.5 text-xs leading-5 text-muted-foreground">
+                  Uses API rates for model tokens and reported web searches. Other services are excluded.
+                </p>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
@@ -431,7 +485,7 @@ export function UsageTab() {
                     <SelectItem value="byAgent">By agent</SelectItem>
                   </SelectContent>
                 </Select>
-                <SegmentedControl aria-label="Chart metric" value={metric} options={METRIC_SEGMENTS} onChange={changeMetric} />
+                {!tokensOnly && <SegmentedControl aria-label="Chart metric" value={metric} options={METRIC_SEGMENTS} onChange={changeMetric} />}
               </div>
             </div>
 
@@ -513,11 +567,11 @@ export function UsageTab() {
                 detail={activeSelection ? `of ${activeDays} total active days` : `of ${daily.length} days observed`}
               />
               <SummaryStat
-                label="Peak spend"
-                value={formatCurrency(peakDay?.totalCost ?? 0)}
-                selectedValue={activeSelection ? formatCurrency(selectedPeakSpend) : undefined}
+                label="Peak estimated cost"
+                value={noPrice ? '—' : formatCurrency(peakDay?.totalCost ?? 0)}
+                selectedValue={activeSelection && !noPrice ? (activeSelection.unpriced ? '—' : formatCurrency(selectedPeakSpend)) : undefined}
                 accent={selectedColor}
-                detail={activeSelection
+                detail={noPrice ? 'Price unavailable' : activeSelection
                   ? `${activeSelection.label} peak / overall peak`
                   : peakDay ? format(parseISO(peakDay.date), 'EEEE, MMM d') : '—'}
               />
@@ -538,7 +592,7 @@ export function UsageTab() {
               <div>
                 <h3 id="usage-breakdown-heading" className="text-sm font-medium">Breakdown</h3>
                 <p className="mt-0.5 text-xs text-muted-foreground">
-                  Click a row or chart legend item to isolate it. Ranked by estimated cost.
+                  Click a row or chart legend item to isolate it. Ranked by {noPrice ? 'tokens' : 'estimated cost'}.
                 </p>
               </div>
               <SegmentedControl
@@ -554,11 +608,14 @@ export function UsageTab() {
                 <div className="grid grid-cols-[minmax(220px,1fr)_110px_160px_110px] gap-5 border-b px-5 py-2.5 text-[11px] font-medium uppercase tracking-[0.06em] text-muted-foreground sm:px-6">
                   <span>{segmentation === 'byModel' ? 'Model' : 'Agent'}</span>
                   <span className="text-right">Tokens</span>
-                  <span>Share</span>
+                  <span>{noPrice ? 'Token share' : 'Cost share'}</span>
                   <span className="text-right">Cost</span>
                 </div>
                 {breakdown.map((row) => {
-                  const share = totalCost > 0 ? (row.cost / totalCost) * 100 : 0
+                  const unpriced = row.priceMissing && row.cost === 0
+                  const share = noPrice
+                    ? (row.totalTokens / totalTokens) * 100
+                    : totalCost > 0 ? (row.cost / totalCost) * 100 : 0
                   const segmentIndex = chartSegments.findIndex((segment) => segment.sourceKeys.has(row.key))
                   const colorIndex = Math.max(segmentIndex, 0)
                   const color = CHART_COLORS[colorIndex % CHART_COLORS.length]
@@ -603,9 +660,14 @@ export function UsageTab() {
                             style={{ width: `${Math.max(share, share > 0 ? 1.5 : 0)}%`, backgroundColor: color.light }}
                           />
                         </div>
-                        <span className="w-10 text-right text-xs tabular-nums text-muted-foreground">{share.toFixed(1)}%</span>
+                        <span className="w-10 text-right text-xs tabular-nums text-muted-foreground">
+                          {unpriced && !noPrice ? '—' : `${share.toFixed(1)}%`}
+                        </span>
                       </div>
-                      <span className="text-right text-sm font-medium tabular-nums">{formatCurrency(row.cost)}</span>
+                      <span className="text-right text-sm font-medium tabular-nums">
+                        {unpriced ? 'Unpriced' : formatCurrency(row.cost)}
+                        {row.priceMissing && row.cost > 0 && <span className="block text-xs text-muted-foreground">Partial</span>}
+                      </span>
                     </button>
                   )
                 })}

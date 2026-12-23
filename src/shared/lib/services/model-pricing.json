@@ -28,7 +28,7 @@
     "output": 15,
     "cacheCreation": 3.75,
     "cacheRead": 0.3,
-    "marginalLongContext": {
+    "longContext": {
       "thresholdTokens": 200000,
       "input": 6,
       "output": 22.5,
@@ -86,6 +86,12 @@
       "cacheRead": 0.05
     }
   },
+  "claude-mythos-5": {
+    "input": 10,
+    "output": 50,
+    "cacheCreation": 12.5,
+    "cacheRead": 1
+  },
   "claude-opus-4-1": {
     "input": 15,
     "output": 75,
@@ -123,7 +129,25 @@
     "cacheRead": 0.5,
     "speedMultipliers": {
       "fast": 6
-    }
+    },
+    "historicalRates": [
+      {
+        "before": "2026-03-13T00:00:00Z",
+        "input": 5,
+        "output": 25,
+        "cacheCreation": 6.25,
+        "cacheRead": 0.5,
+        "longContext": {
+          "thresholdTokens": 200000,
+          "excludeFast": true,
+          "input": 10,
+          "output": 37.5,
+          "cacheCreation": 12.5,
+          "cacheCreation1h": 20,
+          "cacheRead": 1
+        }
+      }
+    ]
   },
   "claude-opus-4-6-20260205": {
     "input": 5,
@@ -132,7 +156,25 @@
     "cacheRead": 0.5,
     "speedMultipliers": {
       "fast": 6
-    }
+    },
+    "historicalRates": [
+      {
+        "before": "2026-03-13T00:00:00Z",
+        "input": 5,
+        "output": 25,
+        "cacheCreation": 6.25,
+        "cacheRead": 0.5,
+        "longContext": {
+          "thresholdTokens": 200000,
+          "excludeFast": true,
+          "input": 10,
+          "output": 37.5,
+          "cacheCreation": 12.5,
+          "cacheCreation1h": 20,
+          "cacheRead": 1
+        }
+      }
+    ]
   },
   "claude-opus-4-7": {
     "input": 5,
@@ -140,8 +182,18 @@
     "cacheCreation": 6.25,
     "cacheRead": 0.5,
     "speedMultipliers": {
-      "fast": 6
-    }
+      "fast": 2
+    },
+    "historicalRates": [
+      {
+        "before": "2026-07-15T20:23:08Z",
+        "input": 5,
+        "output": 25,
+        "cacheCreation": 6.25,
+        "cacheRead": 0.5,
+        "speedMultipliers": { "fast": 6 }
+      }
+    ]
   },
   "claude-opus-4-8": {
     "input": 5,
@@ -184,7 +236,7 @@
     "output": 15,
     "cacheCreation": 3.75,
     "cacheRead": 0.3,
-    "marginalLongContext": {
+    "longContext": {
       "thresholdTokens": 200000,
       "input": 6,
       "output": 22.5,
@@ -197,25 +249,67 @@
     "input": 3,
     "output": 15,
     "cacheCreation": 3.75,
-    "cacheRead": 0.3
+    "cacheRead": 0.3,
+    "longContext": {
+      "thresholdTokens": 200000,
+      "input": 6,
+      "output": 22.5,
+      "cacheCreation": 7.5,
+      "cacheCreation1h": 12,
+      "cacheRead": 0.6
+    }
   },
   "claude-sonnet-4-5-20250929": {
     "input": 3,
     "output": 15,
     "cacheCreation": 3.75,
-    "cacheRead": 0.3
+    "cacheRead": 0.3,
+    "longContext": {
+      "thresholdTokens": 200000,
+      "input": 6,
+      "output": 22.5,
+      "cacheCreation": 7.5,
+      "cacheCreation1h": 12,
+      "cacheRead": 0.6
+    }
   },
   "claude-sonnet-4-5-20250929-v1:0": {
     "input": 3,
     "output": 15,
     "cacheCreation": 3.75,
-    "cacheRead": 0.3
+    "cacheRead": 0.3,
+    "longContext": {
+      "thresholdTokens": 200000,
+      "input": 6,
+      "output": 22.5,
+      "cacheCreation": 7.5,
+      "cacheCreation1h": 12,
+      "cacheRead": 0.6
+    }
   },
   "claude-sonnet-4-6": {
     "input": 3,
     "output": 15,
     "cacheCreation": 3.75,
-    "cacheRead": 0.3
+    "cacheRead": 0.3,
+    "historicalRates": [
+      {
+        "before": "2026-03-13T00:00:00Z",
+        "input": 3,
+        "output": 15,
+        "cacheCreation": 3.75,
+        "cacheRead": 0.3,
+        "longContext": {
+          "thresholdTokens": 200000,
+          "excludeFast": true,
+          "input": 6,
+          "output": 22.5,
+          "cacheCreation": 7.5,
+          "cacheCreation1h": 12,
+          "cacheRead": 0.6
+        }
+      }
+    ]
   },
   "claude-sonnet-5": {
     "input": 2,
@@ -232,7 +326,7 @@
     "cacheRead": 0.1,
     "historicalRates": [
       {
-        "before": "2026-10-07T00:00:00Z",
+        "before": "2026-10-07T20:03:29Z",
         "input": 2,
         "output": 10,
         "cacheCreation": 2.5,
@@ -282,56 +376,116 @@
       "cacheRead": 1
     }
   },
-  "gpt-5.6-luna": {
-    "input": 1,
-    "output": 6,
-    "cacheCreation": 1,
-    "cacheRead": 0.1,
-    "speedMultipliers": {
-      "slow": 0.5,
-      "fast": 2
-    },
-    "longContext": {
-      "thresholdTokens": 272000,
-      "input": 2,
-      "output": 9,
-      "cacheCreation": 2,
-      "cacheRead": 0.2
-    }
-  },
-  "gpt-5.6-sol": {
+  "gpt-5.6": {
     "input": 5,
     "output": 30,
-    "cacheCreation": 5,
+    "cacheCreation": 6.25,
     "cacheRead": 0.5,
-    "speedMultipliers": {
-      "slow": 0.5,
-      "fast": 2
-    },
     "longContext": {
-      "thresholdTokens": 272000,
       "input": 10,
       "output": 45,
-      "cacheCreation": 10,
-      "cacheRead": 1
-    }
+      "cacheCreation": 12.5,
+      "cacheRead": 1,
+      "thresholdTokens": 272000
+    },
+    "speedMultipliers": {
+      "slow": 0.5,
+      "fast": 2
+    },
+    "historicalRates": [
+      {
+        "before": "2026-07-30T19:56:04Z",
+        "input": 5,
+        "output": 30,
+        "cacheCreation": 5,
+        "cacheRead": 0.5
+      }
+    ]
   },
-  "gpt-5.6-terra": {
-    "input": 2.5,
-    "output": 15,
-    "cacheCreation": 2.5,
-    "cacheRead": 0.25,
+  "gpt-5.6-luna": {
+    "input": 0.2,
+    "output": 1.2,
+    "cacheCreation": 0.25,
+    "cacheRead": 0.02,
     "speedMultipliers": {
       "slow": 0.5,
       "fast": 2
     },
     "longContext": {
-      "thresholdTokens": 272000,
-      "input": 5,
-      "output": 22.5,
+      "input": 0.4,
+      "output": 1.8,
+      "cacheCreation": 0.5,
+      "cacheRead": 0.04,
+      "thresholdTokens": 272000
+    },
+    "historicalRates": [
+      {
+        "before": "2026-07-30T19:56:04Z",
+        "input": 1,
+        "output": 6,
+        "cacheCreation": 1,
+        "cacheRead": 0.1
+      }
+    ]
+  },
+  "gpt-5.6-sol": {
+    "input": 4,
+    "output": 20,
+    "cacheCreation": 5,
+    "cacheRead": 0.4,
+    "speedMultipliers": {
+      "slow": 0.5,
+      "fast": 2
+    },
+    "longContext": {
+      "input": 8,
+      "output": 30,
+      "cacheCreation": 10,
+      "cacheRead": 0.8,
+      "thresholdTokens": 272000
+    },
+    "historicalRates": [
+      {
+        "before": "2026-07-30T19:56:04Z",
+        "input": 5,
+        "output": 30,
+        "cacheCreation": 5,
+        "cacheRead": 0.5
+      },
+      {
+        "before": "2026-10-13T19:10:24Z",
+        "input": 5,
+        "output": 30,
+        "cacheCreation": 6.25,
+        "cacheRead": 0.5
+      }
+    ]
+  },
+  "gpt-5.6-terra": {
+    "input": 2,
+    "output": 12,
+    "cacheCreation": 2.5,
+    "cacheRead": 0.2,
+    "speedMultipliers": {
+      "slow": 0.5,
+      "fast": 2
+    },
+    "longContext": {
+      "input": 4,
+      "output": 18,
       "cacheCreation": 5,
-      "cacheRead": 0.5
-    }
+      "cacheRead": 0.4,
+      "thresholdTokens": 272000
+    },
+    "historicalRates": [
+      {
+        "before": "2026-07-30T19:56:04Z",
+        "input": 2.5,
+        "output": 15,
+        "cacheCreation": 2.5,
+        "cacheRead": 0.25
+      }
+    ]
   },
   "gpt-6-luna": {
     "input": 0.1,
@@ -476,6 +630,7 @@
     },
     "longContext": {
       "thresholdTokens": 200000,
+      "thresholdInclusive": true,
       "input": 4,
       "output": 12,
       "cacheCreation": 4,
@@ -492,6 +647,7 @@
     },
     "longContext": {
       "thresholdTokens": 200000,
+      "thresholdInclusive": true,
       "input": 4,
       "output": 12,
       "cacheCreation": 4,
@@ -508,6 +664,7 @@
     },
     "longContext": {
       "thresholdTokens": 200000,
+      "thresholdInclusive": true,
       "input": 4,
       "output": 12,
       "cacheCreation": 4,
@@ -539,77 +696,75 @@
     "input": 1.25,
     "output": 4.25,
     "cacheCreation": 1.25,
-    "cacheCreation1h": 2.5,
-    "cacheRead": 0.125
+    "cacheRead": 0.15
   },
   "muse-spark-1.2": {
     "input": 1.25,
     "output": 4.25,
     "cacheCreation": 1.25,
-    "cacheCreation1h": 2.5,
-    "cacheRead": 0.125
+    "cacheRead": 0.15
   },
   "muse-spark-1.3": {
     "input": 1.25,
     "output": 4.25,
     "cacheCreation": 1.25,
-    "cacheCreation1h": 2.5,
-    "cacheRead": 0.125
+    "cacheRead": 0.15
   },
   "muse-spark-1.2-contributor": {
     "input": 0.1,
     "output": 0.2,
     "cacheCreation": 0.1,
-    "cacheCreation1h": 0.2,
-    "cacheRead": 0.010000000000000002
+    "cacheRead": 0.002
   },
   "muse-spark-1.3-contributor": {
     "input": 0.1,
     "output": 0.2,
     "cacheCreation": 0.1,
-    "cacheCreation1h": 0.2,
-    "cacheRead": 0.010000000000000002
+    "cacheRead": 0.002
   },
   "muse-wonder-1.0": {
     "input": 4,
     "output": 20,
     "cacheCreation": 4,
-    "cacheCreation1h": 8,
     "cacheRead": 0.2
   },
   "gemini-4-argon": {
     "input": 4,
     "output": 20,
     "cacheCreation": 4,
-    "cacheCreation1h": 8,
-    "cacheRead": 0.2
+    "cacheRead": 0.2,
+    "historicalRates": [
+      {
+        "before": "2026-12-01T17:53:11Z",
+        "input": 2,
+        "output": 10,
+        "cacheCreation": 2,
+        "cacheRead": 0.1
+      }
+    ]
   },
   "gemini-4-hydrogen": {
     "input": 1.5,
     "output": 7.5,
     "cacheCreation": 1.5,
-    "cacheCreation1h": 3,
     "cacheRead": 0.075
   },
   "gemini-4-neon": {
     "input": 3,
     "output": 15,
     "cacheCreation": 3,
-    "cacheCreation1h": 6,
     "cacheRead": 0.15
   },
   "muse-ember-1.0": {
     "input": 0.1,
     "output": 0.5,
     "cacheCreation": 0.1,
-    "cacheCreation1h": 0.2,
     "cacheRead": 0.004,
     "longContext": {
       "thresholdTokens": 200000,
       "input": 0.3,
       "output": 1.5,
       "cacheCreation": 0.3,
-      "cacheCreation1h": 0.6,
       "cacheRead": 0.012
     }
   },
@@ -617,31 +772,67 @@
     "input": 4,
     "output": 20,
     "cacheCreation": 4,
-    "cacheCreation1h": 8,
-    "cacheRead": 0.2
+    "cacheRead": 0.2,
+    "historicalRates": [
+      {
+        "before": "2026-12-01T17:53:11Z",
+        "input": 2,
+        "output": 10,
+        "cacheCreation": 2,
+        "cacheRead": 0.1
+      }
+    ]
   },
   "glm-5.3": {
     "input": 1.4,
     "output": 4.4,
     "cacheCreation": 1.4,
-    "cacheCreation1h": 2.8,
     "cacheRead": 0.26
   },
   "glm-5.3-flash": {
     "input": 0.15,
     "output": 0.5,
     "cacheCreation": 0.15,
-    "cacheCreation1h": 0.3,
-    "cacheRead": 0.03
+    "cacheRead": 0.029,
+    "historicalRates": [
+      {
+        "before": "2026-08-31T16:27:17Z",
+        "input": 0.15,
+        "output": 0.5,
+        "cacheCreation": 0.15,
+        "cacheRead": 0.03
+      }
+    ]
   },
   "deepseek-v4.1-flash": {
     "input": 0.15,
     "output": 0.6,
     "cacheCreation": 0.15,
-    "cacheCreation1h": 0.3,
-    "cacheRead": 0.003
+    "cacheRead": 0.003,
+    "historicalRates": [
+      {
+        "before": "2026-10-19T00:17:56Z",
+        "input": 0.22,
+        "output": 0.66,
+        "cacheCreation": 0.22,
+        "cacheRead": 0.007
+      },
+      {
+        "before": "2026-12-16T21:36:55Z",
+        "input": 0.3,
+        "output": 1.2,
+        "cacheCreation": 0.3,
+        "cacheRead": 0.006
+      }
+    ]
   },
   "glm-5.2": {
+    "input": 1.4,
+    "output": 4.4,
+    "cacheCreation": 1.4,
+    "cacheRead": 0.14
+  },
+  "z-ai/glm-5.2": {
     "input": 1.2,
     "output": 4.2,
     "cacheCreation": 0,
@@ -649,6 +840,12 @@
     "cacheRead": 0.12
   },
   "kimi-k2.7-code": {
+    "input": 0.95,
+    "output": 4,
+    "cacheCreation": 0.95,
+    "cacheRead": 0.19
+  },
+  "moonshotai/kimi-k2.7-code": {
     "input": 0.73,
     "output": 3.5,
     "cacheCreation": 0.73,
@@ -656,6 +853,12 @@
     "cacheRead": 0.073
   },
   "kimi-k2.6": {
+    "input": 0.95,
+    "output": 4,
+    "cacheCreation": 0.95,
+    "cacheRead": 0.16
+  },
+  "moonshotai/kimi-k2.6": {
     "input": 0.646,
     "output": 2.72,
     "cacheCreation": 0.646,

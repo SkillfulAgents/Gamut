@@ -17,6 +17,7 @@ vi.mock('@shared/lib/services/session-service', () => ({
   getSessionMetadata: vi.fn(() => Promise.resolve(null)),
   finalizeAutomationStatus: vi.fn(() => Promise.resolve('updated')),
   recordErrorProvider: vi.fn(() => Promise.resolve()),
+  recordPlatformHourlyCacheWrite: vi.fn(() => Promise.resolve()),
 }))
 const mockRecordSessionActivity = vi.fn()
 const mockRecordProvisionalSessionActivity = vi.fn((_store: unknown, _id: string, at: number) => ({
@@ -55,7 +56,7 @@ vi.mock('@shared/lib/llm-provider', async (importOriginal) => {
 
 import { attachLiveSessionsHarness, createStreamClient, type StreamClient } from '../testing/live-sessions-harness'
 import type { SessionNotification } from '../host-port'
-import { getSessionMetadata, recordErrorProvider } from '@shared/lib/services/session-service'
+import { getSessionMetadata, recordErrorProvider, recordPlatformHourlyCacheWrite } from '@shared/lib/services/session-service'
 import { userInputRequestManager } from '@shared/lib/agent-actor/testing/routers/request-manager'
 
 const SESSION_ID = 'test-session-1'
@@ -1483,6 +1484,38 @@ describe('API error code tracking', () => {
     })
 
     expect(sseEvents.filter(e => e.type === 'stream_delta')).toHaveLength(0)
+  })
+
+  it('remembers only live Platform messages with an hourly cache-write split', () => {
+    sessions().markActive(SESSION_ID)
+    const emit = (id: string, hourly: number, replayed = false) => mockClient.emit({
+      type: 'assistant', replayed,
+      message: {
+        id, role: 'assistant', content: [{ type: 'text', text: 'Done' }],
+        usage: { cache_creation: { ephemeral_1h_input_tokens: hourly } },
+      },
+    })
+    sessions().recordRuntime(SESSION_ID, { provider: 'platform' })
+    emit('regular', 0)
+    emit('replayed', 100, true)
+    emit('bill-flat', 6_850)
+    sessions().recordRuntime(SESSION_ID, { provider: 'anthropic' })
+    emit('bill-hourly', 6_850)
+    expect(recordPlatformHourlyCacheWrite).toHaveBeenCalledExactlyOnceWith(expect.anything(), SESSION_ID, 'bill-flat')
+  })
+
+  it('captures hourly writes inside subagent message iterations before routing the frame', () => {
+    sessions().recordRuntime(SESSION_ID, { provider: 'platform' })
+    sessions().markActive(SESSION_ID)
+    mockClient.emit({
+      type: 'assistant',
+      parent_tool_use_id: 'tool-agent',
+      message: {
+        id: 'sub-id', role: 'assistant', content: [{ type: 'text', text: 'Done' }],
+        usage: { iterations: [{ type: 'message', cache_creation: { ephemeral_1h_input_tokens: 3 } }] },
+      },
+    })
+    expect(recordPlatformHourlyCacheWrite).toHaveBeenCalledExactlyOnceWith(expect.anything(), SESSION_ID, 'sub-id')
   })
 
   it('records which provider produced an API error message', () => {

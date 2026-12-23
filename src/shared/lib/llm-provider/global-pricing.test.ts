@@ -135,6 +135,14 @@ describe('global model pricing', () => {
     ])
   })
 
+  it('does not import a qualified vendor default over a different Platform rate', () => {
+    const id = 'z-ai/glm-5.2'
+    const pricing = pricingFor(id)!
+    expect(pricing).not.toEqual(pricingFor('glm-5.2'))
+    const legacy = { openrouter: { overrides: [{ id, pricing }] } }
+    expect(extractCatalogPricing(legacy, 'openrouter').pricing).toEqual({})
+  })
+
   it('resolves provider precedence before dropping a restated price', () => {
     const builtin = pricingFor('claude-opus-4-8')!
     const restated = { inputPerMtok: builtin.inputPerMtok, outputPerMtok: builtin.outputPerMtok }

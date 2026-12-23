@@ -251,6 +251,15 @@ describe('forkSession', () => {
     )
   })
 
+  it('keeps pricing IDs scoped to the session that incurred the charge', async () => {
+    readSessionMetadata.mockResolvedValue({ 'src-1': { ...sourceMeta, platformHourlyCacheIds: ['msg-1'] } })
+    const fork = await forkSession('test-agent', 'src-1')
+    expect(registerSession).toHaveBeenCalledWith(
+      expect.anything(), 'fork-1', 'Pricing (fork)', expect.not.objectContaining({ platformHourlyCacheIds: expect.anything() }),
+    )
+    expect(fork).not.toHaveProperty('platformHourlyCacheIds')
+  })
+
   it('forks a source that is mid-turn', async () => {
     isSessionActive.mockReturnValue(true)
     await forkSession('test-agent', 'src-1')

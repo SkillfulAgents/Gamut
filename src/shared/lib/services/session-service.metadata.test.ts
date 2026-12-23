@@ -44,6 +44,25 @@ async function importService() {
 }
 
 describe('lost-update protection', () => {
+  it('keeps each Platform hourly cache message once across concurrent updates and ignores deleted sessions', async () => {
+    const { registerSession, getSessionMetadata, recordPlatformHourlyCacheWrite, updateSessionName } = await importService()
+    makeAgent('agent')
+    const store = () => createLocalSessionStore('agent')
+    await registerSession(store(), 's1', 'Original')
+    await Promise.all([
+      recordPlatformHourlyCacheWrite(store(), 's1', 'msg-a'),
+      recordPlatformHourlyCacheWrite(store(), 's1', 'msg-a'),
+      recordPlatformHourlyCacheWrite(store(), 's1', 'msg-b'),
+      updateSessionName(store(), 's1', 'Renamed'),
+    ])
+    const meta = await getSessionMetadata(store(), 's1')
+    expect(meta?.name).toBe('Renamed')
+    expect(meta?.platformHourlyCacheIds?.slice().sort()).toEqual(['msg-a', 'msg-b'])
+
+    await recordPlatformHourlyCacheWrite(store(), 'already-gone', 'msg-c')
+    expect(await getSessionMetadata(store(), 'already-gone')).toBeNull()
+  })
+
   it('preserves ALL names when many registrations race concurrently', async () => {
     const { registerSession, readSessionMetadata } = await importService()
     makeAgent('busy-agent')
