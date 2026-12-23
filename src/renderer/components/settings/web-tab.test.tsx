@@ -363,6 +363,23 @@ describe('WebTab', () => {
     expect(mutateAsyncMock).toHaveBeenCalledExactlyOnceWith({ webProvider: 'context', apiKeys: { contextApiKey: 'good' } })
   })
 
+  it('sets up TinyFish with a required key and saves the key and selection together', async () => {
+    setup({ webProvider: 'native' })
+    const user = userEvent.setup()
+    render(<WebTab />)
+    const tinyfish = screen.getByRole('radio', { name: /TinyFish/ })
+    await user.click(tinyfish)
+    expect(mutateMock).not.toHaveBeenCalled()
+    expect(tinyfish).not.toBeChecked()
+    vi.mocked(apiFetch).mockResolvedValueOnce(Response.json({ valid: true }))
+    await user.type(screen.getByLabelText('TinyFish API Key'), 'good')
+    await user.click(screen.getByRole('button', { name: 'Save and switch' }))
+    expect(apiFetch).toHaveBeenLastCalledWith('/api/settings/validate-web-key', expect.objectContaining({
+      body: JSON.stringify({ provider: 'tinyfish', apiKey: 'good' }),
+    }))
+    expect(mutateAsyncMock).toHaveBeenCalledExactlyOnceWith({ webProvider: 'tinyfish', apiKeys: { tinyfishApiKey: 'good' } })
+  })
+
   it('ignores a late validation response after choosing another provider', async () => {
     setup({ webProvider: 'native' })
     const user = userEvent.setup()

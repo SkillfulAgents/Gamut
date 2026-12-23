@@ -12,6 +12,7 @@ import { ExaWebProvider } from './exa-web-provider'
 import { FirecrawlWebProvider } from './firecrawl-web-provider'
 import { PlatformWebProvider } from './platform-web-provider'
 import { TavilyWebProvider } from './tavily-web-provider'
+import { TinyFishWebProvider } from './tinyfish-web-provider'
 import type { WebProviderId } from './types'
 import {
   findWebProvider,
@@ -41,6 +42,7 @@ describe('findWebProvider', () => {
     expect(findWebProvider('tavily')).toBeInstanceOf(TavilyWebProvider)
     expect(findWebProvider('firecrawl')).toBeInstanceOf(FirecrawlWebProvider)
     expect(findWebProvider('keenable')).toBeInstanceOf(KeenableWebProvider)
+    expect(findWebProvider('tinyfish')).toBeInstanceOf(TinyFishWebProvider)
     expect(findWebProvider('exa')).toBeInstanceOf(ExaWebProvider)
     expect(findWebProvider('platform')).toBeInstanceOf(PlatformWebProvider)
   })
