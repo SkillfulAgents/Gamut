@@ -2296,6 +2296,8 @@ export async function validateSkillZip(zip: ZipSource): Promise<SkillValidationR
   }
 }
 
+const SKILL_IMPORT_DIRECTORY_LOCK = 'skill-import:directory'
+
 /**
  * Import a skill from a ZIP into an agent's workspace.
  * Validates the ZIP upfront (file count, size, path traversal, SKILL.md presence)
@@ -2310,8 +2312,10 @@ export async function importSkillFromZip(
     throw new Error(validation.error || 'Invalid skill package')
   }
 
+  const { files, locks } = await agents.require(agentSlug)
   const { openZipSource } = await import('@shared/lib/utils/zip')
   const reader = await openZipSource(zip)
+  let destDir: string | undefined
   try {
     const { stripPrefix } = validation
 
@@ -2334,23 +2338,28 @@ export async function importSkillFromZip(
       .replace(/[^a-z0-9]+/g, '-')
       .replace(/^-+|-+$/g, '') || 'imported-skill'
 
-    // Ensure unique directory name
-    const files = await agentFiles(agentSlug)
+    // mkdir accepts an existing directory. Reserve the name under the agent's
+    // lock so a failed import cannot roll back another import's files.
     await files.mkdir(skillWorkspacePath())
     let dirName = baseDirName
-    let suffix = 1
-    while ((await files.stat(skillWorkspacePath(dirName))) !== null) {
-      dirName = `${baseDirName}-${suffix}`
-      suffix++
+    const token = await locks.acquire(SKILL_IMPORT_DIRECTORY_LOCK)
+    try {
+      let suffix = 1
+      while (await files.stat(skillWorkspacePath(dirName))) {
+        dirName = `${baseDirName}-${suffix++}`
+      }
+      const candidate = skillWorkspacePath(dirName)
+      await files.mkdir(candidate)
+      destDir = candidate
+    } finally {
+      await locks.release(SKILL_IMPORT_DIRECTORY_LOCK, token)
     }
 
-    const destDir = skillWorkspacePath(dirName)
-    await files.mkdir(destDir)
-
+    // A skill becomes discoverable as soon as SKILL.md exists. Write it last.
+    const assets = realEntries.filter((entry) => entry !== skillMdEntry)
     let totalExtracted = 0
-    for (const entry of reader.entries) {
+    for (const entry of [...assets, skillMdEntry]) {
       if (entry.isDirectory) continue
-      if (entry.fileName.startsWith('__MACOSX/')) continue
 
       let entryName = stripPrefix
         ? entry.fileName.replace(stripPrefix, '')
@@ -2377,6 +2386,19 @@ export async function importSkillFromZip(
       skillDir: dirName,
       skillName: frontmatter.name || getDisplayName(dirName),
     }
+  } catch (error) {
+    if (destDir) {
+      try {
+        await files.delete(destDir, { recursive: true })
+      } catch (cleanupError) {
+        throw new AggregateError(
+          [error, cleanupError],
+          `Import failed and cleanup of skill directory "${destDir}" failed`,
+          { cause: error },
+        )
+      }
+    }
+    throw error
   } finally {
     reader.close()
   }
