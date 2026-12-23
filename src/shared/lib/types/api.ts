@@ -328,6 +328,8 @@ export interface ApiMessage {
    * send whose id is here is delivered, the same as a match on `id`.
    */
   mergedSendUuids?: string[]
+  /** The first agent message after a background task's notification woke the agent. */
+  afterBackgroundWake?: boolean
   /**
    * Summarized extended-thinking blocks persisted in the session transcript,
    * in order. Absent when the turn had no thinking or the transcript predates

@@ -66,6 +66,8 @@ export interface TransformedMessage {
   forked?: boolean
   /** Ids of the other sends the runtime delivered in this same user turn */
   mergedSendUuids?: string[]
+  /** The first agent message after a background task's notification woke the agent */
+  afterBackgroundWake?: boolean
   /**
    * Summarized extended-thinking blocks, in order. Only present when the
    * transcript carries non-empty text (CLI 2.1.181+ — older transcripts persist
@@ -583,6 +585,9 @@ export function transformMessages(entries: (JsonlMessageEntry | JsonlSystemEntry
     result.push(...run.informationals)
   }
 
+  // Set by a task notification, cleared by the next user or agent message.
+  let wokenByBackgroundTask = false
+
   for (const entry of mergedEntries) {
     for (const run of runsBeforeUuid.get(entry.uuid) ?? []) pushRun(run, false)
 
@@ -592,6 +597,7 @@ export function transformMessages(entries: (JsonlMessageEntry | JsonlSystemEntry
     // Skip SDK-injected task notification messages (sub-agent results). A
     // Monitor's output is the one kind that is shown, in its own item.
     if (isTaskNotificationMessage(entry)) {
+      wokenByBackgroundTask = true
       const monitor = monitorNotificationOf(entry)
       if (monitor) {
         result.push({
@@ -693,6 +699,9 @@ export function transformMessages(entries: (JsonlMessageEntry | JsonlSystemEntry
       }
     }
 
+    const afterBackgroundWake = wokenByBackgroundTask && messageType === 'assistant'
+    wokenByBackgroundTask = false
+
     result.push({
       id: entry.uuid,
       type: messageType,
@@ -701,6 +710,7 @@ export function transformMessages(entries: (JsonlMessageEntry | JsonlSystemEntry
       createdAt: new Date(entry.timestamp),
       ...(entry.error && { apiError: entry.error }),
       ...(entry.isQueuedCommand && { queued: true }),
+      ...(afterBackgroundWake && { afterBackgroundWake: true }),
       ...(entry.forkedFrom && { forked: true }),
       ...(entry.mergedSendUuids?.length && { mergedSendUuids: entry.mergedSendUuids }),
       ...(thinking && thinking.length > 0 && { thinking }),

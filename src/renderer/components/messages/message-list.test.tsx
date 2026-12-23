@@ -878,6 +878,83 @@ describe('MessageList', () => {
     )
   })
 
+  it('keeps the answer visible when a background task wakes the agent after it', () => {
+    mockMessagesData.data = [
+      createUserMessage({
+        content: { text: 'Review the script' },
+        createdAt: new Date('2025-01-01T00:00:00Z'),
+      }),
+      createAssistantMessage({
+        content: { text: 'Searching the project files.' },
+        createdAt: new Date('2025-01-01T00:00:05Z'),
+        toolCalls: [createToolCall({ name: 'Bash' })],
+      }),
+      createAssistantMessage({
+        content: { text: 'The script covers the main points.' },
+        createdAt: new Date('2025-01-01T00:00:10Z'),
+      }),
+      createAssistantMessage({
+        content: { text: 'Checking what the search found.' },
+        createdAt: new Date('2025-01-01T00:00:12Z'),
+        toolCalls: [createToolCall({ name: 'Read' })],
+        afterBackgroundWake: true,
+      }),
+      createAssistantMessage({
+        content: { text: 'That was the old search finishing.' },
+        createdAt: new Date('2025-01-01T00:00:15Z'),
+      }),
+    ]
+
+    renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+
+    expect(screen.getByText('The script covers the main points.')).toBeInTheDocument()
+    expect(screen.getByText('That was the old search finishing.')).toBeInTheDocument()
+    expect(screen.queryByText('Searching the project files.')).not.toBeInTheDocument()
+    expect(screen.queryByText('Checking what the search found.')).not.toBeInTheDocument()
+
+    const summaries = screen.getAllByTestId('turn-summary')
+    expect(summaries).toHaveLength(2)
+    expect(summaries[0]).toHaveTextContent('Worked for 10s')
+    expect(summaries[1]).toHaveTextContent('Worked for 3s')
+    expect(summaries[1]).toHaveTextContent('1 tool call')
+    expect(summaries[1]).not.toHaveTextContent('+')
+
+    const transcript = screen.getByTestId('message-list').textContent ?? ''
+    expect(transcript.indexOf('The script covers the main points.')).toBeLessThan(
+      transcript.indexOf('Worked for 3s'),
+    )
+    expect(transcript.indexOf('Worked for 3s')).toBeLessThan(
+      transcript.indexOf('That was the old search finishing.'),
+    )
+  })
+
+  it('keeps a background wake that arrives mid-work in the same folded work', () => {
+    mockMessagesData.data = [
+      createUserMessage({
+        content: { text: 'Prepare the report' },
+        createdAt: new Date('2025-01-01T00:00:00Z'),
+      }),
+      createAssistantMessage({
+        content: { text: 'Starting a helper.' },
+        createdAt: new Date('2025-01-01T00:00:05Z'),
+        toolCalls: [createToolCall({ name: 'Agent' })],
+      }),
+      createAssistantMessage({
+        content: { text: 'The report is ready.' },
+        createdAt: new Date('2025-01-01T00:00:20Z'),
+        afterBackgroundWake: true,
+      }),
+    ]
+
+    renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" />)
+
+    expect(screen.getByText('The report is ready.')).toBeInTheDocument()
+    expect(screen.queryByText('Starting a helper.')).not.toBeInTheDocument()
+    const summaries = screen.getAllByTestId('turn-summary')
+    expect(summaries).toHaveLength(1)
+    expect(summaries[0]).toHaveTextContent('Worked for 20s')
+  })
+
   it('keeps structural notices visible inside a collapsed turn', () => {
     mockMessagesData.data = [
       createUserMessage({ content: { text: 'Do the work' } }),
