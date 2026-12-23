@@ -135,9 +135,6 @@ export interface SessionMetadata extends RuntimeOptions {
   // Provider that produced each API-error message, keyed by transcript uuid,
   // so the error keeps its own provider's copy after the session switches.
   errorProviders?: Record<string, LlmProviderId>
-  // Platform charges a single cache write rate. Only messages that actually
-  // reported a 1h split need provenance to distinguish them from direct Claude.
-  platformHourlyCacheIds?: string[]
   // X-Agent: present when this session was created by another agent invoking this one.
   // Such sessions are hidden as automated until promoted for human input.
   invokedSessions?: import('@shared/lib/services/x-agent/invoked-session-schema').InvokedSession[]

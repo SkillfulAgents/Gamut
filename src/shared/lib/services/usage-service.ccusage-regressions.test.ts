@@ -88,19 +88,22 @@ describe('CCUsage post-v15.2 calculation regressions', () => {
     })
   })
 
-  it('keeps an explicit one-hour rate on a model that normally has one write price', async () => {
+  it.each([
+    [{}, 4, 4],
+    [{ cacheCreationPerMtok: 3 }, 3, 3],
+    [{ cacheCreation1hPerMtok: 7 }, 4, 7],
+    [{ cacheCreationPerMtok: 3, cacheCreation1hPerMtok: 0 }, 3, 0],
+  ] as const)('prices Gemini writes using a single rate unless overridden with %j', async (rates, short, hourly) => {
     const model = 'gemini-4-carbon'
     settingsMock.mockReturnValue({ modelPricing: {
-      [model]: { inputPerMtok: 4, outputPerMtok: 20, cacheCreation1hPerMtok: 7 },
+      [model]: { inputPerMtok: 4, outputPerMtok: 20, ...rates },
     } })
     const entry = assistantEntry({ id: 'hourly', model, usage: {
       cache_creation_input_tokens: 200, cache_creation: { ephemeral_1h_input_tokens: 150 },
     } })
     await withTranscript([entry], async ({ sessionPath }) => {
-      const total = await loadSessionUsageTotals({
-        ...sessionOptions(sessionPath), loadUsageMetadata: async () => ({ session: { platformHourlyCacheIds: ['hourly'] } }),
-      })
-      expect(total.totalCost).toBeCloseTo((50 * 4 + 150 * 7) / 1e6, 10)
+      const total = await loadSessionUsageTotals(sessionOptions(sessionPath))
+      expect(total.totalCost).toBeCloseTo((50 * short + 150 * hourly) / 1e6, 10)
     })
   })
 
@@ -334,44 +337,32 @@ describe('CCUsage post-v15.2 calculation regressions', () => {
     })
   })
 
-  it('prices only identified Platform writes at the flat rate, even after switching providers', async () => {
-    // Live Haiku 5.5 usage with an explicit 1h TTL. Native Claude and the
-    // proxy send the same duration fields, but price them differently.
+  it.each(['platform', 'anthropic'])('prices Claude hourly writes at 2× input on %s without reading the session index', async llmProvider => {
+    // Live Haiku 5.5 counters. The provider and a stale costUSD must not change
+    // the rate when the user switches connections or reopens a saved session.
     const model = 'claude-haiku-5-5'
-    const usage = {
-      input_tokens: 22, output_tokens: 4, cache_creation_input_tokens: 6_850,
-      cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 6_850 },
-    }
-    const rows = ['platform', 'direct'].map((id) => assistantEntry({
-      id, model, usage, timestamp: '2026-12-23T12:00:00Z',
-    }))
-    const loadUsageMetadata = vi.fn(async () => ({ session: { platformHourlyCacheIds: ['platform'] } }))
-    await withTranscript(rows, async ({ claudePath, sessionPath }) => {
-      const [day] = await loadDailyUsageData({ ...dailyOptions(claudePath), loadUsageMetadata })
-      expect(day.cacheCreationTokens).toBe(13_700)
-      expect(day.totalCost).toBeCloseTo(0.00086045 + 0.0013742, 10)
-      settingsMock.mockReturnValue({ llmProvider: 'platform' })
-      await expect(loadSessionUsageTotals({ ...sessionOptions(sessionPath), loadUsageMetadata }))
-        .resolves.toMatchObject({ totalCost: day.totalCost, totalTokens: 13_752, usageIncomplete: false })
-      expect(loadUsageMetadata).toHaveBeenCalledTimes(2)
-      await expect(loadSessionUsageTotals({
-        ...sessionOptions(sessionPath), loadUsageMetadata: async () => { throw new Error('unavailable') },
-      })).resolves.toMatchObject({ totalTokens: 13_752, usageIncomplete: true })
+    const row = assistantEntry({
+      id: 'hourly', model, timestamp: '2026-12-23T12:00:00Z', costUSD: 0.00086045,
+      usage: {
+        input_tokens: 22, output_tokens: 4, cache_creation_input_tokens: 6_850,
+        cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 6_850 },
+      },
+    })
+    settingsMock.mockReturnValue({ llmProvider })
+    const loadForkMetadata = vi.fn(async () => ({}))
+    await withTranscript([row], async ({ claudePath, sessionPath }) => {
+      const [day] = await loadDailyUsageData({ ...dailyOptions(claudePath), loadForkMetadata })
+      expect(day.cacheCreationTokens).toBe(6_850)
+      expect(day.totalCost).toBeCloseTo(0.0013742, 10)
+      await expect(loadSessionUsageTotals({ ...sessionOptions(sessionPath), loadForkMetadata }))
+        .resolves.toEqual({ totalCost: day.totalCost, totalTokens: 6_876, usageIncomplete: false, priceMissing: false })
+      expect(loadForkMetadata).not.toHaveBeenCalled()
 
       settingsMock.mockReturnValue({
-        modelPricing: { [model]: { inputPerMtok: 1, outputPerMtok: 5, cacheCreation1hPerMtok: 0 } },
+        llmProvider, modelPricing: { [model]: { inputPerMtok: 1, outputPerMtok: 5, cacheCreation1hPerMtok: 0 } },
       })
-      await expect(loadSessionUsageTotals({ ...sessionOptions(sessionPath), loadUsageMetadata }))
-        .resolves.toMatchObject({ totalCost: 2 * (22 + 4 * 5) / 1_000_000, totalTokens: 13_752 })
-    })
-  })
-
-  it('avoids a session index read for ordinary cache writes', async () => {
-    const loadUsageMetadata = vi.fn(async () => ({}))
-    const row = assistantEntry({ id: 'ordinary', usage: { cache_creation_input_tokens: 100 } })
-    await withTranscript([row], async ({ sessionPath }) => {
-      await loadSessionUsageTotals({ ...sessionOptions(sessionPath), loadUsageMetadata })
-      expect(loadUsageMetadata).not.toHaveBeenCalled()
+      await expect(loadSessionUsageTotals(sessionOptions(sessionPath)))
+        .resolves.toMatchObject({ totalCost: (22 + 4 * 5) / 1_000_000, totalTokens: 6_876 })
     })
   })
 

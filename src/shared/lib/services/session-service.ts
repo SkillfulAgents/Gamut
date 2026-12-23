@@ -203,22 +203,6 @@ export async function recordErrorProvider(
   })
 }
 
-/** Keep the API message ID, shared across content blocks, only for the
- * exceptional writes whose price would otherwise be ambiguous on replay. */
-export async function recordPlatformHourlyCacheWrite(
-  store: SessionStore,
-  sessionId: string,
-  messageId: string,
-): Promise<void> {
-  await store.index.update(sessionId, (current) => {
-    // A delayed frame must not recreate a deleted session.
-    if (!current) return null
-    const ids = current.meta?.platformHourlyCacheIds ?? []
-    if (ids.includes(messageId)) return null
-    return { ...current.meta, platformHourlyCacheIds: [...ids, messageId] }
-  })
-}
-
 export type AutomationStatusResult = 'updated' | 'not-automation' | 'already-final'
 
 /**

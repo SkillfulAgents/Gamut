@@ -516,7 +516,7 @@ describe('createAgentRegistry', () => {
         dir: '.claude/projects/-workspace',
         since: '20260901',
         loadStatus: { incomplete: false },
-        loadUsageMetadata: expect.any(Function),
+        loadForkMetadata: expect.any(Function),
       })
     })
 
@@ -541,24 +541,23 @@ describe('createAgentRegistry', () => {
       expect(fake.loadSessionUsageTotals).toHaveBeenCalledWith({
         files: actor.files,
         transcript: '.claude/projects/-workspace/s1.jsonl',
-        loadUsageMetadata: expect.any(Function),
+        loadForkMetadata: expect.any(Function),
       })
     })
 
-    it('looks up Platform cache writes for the requested session or the whole agent', async () => {
+    it('provides fork sources for the requested session or the whole agent', async () => {
       indexStorage.use = createInMemorySessionIndexStorage
       const actor = createAgentRegistry(fake.deps).get('a') as LocalAgentActor
-      await actor.store.index.update('s1', () => ({ platformHourlyCacheIds: ['msg-1'] }))
-      await actor.store.index.update('s2', () => ({ platformHourlyCacheIds: ['msg-2'] }))
-      await actor.store.index.update('s3', () => ({ name: 'No hourly writes' }))
+      await actor.store.index.update('s1', () => ({ forkedFromSessionId: 'parent-1' }))
+      await actor.store.index.update('s2', () => ({ forkedFromSessionId: 'parent-2' }))
 
       await actor.sessions.usage('s1')
       await actor.usage.daily()
       const session = fake.loadSessionUsageTotals.mock.calls[0][0]
       const daily = fake.loadDailyUsageData.mock.calls[0][0]
-      expect(await session.loadUsageMetadata?.()).toEqual({ s1: { platformHourlyCacheIds: ['msg-1'] } })
-      expect(await daily.loadUsageMetadata?.()).toMatchObject({
-        s1: { platformHourlyCacheIds: ['msg-1'] }, s2: { platformHourlyCacheIds: ['msg-2'] },
+      expect(await session.loadForkMetadata?.()).toEqual({ s1: { forkedFromSessionId: 'parent-1' } })
+      expect(await daily.loadForkMetadata?.()).toMatchObject({
+        s1: { forkedFromSessionId: 'parent-1' }, s2: { forkedFromSessionId: 'parent-2' },
       })
     })
 

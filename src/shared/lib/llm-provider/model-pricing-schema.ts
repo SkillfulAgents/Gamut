@@ -1,7 +1,7 @@
 import { z } from 'zod'
 
-// USD per million tokens. The proxy supplies the four common rates. Some
-// direct providers also distinguish one-hour cache creation.
+// USD per million tokens. Models with duration pricing can also specify
+// a separate one-hour cache write rate.
 const rate = z.number().nonnegative()
 const rateCardSchema = z.strictObject({
   input: rate,

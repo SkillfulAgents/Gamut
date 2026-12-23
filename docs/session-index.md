@@ -36,11 +36,9 @@ A transcript the listing lacks is confirmed gone by its own stat before its entr
 
 A directory's mtime cannot tell two changes in one tick of the filesystem's clock apart, and a network filesystem can tick as slowly as once a second. So an mtime is trusted to mean "unchanged" only once the directory has been listed a whole tick (`DIRECTORY_TICK_MS`) after that mtime was first seen, or when it was already long past by then; until that, every read lists the directory again (a listing, no stats). That is what catches a transcript removed by hand a moment after a listing. Independently, activity recorded for a transcript the index has not seen makes the next read list the directory again, whatever its mtime says (`index.lookAgain()`).
 
-## Cache-write pricing
+## Usage in forked sessions
 
-Claude and Gamut Platform can report identical one-hour cache writes but charge different rates. The live session saves the API message ID in `platformHourlyCacheIds` only for Platform responses that report these writes. It ignores replayed frames and stores each ID once across repeated content blocks. The IDs belong to the session that incurred the charge. They survive provider changes and a full export. A fork starts with its own set.
-
-A usage read consults the index for one-hour writes or a mismatch between a file's owning session and the session recorded inside it. The latter can happen when a fork copies subagent files verbatim. The loader checks `forkedFromSessionId` before excluding a copied file's charges, so renamed imports still count. See the [calculation audit](ccusage-calculation-audit.md).
+A usage scan reads the index only when a transcript's owning session differs from the session recorded inside it. A fork can copy subagent files verbatim. The loader checks `forkedFromSessionId` before excluding those charges so that renamed imports still count. See the [calculation audit](ccusage-calculation-audit.md).
 
 ## Last activity
 

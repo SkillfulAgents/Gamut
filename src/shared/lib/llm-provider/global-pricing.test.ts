@@ -78,6 +78,20 @@ describe('global model pricing', () => {
     ).toEqual(price)
   })
 
+  it('uses the same hourly price for Claude across providers and respects explicit rate overrides', () => {
+    const id = 'claude-sonnet-4-6'
+    const models = [id, `anthropic/${id}`].map((name) => ({
+      id: name, label: name, supportedEfforts: ['low' as const],
+    }))
+    for (const model of withGlobalModelPricing(models, { [id]: price })) {
+      expect(model.pricing?.cacheCreation1hPerMtok).toBe(2 * price.inputPerMtok)
+    }
+    const custom = { ...price, cacheCreation1hPerMtok: 0 }
+    for (const model of withGlobalModelPricing(models, { [id]: custom })) {
+      expect(model.pricing?.cacheCreation1hPerMtok).toBe(0)
+    }
+  })
+
   it('shares base rates, including speed multipliers, across providers', () => {
     expect(pricingFor('openai/gpt-5.5')).toEqual(pricingFor('gpt-5.5'))
     expect(pricingFor('x-ai/grok-4.7')).toEqual(pricingFor('grok-4.7'))

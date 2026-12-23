@@ -280,29 +280,37 @@ describe('Gamut session ownership', () => {
   const hourly = {
     cache_creation_input_tokens: 100, cache_creation: { ephemeral_1h_input_tokens: 100 },
   }
-  const options = { loadUsageMetadata: async () => ({ a: { platformHourlyCacheIds: ['gateway'] } }) }
 
-  it('uses Platform write pricing only in the owning session even for identical message IDs', async () => {
+  it('prices one-hour writes identically across sessions that reuse a message ID', async () => {
     const files = await transcripts({
       'a.jsonl': [block('m', null, 1, { usage: hourly })],
       'b.jsonl': [block('m', null, 1, { sessionId: 'b', usage: hourly })],
     })
-    const a = await loadSessionUsageTotals({ ...options, files, transcript: 'logs/a.jsonl' })
-    const b = await loadSessionUsageTotals({ ...options, files, transcript: 'logs/b.jsonl' })
-    expect(a.totalCost).toBeCloseTo(0.00105, 10)
+    const a = await loadSessionUsageTotals({ files, transcript: 'logs/a.jsonl' })
+    const b = await loadSessionUsageTotals({ files, transcript: 'logs/b.jsonl' })
+    expect(a.totalCost).toBeCloseTo(0.001275, 10)
     expect(b.totalCost).toBeCloseTo(0.001275, 10)
-    expect(await loadDailyUsageData({ ...options, files, dir: 'logs' })).toMatchObject([{
+    expect(await loadDailyUsageData({ files, dir: 'logs' })).toMatchObject([{
       inputTokens: 200, cacheCreationTokens: 200, totalCost: expect.closeTo(a.totalCost + b.totalCost, 10),
     }])
   })
 
-  it('looks up the owning path for workflow files with a different serialized id', async () => {
+  it('keeps hourly writes from a workflow with a different serialized session ID', async () => {
     const files = await transcripts({
       'a/subagents/workflows/run/agent-x.jsonl': [block('m', null, 1, { sessionId: 'nested', usage: hourly })],
     })
-    expect(await loadDailyUsageData({ ...options, files, dir: 'logs' })).toMatchObject([{
-      cacheCreationTokens: 100, totalCost: expect.closeTo(0.00105, 10),
+    expect(await loadDailyUsageData({ files, dir: 'logs' })).toMatchObject([{
+      cacheCreationTokens: 100, totalCost: expect.closeTo(0.001275, 10),
     }])
+  })
+
+  it('flags an incomplete report if a potential copy cannot be checked against the index', async () => {
+    const files = await transcripts({
+      'a/subagents/agent-x.jsonl': [block('m', null, 1, { sessionId: 'other' })],
+    })
+    const loadForkMetadata = async () => { throw new Error('index unavailable') }
+    expect(await loadSessionUsageTotals({ files, loadForkMetadata, transcript: 'logs/a.jsonl' }))
+      .toMatchObject({ usageIncomplete: true, totalTokens: 125 })
   })
 
   it.each([false, true])('excludes inherited subagent files from a fork (source present=%s)', async present => {
@@ -313,11 +321,11 @@ describe('Gamut session ownership', () => {
       'a/subagents/agent-x.jsonl': [child],
       'a/subagents/agent-y.jsonl': [block('n', null, 3, { id: 'new-child' })],
     })
-    const loadUsageMetadata = async () => ({ a: { forkedFromSessionId: 'source' } })
-    expect(await loadSessionUsageTotals({ files, loadUsageMetadata, transcript: 'logs/a.jsonl' })).toEqual({
+    const loadForkMetadata = async () => ({ a: { forkedFromSessionId: 'source' } })
+    expect(await loadSessionUsageTotals({ files, loadForkMetadata, transcript: 'logs/a.jsonl' })).toEqual({
       totalTokens: 250, totalCost: 0.00135, usageIncomplete: false, priceMissing: false,
     })
-    expect(await loadDailyUsageData({ files, dir: 'logs', loadUsageMetadata })).toMatchObject([{
+    expect(await loadDailyUsageData({ files, dir: 'logs', loadForkMetadata })).toMatchObject([{
       inputTokens: present ? 300 : 200, totalCost: present ? 0.002625 : 0.00135,
     }])
   })

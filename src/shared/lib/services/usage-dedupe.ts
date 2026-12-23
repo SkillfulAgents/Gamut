@@ -16,7 +16,6 @@ export interface CountedUsage extends ParsedTokenUsage {
   date: string
   model: string
   timestampMs: number
-  messageId?: string
   requestId?: string
   sessionId: string
   /** The host session that owns this file, including nested workflows. */

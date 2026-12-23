@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from 'vitest'
 import { InMemoryFileOps } from '../agent-actor/testing/in-memory-file-ops'
 import { loadDailyUsageData, loadSessionUsageTotals } from './usage-service'
 import { isCcusage2013, referenceTotals } from './testing/ccusage-reference'
-import { hourlyCacheMessageId } from './usage-transcript-schema'
 
 vi.mock('../config/settings', () => ({ getSettings: async () => ({}) }))
 
@@ -83,15 +82,14 @@ describe('CCUsage iteration accounting (#1423, #1719, #2085, #2672)', () => {
     await check([row(split(large))], 225, 0.001275, false)
   })
 
-  it.each([
-    ['ordinary writes', { cache_creation_input_tokens: 100 }, undefined],
-    ['zeroed parent', { ...zero, cache_creation: main.cache_creation, iterations: [main] }, undefined],
-    ['zeroed advisor', { iterations: [{ ...advisor, ...zero, cache_creation: main.cache_creation }] }, undefined],
-    ['untagged iteration', { iterations: [{ cache_creation: main.cache_creation }] }, undefined],
-    ['hourly main', { cache_creation: main.cache_creation }, 'm'],
-    ['hourly advisor only', { ...zero, iterations: [{ ...advisor, cache_creation: main.cache_creation }] }, 'm'],
-    ['hourly advisor iteration', { iterations: [{ ...advisor, iterations: [main] }] }, 'm'],
-  ] as const)('records Platform cache duration evidence for %s', (_name, usage, expected) => {
-    expect(hourlyCacheMessageId(row(usage).message)).toBe(expected)
+  it('prices a one-hour advisor write even when the parent reports no usage', async () => {
+    // 20 input, 10 output and 80 hourly writes at Opus 4.6 prices.
+    const item = { ...advisor, cache_creation: main.cache_creation }
+    await check([row({ ...zero, iterations: [item] })], 110, 0.00115, false)
+  })
+
+  it('ignores stale hourly details on zeroed advisor rows', async () => {
+    const item = { ...advisor, ...zero, cache_creation: main.cache_creation }
+    await check([row({ iterations: [item] })], 125, 0.000675, false)
   })
 })

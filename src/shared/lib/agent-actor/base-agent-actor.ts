@@ -392,7 +392,7 @@ function createSessionOps(
     loadSessionUsageTotals({
       files: store.files,
       transcript: transcriptPath(store, sessionId),
-      loadUsageMetadata: async () => ({ [sessionId]: (await store.index.get(sessionId))?.meta ?? {} }),
+      loadForkMetadata: async () => ({ [sessionId]: (await store.index.get(sessionId))?.meta ?? {} }),
     }))
   // The container's CLI process rewrites the transcript on exit, so the container drops the session before the files go.
   const release = async (sessionId: string) => {
@@ -775,7 +775,7 @@ function createUsageOps(store: SessionStore): UsageOps {
       const loadStatus = { incomplete: false }
       const daily = await loadDailyUsageData({
         files: store.files, dir: store.transcriptsDir, ...options, loadStatus,
-        loadUsageMetadata: () => store.index.metadata(),
+        loadForkMetadata: () => store.index.metadata(),
       })
       return { daily, incomplete: loadStatus.incomplete }
     }),

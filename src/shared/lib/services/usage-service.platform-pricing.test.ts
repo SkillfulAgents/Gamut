@@ -90,11 +90,14 @@ async function checkRequest(
   const search = model.startsWith('grok-') ? 0.005 : /^(claude|gpt)-/.test(model) ? 0.01 : 0
   const searches = search ? 2 : 0
   const generated = 209
-  const promptCost = (fresh * input + writes * write + reads * read) * (prompt >= start ? inputFactor : 1)
+  // Claude charges 2× the selected input rate for the hourly portion.
+  // The total write count still contributes to the context tier only once.
+  const hourly = model.startsWith('claude-') ? Math.floor(writes / 2) : 0
+  const writeCost = (writes - hourly) * write + hourly * 2 * input
+  const promptCost = (fresh * input + writeCost + reads * read) * (prompt >= start ? inputFactor : 1)
   const outputCost = generated * output * (prompt >= start ? outputFactor : 1)
   const factor = { fast, slow, standard: 1 }[speed]
   const expected = (promptCost + outputCost) * factor / 1e6 + searches * search
-  const hourly = model.startsWith('claude-') ? Math.floor(writes / 2) : 0
   await checkReports(model, [fresh, writes, reads], generated, speed, searches, hourly, expected, time)
 }
 
@@ -107,8 +110,7 @@ async function checkReports(
     timestamp: time, requestId: 'req', message: { id: 'msg', model, usage: {
       input_tokens: fresh, output_tokens: generated,
       cache_creation_input_tokens: writes, cache_read_input_tokens: reads,
-      // Reproduce the SDK's zero padding on translated messages. Platform
-      // charges its regular write rate for positive Claude hourly splits too.
+      // Reproduce the SDK's zero padding on translated messages.
       cache_creation: {
         ephemeral_5m_input_tokens: model.startsWith('claude-') ? writes - hourly : 0,
         ephemeral_1h_input_tokens: hourly,
@@ -117,23 +119,22 @@ async function checkReports(
     } },
   })
   await files.write('logs/session.jsonl', Buffer.from(JSON.stringify(row) + '\n'))
-  const options = { files, loadUsageMetadata: async () => ({ session: { platformHourlyCacheIds: hourly ? ['msg'] : [] } }) }
   const context = JSON.stringify({ model, time, speed, fresh, writes, reads })
-  const result = await loadDailyUsageData({ ...options, dir: 'logs' })
+  const result = await loadDailyUsageData({ files, dir: 'logs' })
   expect(result, context).toMatchObject([{
     inputTokens: fresh, outputTokens: generated, cacheCreationTokens: writes, cacheReadTokens: reads,
     totalCost: expect.closeTo(expected, 9), priceMissing: false,
     modelBreakdowns: [{ modelName: model, cost: expect.closeTo(expected, 9) }],
   }])
-  expect(await loadSessionUsageTotals({ ...options, transcript: 'logs/session.jsonl' }), context).toEqual({
+  expect(await loadSessionUsageTotals({ files, transcript: 'logs/session.jsonl' }), context).toEqual({
     totalTokens: fresh + writes + reads + generated, totalCost: expect.closeTo(expected, 9),
     usageIncomplete: false, priceMissing: false,
   })
 }
 
 // Counters from successful synthetic Platform requests on 2026-12-23. The
-// last column is the dollar equivalent of the proxy's inference and search
-// billing events. These checks need neither a live key nor a proxy checkout.
+// last column includes inference and reported searches. The one-hour Claude
+// case uses Anthropic's 2× rate, ahead of the proxy correction.
 type Sample = [
   model: string, prompt: Prompt, output: number, speed: Speed, searches: number, hourlyWrites: number, usd: number,
 ]
@@ -156,12 +157,12 @@ const samples: Sample[] = [
   ['grok-4.7', [5_588, 0, 4_352], 189, 'fast', 2, 0, 0.038972],
   ['gpt-6-luna', [3, 293_027, 0], 32, 'standard', 0, 0, 0.07328135],
   ['kimi-k3', [30, 0, 0], 80, 'fast', 0, 0, 0.001935],
-  ['claude-haiku-5-5', [22, 6_850, 0], 4, 'standard', 0, 6_850, 0.00086045],
+  ['claude-haiku-5-5', [22, 6_850, 0], 4, 'standard', 0, 6_850, 0.0013742],
   ['gpt-6.1-terra', [15, 0, 0], 5, 'slow', 0, 0, 0.00002],
 ]
 
 describe('Platform billing controls', () => {
-  it.each(samples)('replays %s sample %# against the Platform billing amount', async (...sample) => {
+  it.each(samples)('replays %s sample %# against the expected charge', async (...sample) => {
     await checkReports(...sample, '2026-12-23T12:00:00Z')
   })
 

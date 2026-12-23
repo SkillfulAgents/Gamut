@@ -4,6 +4,16 @@ import { modelPricingTableSchema, type PricingEntry, type RateCard, type SpeedMu
 
 const PRICING = modelPricingTableSchema.parse(MODEL_PRICING)
 
+// The same Claude model has the same one-hour write rate on every connection.
+// Fill it once for both the catalog and usage reporting, including older tiers.
+for (const [id, entry] of Object.entries(PRICING)) {
+  if (!id.startsWith('claude-')) continue
+  for (const card of [entry, ...(entry.historicalRates ?? [])]) {
+    card.cacheCreation1h ??= card.input * 2
+    if (card.longContext) card.longContext.cacheCreation1h ??= card.longContext.input * 2
+  }
+}
+
 // CCUsage v20.1.4 lists these deployments at exactly the base model's
 // fast rate in all four buckets. A suffix alone is insufficient evidence,
 // e.g. kimi-k3-fast has a different price from Platform's fast Kimi K3.

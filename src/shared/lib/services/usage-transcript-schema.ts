@@ -123,27 +123,3 @@ export function parseUsageEntry(value: unknown, row: TranscriptLink): UsageEntry
     uuid: row.uuid, parentUuid: row.parentUuid, isSidechain: inner.isSidechain ?? true,
   }
 }
-
-export const hourlyCacheMessageIdSchema = z.string().min(1).max(512)
-
-function reportsHourlyWrites(usage: TokenUsage & {
-  iterations?: ((TokenUsage & { type?: string }) | null)[] | null
-}) {
-  // A zeroed compaction row can retain its old duration fields.
-  if (usage.cache_creation_input_tokens === 0) return false
-  return usage.cache_creation?.ephemeral_1h_input_tokens || usage.iterations?.some(
-    item => item?.type === 'message' && item.cache_creation?.ephemeral_1h_input_tokens,
-  )
-}
-
-/** A response's message ID stays the same across its SDK content blocks.
- * Advisor turns can carry the duration detail only inside iterations. */
-export function hourlyCacheMessageId(message: unknown): string | undefined {
-  const parsed = usageEntrySchema.shape.message.safeParse(message)
-  if (!parsed.success || !parsed.data?.usage) return
-  const { id, usage } = parsed.data
-  if (!reportsHourlyWrites(usage) && !usage.iterations?.some(
-    item => item?.type === 'advisor_message' && reportsHourlyWrites(item),
-  )) return
-  return hourlyCacheMessageIdSchema.safeParse(id).data
-}

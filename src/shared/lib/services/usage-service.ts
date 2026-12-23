@@ -53,8 +53,8 @@ export interface UsageLoadStatus {
 
 interface UsageSource {
   files: StoreFileOps
-  /** Read the index only for 1h writes or a possible copied transcript. */
-  loadUsageMetadata?: () => Promise<Record<string, Pick<SessionMetadata, 'platformHourlyCacheIds' | 'forkedFromSessionId'>>>
+  /** Only consult the index when a transcript might have been copied by a fork. */
+  loadForkMetadata?: () => Promise<Record<string, Pick<SessionMetadata, 'forkedFromSessionId'>>>
 }
 
 /** Every `.jsonl` at or below `dir` in the agent's workspace. */
@@ -68,7 +68,7 @@ interface SessionLoadOptions extends CommonLoadOptions, UsageSource {
 }
 
 function cacheCreation1hRate(pricing: RateCard): number {
-  return pricing.cacheCreation1h ?? pricing.input * 2
+  return pricing.cacheCreation1h ?? pricing.cacheCreation
 }
 
 function deriveTierRate(tierRate: number, baseRate: number, replacementBaseRate: number): number {
@@ -122,9 +122,11 @@ function rateCardFromOverride(
   const output = override.outputPerMtok
   const cacheCreation =
     override.cacheCreationPerMtok ?? deriveInputRelatedRate(input, staticPricing, 'cacheCreation')
-  const cacheCreation1h =
-    override.cacheCreation1hPerMtok ??
-    deriveInputRelatedRate(input, staticPricing, 'cacheCreation1h')
+  const cacheCreation1h = override.cacheCreation1hPerMtok ?? (
+    staticPricing && staticPricing.cacheCreation1h === undefined
+      ? cacheCreation
+      : deriveInputRelatedRate(input, staticPricing, 'cacheCreation1h')
+  )
   const cacheRead =
     override.cacheReadPerMtok ?? deriveInputRelatedRate(input, staticPricing, 'cacheRead')
   const pricing: PricingEntry = {
@@ -163,7 +165,6 @@ interface ResolvedPrice {
   // Some names already specify fast service. A price set on that
   // deployment itself already includes the premium.
   fastDeployment?: 'base' | 'included'
-  writeRate: 'single' | 'hourly' | 'by-provider'
   searchRate?: number
 }
 
@@ -177,19 +178,12 @@ function resolveRateCard(model: string, overrides: GlobalModelPricing): Resolved
   const rates = override ? rateCardFromOverride(override, base) : base
   if (!rates) return null
 
-  // Native Claude has a duration premium. Other built-ins with only one
-  // write rate use it for both durations, including older unmarked logs.
-  // An explicit hourly override (including zero) always wins.
-  let writeRate: ResolvedPrice['writeRate'] = 'by-provider'
-  if (override?.cacheCreation1hPerMtok !== undefined) writeRate = 'hourly'
-  else if (id && !id.startsWith('claude-') && base?.cacheCreation1h === undefined) writeRate = 'single'
-
   // Mirrors hostedWebSearchUsage in the Platform proxy's service-pricing.ts.
   let searchRate: number | undefined
   if (id?.startsWith('grok-')) searchRate = 0.005
   else if (id?.startsWith('claude-') || id?.startsWith('gpt-')) searchRate = 0.01
   return {
-    rates, writeRate, searchRate,
+    rates, searchRate,
     fastDeployment: fast ? (ownPrice ? 'included' : 'base') : undefined,
   }
 }
@@ -426,9 +420,7 @@ export async function loadDailyUsageData(
   const limit = pLimit(concurrency)
   const countedByKey = new Map<string, CountedUsage[]>()
   const unkeyedUsages: CountedUsage[] = []
-  let hasHourlyWrites = false
   let hasForeignSession = false
-  const platformHourlyCacheIds = new Map<string, ReadonlySet<string>>()
   const forkSources = new Map<string, string>()
   const dateMap = new Map<
     string,
@@ -525,7 +517,7 @@ export async function loadDailyUsageData(
     const identity = {
       date: `${ts.getFullYear()}-${String(ts.getMonth() + 1).padStart(2, '0')}-${String(ts.getDate()).padStart(2, '0')}`,
       timestampMs: ts.getTime(),
-      messageId: msgId, sessionId, pathSession, responseId, fileOrder,
+      sessionId, pathSession, responseId, fileOrder,
       hasProvenance: Boolean(entry.sessionId || entry.uuid || entry.parentUuid),
       requestId: entry.requestId, isSidechain: entry.isSidechain === true,
     }
@@ -592,7 +584,6 @@ export async function loadDailyUsageData(
     // count. The split only identifies the 1h share of that count.
     const writes = usage.cache_creation_input_tokens ?? (short + long)
     const cacheCreation1hTokens = Math.min(long, writes)
-    if (cacheCreation1hTokens > 0) hasHourlyWrites = true
     const inputTokens = usage.input_tokens ?? 0
     const outputTokens = usage.output_tokens ?? 0
     const cacheReadTokens = usage.cache_read_input_tokens ?? 0
@@ -632,23 +623,6 @@ export async function loadDailyUsageData(
     )
   }
 
-  function tokenCost(usage: CountedUsage, rateCard: ResolvedPrice | null): number {
-    const singleRate = rateCard?.writeRate === 'single' || (
-      rateCard?.writeRate === 'by-provider' && usage.messageId &&
-      platformHourlyCacheIds.get(usage.pathSession)?.has(usage.messageId)
-    )
-    return costFromRateCard(
-      rateCard,
-      usage.inputTokens,
-      usage.outputTokens,
-      usage.cacheCreation5mTokens + (singleRate ? usage.cacheCreation1hTokens : 0),
-      singleRate ? 0 : usage.cacheCreation1hTokens,
-      usage.cacheReadTokens,
-      usage.speed,
-      usage.timestampMs,
-    )
-  }
-
   function retainUsage(key: string | undefined, candidate: CountedUsage) {
     if (!key) {
       unkeyedUsages.push(candidate)
@@ -669,7 +643,11 @@ export async function loadDailyUsageData(
     // nor the serving speed changes the service charge.
     const rateCard = resolveRateCardForLoad(model)
     const searchRate = webSearchRequests ? rateCard?.searchRate : 0
-    const cost = tokenCost(usage, rateCard) + webSearchRequests * (searchRate ?? 0)
+    const tokenCost = costFromRateCard(
+      rateCard, inputTokens, outputTokens, usage.cacheCreation5mTokens, usage.cacheCreation1hTokens,
+      cacheReadTokens, usage.speed, usage.timestampMs,
+    )
+    const cost = tokenCost + webSearchRequests * (searchRate ?? 0)
     const priceMissing = rateCard === null || searchRate === undefined
     let day = map.get(date)
     if (!day) {
@@ -712,10 +690,9 @@ export async function loadDailyUsageData(
     if (priceMissing) modelData.priceMissing = true
   }
 
-  if ((hasHourlyWrites || hasForeignSession) && options.loadUsageMetadata) {
+  if (hasForeignSession && options.loadForkMetadata) {
     try {
-      for (const [id, meta] of Object.entries(await options.loadUsageMetadata())) {
-        if (meta.platformHourlyCacheIds?.length) platformHourlyCacheIds.set(id, new Set(meta.platformHourlyCacheIds))
+      for (const [id, meta] of Object.entries(await options.loadForkMetadata())) {
         if (meta.forkedFromSessionId) forkSources.set(id, meta.forkedFromSessionId)
       }
     } catch {

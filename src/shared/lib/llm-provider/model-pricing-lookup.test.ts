@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import MODEL_PRICING from '../services/model-pricing.json'
-import { pricingFor, restatesBuiltinRate } from './model-pricing-lookup'
+import { builtinRateCard, pricingFor, restatesBuiltinRate } from './model-pricing-lookup'
 
 vi.mock('../services/model-pricing.json', async (importOriginal) => {
   const actual = await importOriginal<{ default: typeof MODEL_PRICING }>()
@@ -52,6 +52,19 @@ describe('restatesBuiltinRate', () => {
 })
 
 describe('pricingFor', () => {
+  it('prices every Claude one-hour write at twice the input rate across catalogs, dates and context tiers', () => {
+    for (const id of Object.keys(MODEL_PRICING).filter(id => id.startsWith('claude-'))) {
+      const card = builtinRateCard(id)!
+      for (const rates of [card, ...(card.historicalRates ?? [])]) {
+        expect(rates.cacheCreation1h, id).toBe(rates.input * 2)
+        if (rates.longContext) expect(rates.longContext.cacheCreation1h, id).toBe(rates.longContext.input * 2)
+      }
+      const pricing = pricingFor(id)!
+      expect(pricing.cacheCreation1hPerMtok, id).toBe(pricing.inputPerMtok * 2)
+      expect(restatesBuiltinRate(id, pricing), id).toBe(true)
+    }
+  })
+
   it.each(['2026-08-20T12:00:00Z', '2026-09-01T00:00:00Z', '2027-01-01T00:00:00Z'])(
     'uses Sonnet 5 permanent rates at %s',
     (at) => {
