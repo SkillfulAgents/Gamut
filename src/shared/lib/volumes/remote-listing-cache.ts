@@ -1,3 +1,5 @@
+import { scoped } from '../execution-scope'
+
 const TTL_MS = 15_000
 const MAX_DIRECTORIES = 256
 const MAX_ENTRIES = 8_000
@@ -125,7 +127,7 @@ export class RemoteListingCache<T> {
   }
 }
 
-const mutations = new Map<string, Promise<unknown>>()
+const mutations = scoped(() => new Map<string, Promise<unknown>>())
 
 /** Run one change at a time per key: a change waits for every earlier change sharing any of its keys.
  * All keys are claimed at once, so two changes never each hold part of what the other waits for. */

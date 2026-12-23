@@ -1,11 +1,36 @@
 import { describe, expect, it, vi } from 'vitest'
 import { driveFileSchema } from './google-drive-schema'
-import { GoogleDriveExportCache } from './google-drive-export-cache'
+import { FinishedExports, GoogleDriveExportCache, googleDriveExportCache, limitGoogleDriveExports } from './google-drive-export-cache'
+import { runAsOwner } from '../execution-scope'
 
 const doc = (id: string, modifiedTime = '2026-10-07T12:00:00Z') => driveFileSchema.parse({ id, name: id, mimeType: 'application/vnd.google-apps.document', modifiedTime })
 const item = (id: string, modifiedTime?: string) => ({ file: doc(id, modifiedTime) })
 
 describe('Google Drive export cache', () => {
+  it('bounds finished exports once for every owner in the process, which share them but not the exports in flight', async () => {
+    const megabytes = (n: number) => new Uint8Array(n * 1024 * 1024)
+    limitGoogleDriveExports({ bytes: 16 * 1024 * 1024, parallel: 4 })
+    try {
+      const finished = new FinishedExports()
+      const [one, two] = [new GoogleDriveExportCache(finished), new GoogleDriveExportCache(finished)]
+      const exporter = vi.fn(async () => megabytes(9))
+      await one.exported('a', doc('x'), exporter)
+      await two.exported('a', doc('x'), exporter)
+      expect(exporter).toHaveBeenCalledTimes(1)
+      await two.exported('a', doc('y'), exporter)
+      // Two of 9 MB pass 16 MB: the older one's bytes went, and its size stayed.
+      expect([finished.get(JSON.stringify(['a', 'x', doc('x').modifiedTime])), one.size('a', doc('x'))]).toEqual([undefined, megabytes(9).length])
+    } finally { limitGoogleDriveExports({ bytes: 100 * 1024 * 1024, parallel: 16 }) }
+    let finish = (_bytes: Uint8Array<ArrayBuffer>) => {}
+    const slow = vi.fn(() => new Promise<Uint8Array<ArrayBuffer>>(resolve => { finish = resolve }))
+    const ask = () => runAsOwner({}, () => googleDriveExportCache.exported('scoped', doc('z'), slow))
+    const [first, second] = [ask(), ask()]
+    await vi.waitFor(() => expect(slow).toHaveBeenCalledTimes(2))
+    finish(new Uint8Array(1))
+    await second
+    void first
+  })
+
   it('keys sizes by account and version, and remembers an export that was too large', async () => {
     const cache = new GoogleDriveExportCache()
     const exporter = vi.fn(async ({ file }: { file: { id: string } }) => file.id === 'big' ? 'too-large' as const : new Uint8Array(42))

@@ -17,6 +17,7 @@ vi.mock('@shared/lib/error-reporting', async (importOriginal) => ({
   captureException: mocks.capture,
 }))
 
+import { runAsRequest } from '../execution-scope'
 import { PlatformMountableVolume, dropPlatformVolumeKeys, preparePlatformVolume } from './platform-mountable-volume'
 import { storedPlatformVolumeConfigSchema } from './volume-config-schema'
 
@@ -59,6 +60,16 @@ describe('Gamut drive keys', () => {
     later(11 * 60_000)
     await drive('agent-a').stat('a.md'); await drive('agent-a').stat('a.md')
     expect(grant).toHaveBeenCalledTimes(3)
+  })
+
+  it('never waits for keys a request that ended was fetching', async () => {
+    mocks.forAgent.mockResolvedValue(member('m1'))
+    const { grant, drive } = setup()
+    grant.mockImplementationOnce(() => new Promise(() => {}))
+    void runAsRequest({ waitUntil: () => {} }, () => drive('agent-a').stat('a.md'))
+    await vi.waitFor(() => expect(grant).toHaveBeenCalledTimes(1))
+    await expect(runAsRequest({ waitUntil: () => {} }, () => drive('agent-a').stat('a.md'))).resolves.toMatchObject({ kind: 'file' })
+    expect(grant).toHaveBeenCalledTimes(2)
   })
 
   it('learns where the drive lives from its keys, so the platform can move it', async () => {

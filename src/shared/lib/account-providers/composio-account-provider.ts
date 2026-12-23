@@ -1,3 +1,4 @@
+import { scoped } from '@shared/lib/execution-scope'
 import { BaseAccountProvider } from './base-account-provider'
 import type {
   AccountProviderSettings,
@@ -106,7 +107,7 @@ export class ComposioAccountProvider extends BaseAccountProvider {
 
   private connectionModeCache = new Map<string, ConnectionMode>()
   /** Token reads in flight, shared by the calls that miss the cache together. */
-  private pendingModes = new Map<string, Promise<ConnectionMode>>()
+  private pendingModes = scoped(() => new Map<string, Promise<ConnectionMode>>())
 
   credentialsFrom(settings: AccountProviderSettings): ProviderCredentials {
     const credentials: ComposioCredentials = { provider: 'composio', auth: composioAuthFrom(settings) }
