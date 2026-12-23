@@ -611,6 +611,36 @@ describe('completion notification response selection', () => {
     expect(completions()[0]).toEqual(completion({ responseText: 'Finished.', responseTranscriptEndOffset: 99 }))
   })
 
+  describe('of a turn whose completion is muted', () => {
+    const end = () => mockClient.emit({ type: 'result', subtype: 'success', is_error: false, num_turns: 1, usage: { input_tokens: 1, output_tokens: 1 } })
+
+    it('is not announced, and the next turn\'s is', async () => {
+      sessions().markSending(SESSION_ID, { muteCompletion: true })
+      end()
+      await flushNotifications()
+      expect(sessions().isActive(SESSION_ID)).toBe(false)
+      expect(completions()).toEqual([])
+
+      sessions().markSending(SESSION_ID)
+      end()
+      await vi.waitFor(() => expect(completions()).toHaveLength(1))
+    })
+
+    it('is announced after all when someone writes while the turn runs', async () => {
+      sessions().markSending(SESSION_ID, { muteCompletion: true })
+      expect(sessions().markSending(SESSION_ID).queued).toBe(true)
+      end()
+      await vi.waitFor(() => expect(completions()).toHaveLength(1))
+    })
+
+    it('does not mute a turn already running for a message that joins it', async () => {
+      sessions().markSending(SESSION_ID)
+      sessions().markSending(SESSION_ID, { muteCompletion: true })
+      end()
+      await vi.waitFor(() => expect(completions()).toHaveLength(1))
+    })
+  })
+
   it('does not hold the completion for a transcript stat that never answers', async () => {
     vi.useFakeTimers()
     try {

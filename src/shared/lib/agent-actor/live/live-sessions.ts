@@ -41,7 +41,7 @@ import { sessionFilePath, type SessionStore } from '../session-store'
 import type { HostPort } from '../host-port'
 import { rejectInput, type HostRunActor } from '../host-runs'
 import type { ActiveBackgroundTaskSnapshot } from './background-tasks'
-import { LiveSession, type LiveSessionContext, type SessionRuntime } from './live-session'
+import { LiveSession, type LiveSessionContext, type SendMarkOptions, type SessionRuntime } from './live-session'
 import type { SessionEvent, SessionListener, WireFrame } from './session-channel'
 import { SessionChannels, wireFrame } from './session-channels'
 import { repairLegacySlashCommands } from '@shared/lib/container/slash-commands'
@@ -752,7 +752,7 @@ export class LiveSessions {
    * recovery, a new runtime turn or output that arrived meanwhile owns the
    * state from then on.
    */
-  markSending(sessionId: string, options: { keepOpenRequests?: boolean } = {}): SendingMark {
+  markSending(sessionId: string, options: SendMarkOptions = {}): SendingMark {
     const state = this.stateOrCreate(sessionId)
     const before = state.sendSnapshot()
     state.markActive(options)

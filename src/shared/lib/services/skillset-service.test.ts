@@ -1232,6 +1232,24 @@ Instructions here`
       expect(await fs.promises.readFile(path.join(installedDir, '.skillset-original.md'), 'utf-8')).toBe(skillFiles['SKILL.md'])
       expect((await getAgentSkillsWithStatus('test-agent', [config])).map((skill) => skill.status.type)).toEqual(['up_to_date'])
     })
+
+    it('drops the kept list of skills the agent could install, which still names the skill', async () => {
+      const { cachedInstallableSkills, rememberInstallableSkills } = await import('./installable-skills-cache')
+      const config = buildSkillsetConfig()
+      const entry = { name: 'Test Skill', path: 'skills/test-skill/SKILL.md', description: 'desc', version: '1.0.0' }
+      await createSkillsetCache(config.id, buildIndex({ skills: [entry] }), { 'skills/test-skill/SKILL.md': '# Test Skill' })
+      await rememberInstallableSkills('test-agent', [{ ...entry, skillsetId: config.id, skillsetName: config.name }])
+
+      await installSkillFromSkillset(
+        'test-agent',
+        { skillsetId: config.id, skillsetUrl: config.url, skillsetName: config.name },
+        entry.path,
+        entry.name,
+        entry.version,
+      )
+
+      expect(await cachedInstallableSkills('test-agent')).toBeUndefined()
+    })
   })
 
   describe('updateSkillFromSkillset', () => {

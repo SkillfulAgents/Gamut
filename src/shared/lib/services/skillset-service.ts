@@ -8,6 +8,7 @@
 
 import { execFile } from 'child_process'
 import { deleteSkillsetCache, restoreSkillsetCache, saveSkillsetCache, storedSkillsetIndexText } from './skillset-cache-blob'
+import { forgetInstallableSkills } from './installable-skills-cache'
 import { BACKGROUND_SKILLSET_REFRESH_MAX_AGE_MS, forgetSkillsetRefreshed, recordSkillsetRefreshed, skillsetRefreshedAt } from './skillset-refresh-times'
 import { promisify } from 'util'
 import crypto from 'crypto'
@@ -1168,6 +1169,8 @@ export async function installSkillFromSkillset(
 
   // Copy all files from the skill directory; the copy creates the destination.
   await copyHostDirIntoWorkspace(files, skillDirInRepo, destDir, { followSymlinks: true, confineTo: repoDir })
+  // The agent has the skill's folder now, so it is no longer one to suggest.
+  await forgetInstallableSkills(agentSlug)
 
   // One read of the installed package gives both its hash and its SKILL.md.
   const packageFiles = await readWorkspaceSkillPackageFiles(files, destDir)

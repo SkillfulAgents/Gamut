@@ -682,6 +682,12 @@ vi.mock('@shared/lib/services/skillset-service', () => ({
   SKILL_MAX_COMPRESSED_SIZE: 100 * 1024 * 1024,
 }))
 
+// No skill is suggested unless a test sets one.
+vi.mock('@shared/lib/auto-skill/skill-suggestion', () => ({
+  skillSuggestionForMessage: vi.fn(async () => null),
+  followUpWithSkillSuggestion: vi.fn(async () => {}),
+}))
+
 vi.mock('@shared/lib/services/artifact-service', () => ({
   listArtifactsFromFilesystem: vi.fn(),
 }))
@@ -972,6 +978,13 @@ import { DEFAULT_PUBLIC_SKILLSET } from '@shared/lib/skillset-provider/default-p
 import type { ApiAgent } from '@shared/lib/types/api'
 import { getAgent, getAgentRecord, getAgentWithListing, getAgentWithStatus, listAgentsToList, listAgentsWithStatus, updateAgentAvatar } from '@shared/lib/services/agent-service'
 import { countMembersWithMinRole, countOtherMembers, listAgentMembers } from '@shared/lib/services/agent-members-service'
+import { followUpWithSkillSuggestion, skillSuggestionForMessage } from '@shared/lib/auto-skill/skill-suggestion'
+
+/** A skill the agent has not installed, as the skillsets list it. */
+const DEPOT_SKILL = {
+  skillsetId: 'community', skillsetName: 'Gamut Community', name: 'depot-intake',
+  description: 'Prepare incoming supplier rows the way the depot files them.', version: '1.0.0', path: 'skills/depot-intake/SKILL.md',
+}
 import { loginFillAccountSchema } from '../../../agent-container/src/login-schema'
 import { addMount, attachMount, canRemoveMount, getMounts, removeMount, resolveMountPath } from '@shared/lib/services/mount-service'
 import { notificationManager } from '@shared/lib/notifications/notification-manager'
@@ -5390,6 +5403,25 @@ describe('message author attribution — POST /:id/sessions/:sessionId/messages'
 
     const shared = await (await postJson(app, URL, { content: 'hello' })).json()
     expect(mockSendMessage).toHaveBeenLastCalledWith('sess-1', '\\[Test User]: hello', shared.uuid, sent({}, { alertDeviceId: null }))
+  })
+
+  it('sends the message as written without waiting for the skill decision, which follows it, and looks for no skill when no turn starts', async () => {
+    mockIsAuthMode.mockReturnValue(false)
+    // Still undecided when the message goes: the send must not wait for it.
+    const undecided = new Promise<typeof DEPOT_SKILL | null>(() => {})
+    vi.mocked(skillSuggestionForMessage).mockReturnValueOnce(undecided)
+    vi.mocked(followUpWithSkillSuggestion).mockClear()
+
+    const sentMessage = await (await postJson(app, URL, { content: 'File the rows' })).json()
+    expect(skillSuggestionForMessage).toHaveBeenLastCalledWith('test-agent', 'File the rows')
+    expect(mockSendMessage).toHaveBeenLastCalledWith('sess-1', 'File the rows', sentMessage.uuid, sent())
+    expect(followUpWithSkillSuggestion).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ deliver: expect.any(Function) }), 'test-agent', 'sess-1', undecided)
+
+    vi.mocked(skillSuggestionForMessage).mockClear()
+    vi.mocked(followUpWithSkillSuggestion).mockClear()
+    expect((await postJson(app, URL, { content: 'a note for the next turn', shouldQuery: false })).status).toBe(201)
+    expect(skillSuggestionForMessage).not.toHaveBeenCalled()
+    expect(followUpWithSkillSuggestion).not.toHaveBeenCalled()
   })
 
   it('sends a meeting bot\'s request unattributed in a shared agent: its credential has no name, and the speaker is whoever in the room spoke', async () => {
@@ -11387,6 +11419,17 @@ describe('session model/effort resolution — POST /:id/sessions', () => {
       mockIsAuthMode.mockReturnValue(false)
       vi.mocked(countMembersWithMinRole).mockReset()
     }
+  })
+
+  it('a first message goes as written without waiting for the skill decision, which follows it into the session', async () => {
+    const undecided = new Promise<typeof DEPOT_SKILL | null>(() => {})
+    vi.mocked(skillSuggestionForMessage).mockReturnValueOnce(undecided)
+    vi.mocked(followUpWithSkillSuggestion).mockClear()
+    expect((await postJson(app, SESSIONS_URL, { message: 'File the rows' })).status).toBe(201)
+    // Given the start's own read of the settings, not a second one.
+    expect(skillSuggestionForMessage).toHaveBeenCalledWith('test-agent', 'File the rows', { settings: expect.anything() })
+    expect(mockCreateSession.mock.calls[0][0].initialMessage).toBe('File the rows')
+    expect(followUpWithSkillSuggestion).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ deliver: expect.any(Function) }), 'test-agent', 'session-123', undecided)
   })
 
   it('falls back to agent preference defaults when the request has no model/effort', async () => {

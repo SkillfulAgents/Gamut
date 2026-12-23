@@ -48,6 +48,15 @@ async function computerUseCaller(caller: ComputerUseCaller): Promise<import('@sh
   }
 }
 
+/**
+ * A queued message died with its turn before the agent read it: what it
+ * notified is taken back, and a skill note that waited there is sent again.
+ */
+async function messageDiscarded(discarded: Extract<SessionNotification, { kind: 'message_discarded' }>): Promise<void> {
+  const { resendDiscardedSkillSuggestion } = await import('@shared/lib/auto-skill/skill-suggestion')
+  await Promise.all([notificationManager.withdrawSessionMentions(discarded.messageUuid), resendDiscardedSkillSuggestion(discarded)])
+}
+
 function notify(notification: SessionNotification): Promise<void> {
   switch (notification.kind) {
     case 'session_complete':
@@ -70,7 +79,7 @@ function notify(notification: SessionNotification): Promise<void> {
         notification.reviewKind,
       )
     case 'message_discarded':
-      return notificationManager.withdrawSessionMentions(notification.messageUuid)
+      return messageDiscarded(notification)
   }
 }
 

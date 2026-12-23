@@ -319,3 +319,13 @@ Which models an account's plan refuses (`src/shared/lib/llm-provider/platform-pl
 - It is a plain cache: the last write wins, and nothing clears it. A plan change is seen within the hour, or at once from a billing read (opening Account) or a fresh read (the picker after an upgrade, the plan refusal card), which write what the platform just said.
 - A read or a write that AppState fails is logged and skipped: the account is read instead.
 - Loads under way stay in each process, so one process asks the platform once per account; two processes that both miss may each ask.
+
+## Skill suggestions
+
+When a person sends an agent a message, the host asks the decision model whether a skill the agent could install is the job being asked for, and sends the session a note when one is (`src/shared/lib/auto-skill/skill-suggestion.ts`). The message does not wait for it. It runs for every message, so what it needs is kept here and it reads no file.
+
+- **`cache:installable-skills`** (eventual, `src/shared/lib/services/installable-skills-cache.ts`), key part the agent's slug, holds the skills the agent could install: at most 100, without the ones it has. Kept ten minutes from the write (`reset`). An empty list is kept one minute: it most often means a skillset that is not downloaded yet.
+- An install through the host deletes the agent's entry, so the installed skill is not suggested again. Anything else that changes the list is seen within the ten minutes: a skill the agent wrote or removed in its own workspace, a skillset added, removed or refreshed.
+- It is a plain cache: two processes that both miss each list the skills, and the later write wins. A read or a write that AppState fails is logged and skipped: the skills are listed from the files.
+- **`auto-skill:suggested`** (strong), key parts the agent's slug, the session, the skillset and the skill's path, marks a skill as suggested in a session with one `insertIfAbsent`, so a skill the agent passed over is not suggested with every message. Kept seven days from the first suggestion (`keep`).
+- **`auto-skill:queued-note`** (strong), key parts the agent's slug, the session and the note's message id, holds the skill a note names while the note waits in a running turn. A person who types a reply instead of answering the agent's question interrupts that turn and the note with it; the host hears which message was discarded, finds the note here and sends it again. Deleted when it is sent again, and never written for a note that started a turn of its own. Kept seven days at most, for a turn that waits that long on a person.

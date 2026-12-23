@@ -16,6 +16,7 @@ import { parseMentions } from '@shared/lib/utils/mentions'
 import { parseDictationNote } from '@shared/lib/utils/dictation-note'
 import { parseDashboardCommentContext } from '@shared/lib/utils/dashboard-comment'
 import { parseComputerUseNote } from '@shared/lib/utils/computer-use-note'
+import { followUpWithSkillSuggestion, skillSuggestionForMessage } from '@shared/lib/auto-skill/skill-suggestion'
 import { notifyAgentMembersChanged, changeMemberRole, removeMember, countMembersWithMinRole, countOtherMembers } from '@shared/lib/services/agent-members-service'
 import { formatSenderPrefix } from '@shared/lib/utils/sender-prefix'
 import { getUserSummaries, toUserSender, userExists, type UserSenderSource } from '@shared/lib/services/user-profile-service'
@@ -2362,7 +2363,8 @@ agents.post('/:id/sessions', AgentUser(), async (c) => {
 
     // One read of the settings for this session's start: limits, custom env,
     // tab limit, models and the runtime below all come from it.
-    const launch = await resolveSessionDefaults(await getSettings(), slug)
+    const settings = await getSettings()
+    const launch = await resolveSessionDefaults(settings, slug)
     const { agentLimits, customEnvVars, maxBrowserTabs, models } = launch
 
     // Model/effort/speed preference order: explicit per-session pick > agent default > global default.
@@ -2401,6 +2403,10 @@ agents.post('/:id/sessions', AgentUser(), async (c) => {
       const deviceId = getRequestDeviceId(c)
       if (deviceId) initialMetadata.createdByDeviceId = deviceId
     }
+
+    // Whether a skill the agent has not installed covers this request. Asked while the
+    // session starts and not waited for: the note follows the first message. Never rejects.
+    const suggestingSkill = skillSuggestionForMessage(slug, message.trim(), { settings })
 
     // Create, mark, register and attach in one op: the first turn can emit
     // as soon as create returns, and a session whose attach or registration
@@ -2452,6 +2458,9 @@ agents.post('/:id/sessions', AgentUser(), async (c) => {
       if (!existing) return c.json({ error: 'The original session is no longer available' }, 410)
       return c.json({ ...existing, initialMessageUuid, replayed: true })
     }
+
+    // The session's id is known only now.
+    background(followUpWithSkillSuggestion(actor.messages, slug, sessionId, suggestingSkill), { name: 'agents-route.skill-suggestion-follow-up' })
 
     // The session runs now, so a failed attribution row leaves the message
     // unattributed rather than failing a session the user can already see.
@@ -2987,6 +2996,11 @@ agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
     // from a runtime death the message is held for the recovery to send. A
     // transcript-only append (the voice-mode notices) enters the agent's
     // context to be read with its next turn, and no turn starts now.
+    // A message that starts no turn asks for no work, so no skill is looked for.
+    // Started here and not waited for: the message goes at once, and a skill
+    // found for it follows as a note of its own.
+    const suggestingSkill = shouldQuery === false ? null : skillSuggestionForMessage(agentSlug, text)
+
     let delivery: DeliverResult
     try {
       delivery = await actor.messages.deliver({
@@ -3015,6 +3029,7 @@ agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
       if (isAuthMode() && deliveryFailure(error)?.accepted === false) await deleteMessageAuthorBestEffort(agentSlug, sessionId, messageUuid)
       throw error
     }
+    if (suggestingSkill && delivery.status === 'sent') background(followUpWithSkillSuggestion(actor.messages, agentSlug, sessionId, suggestingSkill), { name: 'agents-route.skill-suggestion-follow-up' })
     const queued = delivery.status !== 'sent' || delivery.queued
     if (delivery.status === 'sent' && shouldQuery !== false) {
       await nameSessionFromFirstHumanMessage(actor, sessionId, text, agent.name)
