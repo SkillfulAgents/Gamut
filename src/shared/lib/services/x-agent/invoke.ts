@@ -464,12 +464,13 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
         promptDeliveryStarted = true
         const deliveryStartedAt = Date.now()
         try {
-          // A session in the middle of a turn takes the prompt into that turn,
-          // as a user's message does.
+          // A follow-up queues behind a blocked tool. Only the actual answer
+          // or cancellation releases it, so keep its card and waiting status.
           await target.messages.deliver({
             sessionId: existingSessionId,
             content: deliveredPrompt,
             uuid: messageUuid,
+            keepOpenRequests: true,
             // Automated for a user caller too, on purpose (SUP-1569): an
             // MCP-started session is hidden and promoted like an agent-invoked one.
             options: { isAutomated: true },

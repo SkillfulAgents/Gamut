@@ -3673,8 +3673,10 @@ West</textarea></label>
       const pendingInput = this.pendingInputs.get(toolUseId)
       this.pendingInputs.delete(toolUseId)
       const skippedQuestion = resolveMatch[2] === 'reject' ? mockSkippedQuestionResult(pendingInput, init) : null
-      // Find the session with pending inputs (we only have one active at a time in tests)
+      // Two workers can be blocked at once. Only the sidechain scenario
+      // registers a count without the individual input IDs.
       for (const [sessionId, count] of this.pendingInputCounts) {
+        if (pendingInput && pendingInput.sessionId !== sessionId) continue
         if (count > 0) {
           const remaining = count - 1
           this.pendingInputCounts.set(sessionId, remaining)
