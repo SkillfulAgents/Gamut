@@ -44,6 +44,7 @@ const NOTHING_LIVE: { [K in keyof Methods]: (...args: Parameters<Methods[K]>) =>
   awaitingIds: () => [],
   runtime: () => undefined,
   recordRuntime: () => {},
+  recordMessageChannel: () => undefined,
   isRecovering: () => false,
   isSubscribed: () => false,
   activeIds: () => [],

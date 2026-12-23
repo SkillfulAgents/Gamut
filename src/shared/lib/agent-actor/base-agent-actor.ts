@@ -463,10 +463,13 @@ function createSessionOps(
     copyDerivedFiles: (sourceId, targetId) => transcripts.copyDerivedSessionFiles(store, sourceId, targetId),
 
     // Creating a session delivers its first message: a refusal reads as a delivery's does.
-    create: async (options) =>
-      (await client()).createSession(options).catch((error: unknown) => {
+    create: async (options) => {
+      const session = await (await client()).createSession(options).catch((error: unknown) => {
         throw error instanceof MessageNotAcceptedError ? notAcceptedError(error) : error
-      }),
+      })
+      live.recordMessageChannel(session.id, options.messageContext?.channel)
+      return session
+    },
     start: (request) => delivery.start(request),
     fork: async (sessionId) => (await client()).forkSession(sessionId),
     deleteLive: async (sessionId) => (await client()).deleteSession(sessionId),

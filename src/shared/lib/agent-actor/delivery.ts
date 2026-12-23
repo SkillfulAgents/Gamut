@@ -146,6 +146,7 @@ export function createSessionDelivery(
       }
 
       const messageContext = { ...request.context, session_trigger: sessionOrigin(metadata) }
+      live.recordMessageChannel(sessionId, messageContext.channel)
       if (request.coalesce && uuid && live.coalesceIfRecovering(sessionId, { uuid, text: content, messageContext, ...(append ? { shouldQuery: false as const } : {}) })) {
         echo(sessionId, uuid, true, request.echo)
         return { status: 'coalesced' }
@@ -275,6 +276,7 @@ export function createSessionDelivery(
     const { creator, session } = created
     const sessionId = session.id
     // Before the stream listens: the turn's tool calls arrive through it.
+    live.recordMessageChannel(sessionId, create.messageContext.channel)
     if (request.grantComputerUse) live.grantComputerUse(sessionId)
 
     const commands = session.slashCommands?.length ? session.slashCommands : undefined

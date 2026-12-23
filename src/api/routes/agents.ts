@@ -172,6 +172,7 @@ import {
   type VaultAccount,
   type VaultOwner,
 } from '@shared/lib/browser-vault/vault-service'
+import { FILE_REQUEST_NOT_SHOWN, FILE_REQUEST_NOT_SHOWN_TEXT } from '../../../agent-container/src/file-request'
 import type {
   UserInputRequestKind,
   UserInputRequestScope,
@@ -970,7 +971,8 @@ async function reconcileOpenToolCalls(items: TransformedItem[], actor: AgentOper
   )
   for (const { toolCall } of open) {
     const outcome = settled[toolCall.id]
-    if (outcome !== undefined) toolCall.result = outcome === 'answered' ? 'User provided input' : 'User declined the request'
+    if (outcome === FILE_REQUEST_NOT_SHOWN.outcome) toolCall.result = FILE_REQUEST_NOT_SHOWN_TEXT
+    else if (outcome !== undefined) toolCall.result = outcome === 'answered' ? 'User provided input' : 'User declined the request'
   }
 }
 

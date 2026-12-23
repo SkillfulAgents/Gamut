@@ -785,13 +785,6 @@ describe('TelegramConnector — secret/file requests route to the desktop-only f
     expect(md).not.toMatch(/reply with the secret value/i)
     expect(sent[0].reply_markup).toBeUndefined() // no prompt keyboard — the secret can't be typed in
   })
-
-  it('renders a file_request as the desktop-only fallback', async () => {
-    await (connector as any).sendUserRequestCard('123', { type: 'file_request', toolUseId: 'tu-f', description: 'a CSV export' })
-    const md = sent[0].rich_message.markdown as string
-    expect(md).toContain("isn't supported in chat")
-    expect(md).not.toMatch(/please (upload|send) the file/i)
-  })
 })
 
 describe('TelegramConnector - unsupported-request session link', () => {

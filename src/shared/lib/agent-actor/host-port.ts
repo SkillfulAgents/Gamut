@@ -16,6 +16,7 @@
  * handles. The port can then be a function call (an actor in this process) or
  * a network hop (an actor in a Durable Object) without either side changing.
  */
+import type { MessageContext } from '@shared/lib/container/types'
 import type { SessionTurnOutcome } from '@shared/lib/container/session-turn-outcome-schema'
 import type { GlobalFeedEvent } from '@shared/lib/notifications/global-feed'
 import type { PendingUserInputRequest } from '@shared/lib/tools/requests/request-schema'
@@ -58,6 +59,7 @@ export interface HostCalls {
   computerUseAppIcon: { request: { app: string }; response: string | null }
   /** Run a script on this machine. A script that fails still resolves, with its exit code. */
   hostScript: { request: { script: string; scriptType: string }; response: HostScriptOutput }
+  integrationChannel: { request: { agentSlug: string; sessionId: string }; response: MessageContext['channel'] }
   /** Answer a request_login call from the user's vault, or say how to leave it for the user. */
   loginRequest: { request: LoginRequestCall; response: LoginDecision }
   /** Close the session's waits, or one wait by id. True when a wait was closed. */

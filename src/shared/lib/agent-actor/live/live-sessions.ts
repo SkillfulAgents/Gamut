@@ -14,7 +14,7 @@
  * Every map here is keyed by session id alone: the actor is the agent, so a
  * session of another agent is simply not here.
  */
-import type { ContainerClient, SlashCommandInfo, StreamMessage } from '@shared/lib/container/types'
+import type { ContainerClient, MessageContext, SlashCommandInfo, StreamMessage } from '@shared/lib/container/types'
 import type { SessionTurnOutcome } from '@shared/lib/container/session-turn-outcome-schema'
 import type { CoalescedUserMessage } from '@shared/lib/container/runtime-death'
 import type { SubagentCapture } from '@shared/lib/container/subagent-capture'
@@ -46,7 +46,7 @@ import type { SessionEvent, SessionListener, WireFrame } from './session-channel
 import { SessionChannels, wireFrame } from './session-channels'
 import { repairLegacySlashCommands } from '@shared/lib/container/slash-commands'
 import type { ActiveSubagentSnapshot } from './subagents'
-import type { Capability } from './tool-calls'
+import { fileRequestsEnabled, type Capability } from './tool-calls'
 import { WorkflowTailers } from './workflow-tailers'
 import { waitForIdle, type WaitForIdleOptions } from './wait-for-idle'
 import { OrderedSends } from '../ordered-sends'
@@ -501,6 +501,11 @@ export class LiveSessions {
       if (this.subscriptions.get(sessionId) === unsubscribe) this.detach(sessionId)
       throw error
     }
+  }
+
+  /** Where the session's latest message came from decides whether its file requests open a card. */
+  recordMessageChannel(sessionId: string, channel: MessageContext['channel']): void {
+    if (channel) this.stateOrCreate(sessionId).fileRequestsEnabled = fileRequestsEnabled(channel)
   }
 
   /**

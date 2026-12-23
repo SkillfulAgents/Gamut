@@ -1,3 +1,4 @@
+import { FILE_REQUEST_NOT_SHOWN } from '../../../../../agent-container/src/file-request'
 import { xAgentFileTransferSchema, xAgentRuntimeSchema } from '@shared/lib/proxy/x-agent-review'
 import { z } from 'zod'
 
@@ -32,6 +33,7 @@ export type UserInputRequestKind = z.infer<typeof userInputRequestKindSchema>
 
 export const userInputRequestOutcomeSchema = z.enum([
   'answered',
+  FILE_REQUEST_NOT_SHOWN.outcome,
   'declined',
   'cancelled',
   'superseded',

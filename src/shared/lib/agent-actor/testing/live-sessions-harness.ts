@@ -106,7 +106,7 @@ export function attachLiveSessionsHarness(
     }
     return found
   }
-  const host = createRecordingHostPort(options.answers, options.fallback)
+  const host = createRecordingHostPort({ integrationChannel: () => undefined, ...options.answers }, options.fallback)
   const answerFetch: ContainerClient['fetch'] = async () => new Response('{}')
   const deferToClient: SessionsRuntime['fatalResult'] = (client, kind) => client?.onFatalResult(kind) ?? 'settle'
   const containerFetch = vi.fn<ContainerClient['fetch']>(answerFetch)

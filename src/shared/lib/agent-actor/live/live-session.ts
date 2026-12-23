@@ -58,7 +58,7 @@ import { BackgroundTasks, isTerminalTaskStatus, type ActiveBackgroundTaskSnapsho
 import { MainStream } from './main-stream'
 import type { SessionEvent } from './session-channel'
 import { Subagents, type ActiveSubagentSnapshot } from './subagents'
-import { ToolCalls, type Capability } from './tool-calls'
+import { ToolCalls, type Capability, type ToolCallContext } from './tool-calls'
 import { TurnResponse, assistantTextOf } from './turn-response'
 import { WorkflowTailers } from './workflow-tailers'
 import type { OrderedSends } from '../ordered-sends'
@@ -301,6 +301,7 @@ export class LiveSession {
   readonly subagents: Subagents
   readonly background: BackgroundTasks
   readonly toolCalls: ToolCalls
+  fileRequestsEnabled: boolean | undefined
 
   constructor(private readonly ctx: LiveSessionContext, prior?: LiveSession) {
     // What describes the session carries over a reattach; what describes the
@@ -330,6 +331,7 @@ export class LiveSession {
     this.hiddenFromLists = prior?.hiddenFromLists ?? false
     this.slashCommands = prior?.slashCommands ?? []
     this.settledInputRequests = prior?.settledInputRequests ?? new Map()
+    this.fileRequestsEnabled = prior?.fileRequestsEnabled
     this.pendingError = prior?.pendingError ?? null
     if (this.pendingError) this.pendingError.owner = this
     this.response = TurnResponse.carriedOver(prior?.response, this.isActive)
@@ -370,6 +372,7 @@ export class LiveSession {
       runs: ctx.runs,
       emit,
       transport: () => this.ctx.transport(),
+      fileRequestsEnabled: () => this.fileRequestsEnabled,
       resolveInput: (toolUseId, value) => this.answerInput(toolUseId, 'resolve', { value }),
       rejectInput: (toolUseId, reason) => this.answerInput(toolUseId, 'reject', { reason }),
       // A tool call's lookups can outlive this attachment.
@@ -1030,7 +1033,7 @@ export class LiveSession {
   }
 
   /** Answer one of the container's pending inputs. */
-  private async answerInput(toolUseId: string, verb: 'resolve' | 'reject', body: { value: string } | { reason: string }): Promise<void> {
+  private async answerInput(toolUseId: string, verb: 'resolve' | 'reject', body: { value: Parameters<ToolCallContext['resolveInput']>[1] } | { reason: string }): Promise<void> {
     await this.ctx.runs.container.fetch(`/inputs/${encodeURIComponent(toolUseId)}/${verb}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },

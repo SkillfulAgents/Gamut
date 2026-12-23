@@ -97,6 +97,7 @@ const grantComputerUse = () => vi.spyOn(live.agents.get(AGENT_SLUG).computerUse,
 beforeEach(async () => {
   mockClient = createStreamClient()
   await sessions().subscribe(SESSION_ID, mockClient, SESSION_ID)
+  live.host.reset()
 
   const sse = live.collect(AGENT_SLUG, SESSION_ID)
   sseEvents = sse.events
@@ -361,6 +362,14 @@ describe('host tool dispatch', () => {
   function attach(answer: HostToolResult | (() => Promise<HostToolResult>)) {
     live.host.answer('hostTool', answer)
   }
+
+  it('answers a file request without a card when the session is linked to a chat', async () => {
+    live.host.answer('integrationChannel', async () => 'slack' as const)
+    simulateToolUse('mcp__user-input__request_file', 'file', { description: 'Upload a CSV' })
+    await vi.waitFor(() => expect(sessions().settledRequests(SESSION_ID).get('file')).toBe('not-shown'))
+    expect(inputCalls('file')).toEqual([['/inputs/file/resolve', post({ value: { outcome: 'not-shown' } })]])
+    expect(requestCards('file')).toHaveLength(0)
+  })
 
   it('hands a finished tool call to the host with its bare name and raw streamed input', async () => {
     attach({ status: 'resolved', value: 'Scheduled.' })
@@ -695,6 +704,7 @@ describe('awaiting input status tracking', () => {
   })
 
   it('sets isAwaitingInput after request_file tool fires', () => {
+    sessions().recordMessageChannel(SESSION_ID, 'ui')
     simulateToolUse('mcp__user-input__request_file', 'tool-1', {
       description: 'Upload a CSV',
     })
@@ -1137,6 +1147,7 @@ describe('awaiting input status tracking', () => {
 
     it('rejects every pending request when several are open', async () => {
       sessions().markActive(SESSION_ID)
+      sessions().recordMessageChannel(SESSION_ID, 'ui')
       simulateToolUse('mcp__user-input__request_secret', 's-1', { secretName: 'KEY1' })
       simulateToolUse('mcp__user-input__request_file', 'f-1', { description: 'CSV' })
       live.runtime.containerFetch.mockClear()
