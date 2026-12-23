@@ -51,4 +51,17 @@ describe('General settings', () => {
     expect(screen.queryByTestId('sandbox-notice')).toBeNull()
     expect(screen.getByText('Keep Awake')).toBeTruthy()
   })
+
+  it('names the time zone row for everything it sets, and says what agents use it for', () => {
+    asBuild('direct')
+    render(<GeneralTab onOpenWizard={() => {}} />)
+
+    expect(screen.getByText('Time zone')).toBeTruthy()
+    expect(screen.queryByText(/for scheduled tasks$/)).toBeNull()
+    const about = screen.getByRole('button', { name: 'About Time zone' })
+    const description = document.getElementById(about.getAttribute('aria-describedby') ?? '')?.textContent
+    expect(description).toBe(
+      "Your agents use it for today's date and time, and for scheduled tasks. A running agent picks up a change the next time it starts."
+    )
+  })
 })
