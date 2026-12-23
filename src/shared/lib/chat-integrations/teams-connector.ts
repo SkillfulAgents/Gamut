@@ -6,6 +6,7 @@ import { UploadTooLargeError } from '../utils/chunked-upload'
 import { captureException } from '../error-reporting'
 import { isAuthMode } from '../auth/mode'
 import { resolveInternetAppBaseUrl, withSessionUrl, type AppLinkContext } from '../agent-integrations/app-link'
+import type { DeliveredFile, FileDelivery } from '../agent-integrations/agent-integration'
 import { relayAcceptResult } from '../agent-integrations/relay-transport'
 import type { IntegrationRelayAttachment } from '../agent-integrations/transport'
 import type { AgentIntegrationRecord, IntegrationInputEvent, IntegrationInputResult, IntegrationOutput, IntegrationSessionContext } from '../agent-integrations/types'
@@ -338,6 +339,13 @@ export class TeamsConnector extends ChatAgentIntegration {
       type: 'message', attachments: [{ contentType: 'application/vnd.microsoft.teams.card.file.consent', name: filename,
         content: { description: caption || filename, sizeInBytes: data.length, acceptContext: { token, chatId }, declineContext: { token, chatId } } }],
     }))
+  }
+
+  // A personal chat gets a consent card: the file moves only once the person accepts.
+  override async deliverFile(context: IntegrationSessionContext, file: DeliveredFile): Promise<FileDelivery> {
+    const delivery = await super.deliverFile(context, file)
+    if (!delivery.delivered || teamsChatScope(context.externalId) !== 'personal') return delivery
+    return { delivered: true, text: `was offered in ${this.definition.name}. The person has to accept it there before they get the file. Do not say it was sent.` }
   }
 
   private async currentCard(a: TeamsActivity, { token, chatId }: z.infer<typeof teamsCardContext>): Promise<SavedCard | undefined> {

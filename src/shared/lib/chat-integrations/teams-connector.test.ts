@@ -579,6 +579,13 @@ describe('Teams cards and files', () => {
     expect(microsoft.edit.mock.calls.at(-1)?.[3].attachments[0]).toMatchObject({ contentType: 'application/vnd.microsoft.teams.card.file.info', name: 'report.txt' })
     expect(await connector.acceptActivity(consent)).toEqual({ status: 403 })
   })
+  it('tells the agent a personal file is only offered until the person accepts it', async () => {
+    await connector.acceptActivity(activity)
+    microsoft.readSized.mockImplementation(async () => sized(Buffer.from('contents')))
+    const result = await connector.deliverFile({ integration: record, externalId: chatId }, { filePath: '/workspace/report.txt' })
+    expect(microsoft.send.mock.lastCall![2].attachments[0].contentType).toBe('application/vnd.microsoft.teams.card.file.consent')
+    expect(result.text).toMatch(/^was offered in Microsoft Teams\. The person has to accept it/)
+  })
   it('finishes a retried file consent after restarting without uploading twice', async () => {
     await connector.acceptActivity(activity)
     const bytes = Buffer.from('contents')
