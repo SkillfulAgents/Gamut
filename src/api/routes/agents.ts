@@ -24,6 +24,7 @@ import { DirectoryInviteError, inviteDirectoryPerson, notifyInvitedUser } from '
 import { directoryRefSchema } from '@shared/lib/team-directory/candidate-schema'
 import { getAgentsWaitingOnSessions, getSessionRosters } from '@shared/lib/services/session-participants-service'
 import { editableMarkdownPath } from '@shared/lib/utils/editable-markdown-path'
+import { hasMinRole } from '@shared/lib/types/agent'
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { streamSSE } from 'hono/streaming'
@@ -54,7 +55,7 @@ import { mediaResponse, messagesListRequest, pagedMessagesResponse } from '../me
 import { readLimitedJsonBody } from '../lib/read-limited-json-body'
 import { waitForClientGone } from '../lib/wait-for-client-gone'
 import { UploadFormError, readUploadForm, type UploadForm } from '../lib/upload-form'
-import { Authenticated, AgentRead, AgentUser, AgentAdmin, IsAdmin, ResolveAgent, getAgentId, getResolvedAgent, getAuthorizedAgentRole, hasMinRole, getMeetingParticipant, getRequestDeviceId, canUseAgent, getReadableAgentIds } from '../middleware/auth'
+import { Authenticated, AgentRead, AgentUser, AgentAdmin, IsAdmin, ResolveAgent, getAgentId, getResolvedAgent, getAuthorizedAgentRole, getMeetingParticipant, getRequestDeviceId, canUseAgent, getReadableAgentIds } from '../middleware/auth'
 import {
   listAgentsToList,
   getAgentWithListing,

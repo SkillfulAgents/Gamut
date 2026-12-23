@@ -172,6 +172,7 @@ vi.mock('../middleware/auth', () => ({
   getAgentId: (c: any) => c.get('agentId') ?? c.req.param('id'),
   getResolvedAgent: (c: any) => agentFixture(c.get('agentId') ?? c.req.param('id')),
   getAuthorizedAgentRole: () => agentRole.value,
+  getMeetingParticipant: () => null,
 }))
 
 vi.mock('@shared/lib/analytics/server-analytics', () => ({

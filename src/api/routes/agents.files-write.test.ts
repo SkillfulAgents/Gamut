@@ -1,4 +1,6 @@
 import { chmod, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { Hono } from 'hono'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { AgentLocks } from '@shared/lib/agent-actor/agent-locks'
@@ -38,7 +40,7 @@ const put = (name: string, tag?: string, body = 'updated') => app.request(url(na
 beforeEach(async () => {
   role = 'user'
   guest = false
-  root = await mkdtemp('node_modules/.cache/files-write-')
+  root = await mkdtemp(join(tmpdir(), 'files-write-'))
   await mkdir(root + '/.claude')
   for (const name of ['test.md', 'other.markdown', 'AGENTS.md', 'CLAUDE.md', '.claude/x.md', '.env']) {
     await writeFile(root + '/' + name, 'old')
