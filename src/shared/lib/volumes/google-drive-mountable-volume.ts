@@ -61,17 +61,37 @@ export const googleDriveRootChecks = new Map<string, { at: number; check: Promis
 export const googleDriveListingCache = new RemoteListingCache<DriveFile>(60_000)
 // Drive IDs never contain a colon, so the folder ID is everything before the first one.
 const keyOf = (accountId: string, folderId: string) => `${folderId}:${accountId}`
+export { keyOf as driveFolderKey }
 export const googleDriveChangeFeed = new GoogleDriveChangeFeed(googleDriveListingCache, key => key.slice(0, key.indexOf(':')))
+
+export async function checkDriveRoot(key: string, check: () => Promise<unknown>) {
+  let latest = googleDriveRootChecks.get(key)
+  if (!latest || latest.at < Date.now() - TRUSTED_LISTING_MS) {
+    const started = { at: Date.now(), check: check() }
+    // A failed check is never reused: the next write checks again.
+    started.check.catch(() => { if (googleDriveRootChecks.get(key) === started) googleDriveRootChecks.delete(key) })
+    googleDriveRootChecks.set(key, started)
+    latest = started
+  }
+  await latest.check
+}
 
 /** Every page of a Drive listing. */
 export async function drivePages<T extends { nextPageToken?: string }>(
   accountId: string, requestPath: string, query: Record<string, string>, schema: z.ZodType<T>, agentSlug?: string,
+  signal?: AbortSignal, checkPage?: (page: T) => void,
 ): Promise<T[]> {
   const pages: T[] = []
+  const seen = new Set<string>()
   let pageToken: string | undefined
   do {
-    const response = await driveRequest(accountId, { method: 'GET', path: requestPath, query: { ...query, ...(pageToken ? { pageToken } : {}) } }, { agentSlug })
+    const response = await driveRequest(accountId, { method: 'GET', path: requestPath, query: { ...query, ...(pageToken ? { pageToken } : {}) } }, { agentSlug, signal })
     const page = schema.parse(await response.json())
+    checkPage?.(page)
+    if (page.nextPageToken) {
+      if (seen.has(page.nextPageToken)) throw new VolumeError('Drive repeated a page. Retry the listing.', 400)
+      seen.add(page.nextPageToken)
+    }
     pages.push(page)
     pageToken = page.nextPageToken
   } while (pageToken)
@@ -79,11 +99,39 @@ export async function drivePages<T extends { nextPageToken?: string }>(
 }
 
 /** A folder's raw children, every page, as Drive lists them. */
-export async function driveChildren(accountId: string, folderId: string, options: { agentSlug?: string; foldersOnly?: boolean } = {}): Promise<DriveFile[]> {
-  const q = `'${folderId}' in parents and trashed = false${options.foldersOnly ? ` and mimeType = '${FOLDER_MIME_TYPE}'` : ''}`
+export async function driveChildren(accountId: string, folderId: string, options: {
+  agentSlug?: string
+  foldersOnly?: boolean
+  signal?: AbortSignal
+  name?: string
+  maxItems?: number
+  sha256?: boolean
+  additionalParents?: { id: string; name?: string }[]
+} = {}): Promise<DriveFile[]> {
+  const exactName = (name: string) => ` and name = '${name.replace(/[\\']/g, "\\$&")}'`
+  const parent = `'${folderId}' in parents`
+  let q = parent + ' and trashed = false'
+  if (options.name) q += exactName(options.name)
+  if (options.additionalParents?.length) {
+    const predicates = [{ id: folderId, name: options.name }, ...options.additionalParents]
+      .map(({ id, name }) => `('${id}' in parents${name ? exactName(name) : ''})`)
+    q = '(' + predicates.join(' or ') + ') and trashed = false'
+  }
+  if (options.foldersOnly) q += ` and mimeType = '${FOLDER_MIME_TYPE}'`
+  const fields = options.sha256 ? `${DRIVE_FILE_FIELDS},sha256Checksum,parents` : DRIVE_FILE_FIELDS
+  let count = 0
+  let pageCount = 0
   const pages = await drivePages(accountId, 'drive/v3/files', {
-    q, pageSize: '1000', includeItemsFromAllDrives: 'true', fields: `nextPageToken,files(${DRIVE_FILE_FIELDS})`,
-  }, driveFileListSchema, options.agentSlug)
+    q, pageSize: '1000', includeItemsFromAllDrives: 'true', fields: `nextPageToken,incompleteSearch,files(${fields})`,
+  }, driveFileListSchema, options.agentSlug, options.signal, page => {
+    count += page.files.length
+    if (page.incompleteSearch || (options.maxItems && ++pageCount > options.maxItems)) {
+      throw new VolumeError('Drive returned an incomplete listing. Retry or choose a smaller folder.', 400)
+    }
+    if (options.maxItems && count > options.maxItems) {
+      throw new VolumeError(`Drive returned over ${options.maxItems.toLocaleString('en-US')} items in one folder before exclusions. Choose a smaller folder.`, 400)
+    }
+  })
   return pages.flatMap(page => page.files)
 }
 
@@ -331,15 +379,7 @@ export class GoogleDriveMountableVolume extends BaseMountableVolume<GoogleDriveV
     if (parent !== '.') return this.folderIdOf(parent)
     // A root found alive as recently as a listing is trusted counts as alive, so a burst of top-level writes checks it once.
     const key = keyOf(this.config.accountId, this.config.folderId)
-    let latest = googleDriveRootChecks.get(key)
-    if (!latest || latest.at < Date.now() - TRUSTED_LISTING_MS) {
-      const started = { at: Date.now(), check: this.root() }
-      // A failed check is never reused: the next write checks again.
-      started.check.catch(() => { if (googleDriveRootChecks.get(key) === started) googleDriveRootChecks.delete(key) })
-      googleDriveRootChecks.set(key, started)
-      latest = started
-    }
-    await latest.check
+    await checkDriveRoot(key, () => this.root())
     return this.config.folderId
   }
 

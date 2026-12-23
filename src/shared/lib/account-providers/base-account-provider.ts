@@ -9,6 +9,8 @@ export interface InitiateConnectionResult {
 }
 
 export interface ProviderConnection {
+  /** Reported by the connection, when available. Never infer grants from requested scopes. */
+  oauthScopes?: string[]
   id: string
   status: 'ACTIVE' | 'INITIATED' | 'INITIALIZING' | 'FAILED' | 'EXPIRED' | 'INACTIVE' | 'REVOKED'
   /** The account's name as the provider knows it, when it has one. */

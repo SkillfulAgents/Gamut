@@ -100,6 +100,44 @@ export async function driveRequest(accountId: string, request: DriveRequest, opt
   }
 }
 
+// Both v2 conditional updates and v3 uploads hold back the last chunk until
+// the entire body has passed validation and the caller authorizes publication.
+export async function stageDriveChunks(
+  opened: Response, chunks: AsyncGenerator<ArrayBuffer>,
+  send: (request: DriveRequest, staging: boolean) => Promise<Response>,
+  options: { first?: ArrayBuffer; etag?: string; signal?: AbortSignal },
+) {
+  await opened.body?.cancel()
+  const location = URL.parse(opened.headers.get('location') ?? '')
+  if (!location) throw unavailable(503)
+  if (location.origin !== `https://${HOST}`) throw new Error(`Google Drive request is not on ${HOST}`)
+  if (!location.pathname.startsWith('/upload/')) throw unavailable(503)
+  const { etag, signal } = options
+  if (etag && (!location.pathname.startsWith('/upload/drive/') || !location.searchParams.get('upload_id'))) throw unavailable(503)
+  let offset = 0
+  const put = (bytes: ArrayBuffer, staging: boolean) => {
+    throwIfUploadAborted(signal)
+    const end = offset + bytes.byteLength
+    return send({ method: 'PUT', path: location.href, bytes, headers: {
+      'Content-Type': 'application/octet-stream', 'Content-Range': `bytes ${offset}-${end - 1}/${staging ? '*' : end}`,
+      ...(etag && { 'If-Match': etag }),
+    } }, staging)
+  }
+  let last = options.first
+  for await (const chunk of chunks) {
+    if (last) {
+      const ack = await put(last, true)
+      await ack.body?.cancel()
+      offset += last.byteLength
+      if (ack.status !== 308 || (etag && ack.headers.get('range') !== `bytes=0-${offset - 1}`)) throw unavailable(503)
+    }
+    last = chunk
+  }
+  if (!last) throw unavailable(503)
+  const final = last
+  return { total: offset + final.byteLength, commit: () => put(final, false) }
+}
+
 /** A small upload carries metadata and bytes in one multipart request. Larger
  * files open a session and send 16 MiB chunks to its link, holding back the final chunk until publication is
  * authorized. Both paths finish reading/validating the body before publication. */
@@ -119,8 +157,8 @@ export async function driveUpload(
   }
   try {
     const first = await chunks.next()
-    let next = await chunks.next()
-    if (next.done && (first.value?.byteLength ?? 0) <= MULTIPART_MAX_BYTES) {
+    // uploadChunks emits a short chunk only at EOF.
+    if ((first.value?.byteLength ?? 0) <= MULTIPART_MAX_BYTES) {
       const bytes = first.value ?? new ArrayBuffer(0)
       const boundary = `gamut_${randomUUID()}`
       const multipart = new Uint8Array(Buffer.concat([
@@ -140,25 +178,10 @@ export async function driveUpload(
     const opened = await driveRequest(accountId, {
       ...open, query: { uploadType: 'resumable', fields: DRIVE_FILE_FIELDS }, ...(contentType ? { headers: { 'X-Upload-Content-Type': contentType } } : {}),
     }, { agentSlug: options.agentSlug, staging: true, signal: options.signal })
-    await opened.body?.cancel()
-    const location = opened.headers.get('location')
-    if (!location) throw unavailable(503)
-    const put = async (bytes: ArrayBuffer, range: string, staging = false) => {
-      throwIfUploadAborted(options.signal)
-      return driveRequest(accountId, { method: 'PUT', path: location, bytes,
-        headers: { 'Content-Type': 'application/octet-stream', 'Content-Range': range },
-      }, { agentSlug: options.agentSlug, staging, signal: options.signal })
-    }
-    let offset = 0
-    let last = first.value!
-    while (!next.done) {
-      await (await put(last, `bytes ${offset}-${offset + last.byteLength - 1}/*`, true)).body?.cancel()
-      offset += last.byteLength
-      last = next.value
-      next = await chunks.next()
-    }
-    const total = offset + last.byteLength
+    const { total, commit } = await stageDriveChunks(opened, chunks, (request, staging) =>
+      driveRequest(accountId, request, { agentSlug: options.agentSlug, staging, signal: options.signal }),
+    { first: first.value, signal: options.signal })
     throwIfUploadAborted(options.signal)
-    return await publish(async () => stored(await put(last, `bytes ${offset}-${total - 1}/${total}`), total))
+    return await publish(async () => stored(await commit(), total))
   } finally { await chunks.return(undefined) }
 }

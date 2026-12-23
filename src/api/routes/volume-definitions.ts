@@ -1,3 +1,6 @@
+import { reportSyncFailure, syncDrive, syncSourceFor } from '@shared/lib/services/drive-sync-service'
+import { SYNC_BYTES, SYNC_HEADER, syncRequest, syncUpload } from '@shared/lib/volumes/drive-sync'
+import { bodyLimit } from 'hono/body-limit'
 import { volumeBrowseSchema } from '@shared/lib/volumes/volume-browser-schema'
 import { Hono } from 'hono'
 import { z } from 'zod'
@@ -22,6 +25,10 @@ routes.onError((error, c) => {
   const known = volumeErrorResponse(c, error)
   if (known) return known
   if (error instanceof DirectoryInviteError) return c.json({ error: error.message }, error.status)
+  if (c.req.path.endsWith('/sync')) {
+    reportSyncFailure(error, c.req.method === 'GET' ? 'source' : c.req.header(SYNC_HEADER) ? 'upload' : 'scan-or-download')
+    return c.json({ error: 'Sync failed. Scan again to check for changes.' }, 503)
+  }
   if (error instanceof z.ZodError || error instanceof SyntaxError) return c.json({ error: 'Invalid drive configuration' }, 400)
   console.error('[volumes] Definition request failed:', error)
   if (c.req.path.endsWith('/folders') || c.req.path.endsWith('/file')) return c.json({ error: 'This drive is unavailable. Please try again.' }, 503)
@@ -30,6 +37,46 @@ routes.onError((error, c) => {
 
 // These routes authorize the definition before reaching the source. A private definition
 // remains private even if the caller can see an agent that has it attached.
+routes.get('/:id/sync', async c => {
+  c.header('Cache-Control', 'private, no-store')
+  return c.json(await syncSourceFor(c.req.param('id'), volumeViewer(c)))
+})
+routes.post('/:id/sync', async (c, next) => {
+  const type = c.req.header('Content-Type')?.split(';')[0]
+  if (type === 'application/octet-stream') {
+    const header = c.req.header(SYNC_HEADER)
+    if (!header || header.length > 8192) return c.json({ error: 'Missing or invalid sync metadata' }, 400)
+    let metadata: unknown
+    try { metadata = JSON.parse(header) }
+    catch { return c.json({ error: 'Invalid sync metadata' }, 400) }
+    const parsed = syncUpload.safeParse(metadata)
+    if (!parsed.success) return c.json({ error: 'Invalid sync upload metadata' }, 400)
+    const input = parsed.data
+    const length = c.req.header('Content-Length')
+    if (length && (Number(length) !== input.size || Number(length) > SYNC_BYTES)) {
+      return c.json({ error: 'Incorrect upload size' }, 400)
+    }
+    // checkedStream also enforces the declared size for chunked requests.
+    const body = c.req.raw.body ?? new Blob([]).stream()
+    return c.json(await syncDrive(c.req.param('id'), volumeViewer(c), input, c.req.raw.signal, body))
+  }
+  if (type !== 'application/json') return c.json({ error: 'Unsupported sync request' }, 415)
+  return bodyLimit({ maxSize: 64 * 1024 })(c, next)
+}, async c => {
+  const parsed = syncRequest.safeParse(await c.req.json().catch(() => null))
+  if (!parsed.success) return c.json({ error: 'Invalid sync request' }, 400)
+  const input = parsed.data
+  const result = await syncDrive(c.req.param('id'), volumeViewer(c), input, c.req.raw.signal)
+  c.header('Cache-Control', 'private, no-store')
+  if (result instanceof Response) {
+    c.header('Content-Type', 'application/octet-stream')
+    c.header('Content-Disposition', 'attachment')
+    c.header('X-Content-Type-Options', 'nosniff')
+    return c.body(result.body!)
+  }
+  return c.json(result)
+})
+
 routes.get('/:id/agents', async c => {
   const attachments = await listVolumeAttachments(c.req.param('id'), volumeViewer(c))
   const readable = await getReadableAgentIds(c, attachments.map(item => item.agentSlug))
