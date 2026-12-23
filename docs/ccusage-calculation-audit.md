@@ -93,21 +93,25 @@ A local mock app read 1,000 repetitions of all 20 responses with two copies of e
 
 ### Checking Usage scan costs
 
-The Usage API uses the pre-PR modification-time filter with no per-agent transcript cache. It lists directories, checks each transcript's metadata and streams each file modified on or after the local start of the report once. There is no header or tail probe. The chart retains its existing one-minute freshness window when reopened. Manual refresh requests a new report. Platform credit updates run independently of the chart and do no transcript work.
+The Usage API keeps the pre-PR modification-time filter. It checks metadata and opens each matching file once per report, with no header probes or transcript cache. The chart reuses its existing query result for one minute. Manual refresh requests a new report. Platform credit updates run independently and do no transcript work.
 
-Run `npm run test:perf -- perf/usage.perf.ts` for the [API regression test](../perf/usage.perf.ts). The same fixture on the PR base and this implementation used five directory listings and 260 file stats on every request. With all files outside the window, both opened zero files and read zero bytes. After one append, both opened one file and read 14,688 bytes per report. Another append raised that to 14,916 bytes. Both read the updated amount correctly.
+The original 500-file comparison took 44.71 ms on main and 57.26 ms on `49bffb559`. V8 sampling over 70 warm scans showed about 6.6 ms per report in Zod validation and about 3.4 ms more than main in byte searches. Retaining and reconciling duplicate requests took about 1.5 ms on each. The app now compiles the same schema on the first usage row and skips unnecessary searches for counter names and Unicode escapes. It also uses the size from an existing stat to request larger stream chunks, capped at 256 KiB. A size hint never limits the stream. An append after the stat is still read through EOF.
 
-Median local loader time in milliseconds over nine alternating runs after two warmups per version. Main is the PR base `e1485cf5f`. Each synthetic file contains 12 requests and is about 129 KiB. Both versions verified the expected token totals and used identical file operations and byte counts on each workload.
+In a separate comparison with 41 runs per step, the median fell from 52.54 ms to 48.44 ms with the compiled schema, then to 42.47 ms with sized reads and 40.24 ms with the byte checks. Main took 41.20 ms in that run.
 
-| Recent / total | Main | This PR | Files opened | MiB read |
-|---|---:|---:|---:|---:|
-| 500 / 500 | 44.71 | 57.26 | 500 | 62.87 |
-| 50 / 500 | 10.42 | 11.70 | 50 | 6.29 |
-| 0 / 500 | 5.79 | 5.65 | 0 | 0 |
-| 200 / 2,000 | 38.91 | 43.71 | 200 | 25.15 |
-| 0 / 2,000 | 25.45 | 26.20 | 0 | 0 |
+The table shows median milliseconds over 31 runs per version after six warmups, rotating the order. Each synthetic file has 12 turns and 131,854 bytes. Main is the PR base `e1485cf5f`, and the previous PR is `49bffb559`. Each run checked tokens, dollars, file operations and bytes. Read calls include EOF checks. Main and the previous PR took the same number of reads.
 
-These measurements use Node.js 22.23.4 on a Mac with warm local storage and stubbed settings. They exclude network, database and renderer costs. Validation and duplicate resolution add CPU work on selected rows. When a recorded session differs from its file's owner, the app can also consult the session index once to identify copied fork requests.
+| Recent / total | Main | Before tuning | Updated PR | Read calls before → after | MiB read |
+|---|---:|---:|---:|---:|---:|
+| 500 / 500 | 41.64 | 52.62 | 40.68 | 2,000 → 1,000 | 62.87 |
+| 50 / 500 | 8.78 | 9.92 | 8.69 | 200 → 100 | 6.29 |
+| 0 / 500 | 5.02 | 5.02 | 5.01 | 0 → 0 | 0 |
+| 200 / 2,000 | 35.69 | 39.99 | 35.13 | 800 → 400 | 25.15 |
+| 0 / 2,000 | 21.12 | 21.29 | 21.23 | 0 → 0 | 0 |
+
+These results are for Node.js 22.23.4 on a Mac with warm local storage, ten concurrent streams and stubbed settings. They exclude network, database and renderer costs. Across 18 workloads, the same files and bytes were read. The gain depends on file size. For 500 small files with 36 short turns each, the new code took 68.23 ms against 81.08 ms previously and 55.12 ms on main. Each file already fit in one data read. A foreign session ID can still trigger one index lookup to identify copied fork requests.
+
+Run `npm run test:perf -- perf/usage.perf.ts` for the [API regression test](../perf/usage.perf.ts). Each request uses five directory listings and 260 stats. All-old history opens no files. The test also checks one eligible transcript, a repeat, an append and a 146,227-byte transcript. That final case now needs one data read and one EOF check, down from four total reads.
 
 ### Limits of reconciliation
 

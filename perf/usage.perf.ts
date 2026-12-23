@@ -8,7 +8,7 @@ import { bootPerfApp, expectWithinBudget, measure, type PerfApp } from './harnes
 
 describe('Usage on a settled workspace', () => {
   let perf: PerfApp
-  let appendRequest: (id: string) => Promise<void>
+  let appendRequest: (id: string, content?: string) => Promise<void>
 
   beforeAll(async () => {
     perf = await bootPerfApp('small')
@@ -19,11 +19,11 @@ describe('Usage on a settled workspace', () => {
     // one mtime to the host's current time, bringing just that file in range.
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date(2026, 8, 1, 12))
-    appendRequest = async id => {
+    appendRequest = async (id, content) => {
       const row = usageEntrySchema.parse({
         timestamp: new Date().toISOString(), sessionId, requestId: id,
         message: {
-          id, model: 'claude-sonnet-4-6',
+          id, model: 'claude-sonnet-4-6', content,
           usage: { input_tokens: 100, output_tokens: 10, cache_creation_input_tokens: 20 },
         },
       })
@@ -60,5 +60,9 @@ describe('Usage on a settled workspace', () => {
     expectWithinBudget('small: Usage, unchanged', await scan(1), oneFile)
     await appendRequest('second')
     expectWithinBudget('small: Usage, after append', await scan(2), { ...oneFile, bytesRead: 14_916 })
+    // A little over 128 KiB takes three default reads. Use the size from
+    // the mtime check to read it in one go, plus the usual EOF check.
+    await appendRequest('third', 'x'.repeat(128 * 1024))
+    expectWithinBudget('small: Usage, larger transcript', await scan(3), { ...oneFile, bytesRead: 146_227 })
   })
 })

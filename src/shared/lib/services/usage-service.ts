@@ -5,7 +5,7 @@ import type { ContextRateCard, PricingEntry, RateCard, SpeedMultipliers } from '
 import type { GlobalModelPricing, ModelPricing } from '../llm-provider/global-pricing-schema'
 import pLimit from 'p-limit'
 import type { StoreFileOps } from '@shared/lib/agent-actor/types'
-import { streamLines } from '@shared/lib/agent-actor/jsonl-files'
+import { readChunkFor, streamLines } from '@shared/lib/agent-actor/jsonl-files'
 import { WorkspaceFileError, workspaceBasename, workspaceDirname } from '@shared/lib/agent-actor/workspace-path'
 import type { SessionUsageTotals } from '../types/usage'
 import type { SessionMetadata } from '../types/agent'
@@ -259,6 +259,15 @@ export async function calculateCost(
 // Transcripts sit at most a few folders below the transcripts directory; links are never listed.
 const MAX_TRANSCRIPT_DEPTH = 16
 
+interface TranscriptFile {
+  path: string
+  /** Only available when the report already needs a stat. */
+  size?: number
+}
+
+// Several agents can each have ten streams open. Bound the buffer per stream.
+const MAX_USAGE_CHUNK_BYTES = 256 * 1024
+
 /**
  * Every `.jsonl` file under `dir`, one folder level at a time with up to
  * `concurrency` listings in flight: on a store where a listing is a network
@@ -267,8 +276,8 @@ const MAX_TRANSCRIPT_DEPTH = 16
  */
 async function findJsonlFiles(
   files: StoreFileOps, dir: string, concurrency: number, markIncomplete: () => void,
-): Promise<string[]> {
-  const results: string[] = []
+): Promise<TranscriptFile[]> {
+  const results: TranscriptFile[] = []
   const limit = pLimit(concurrency)
   let level = [dir]
   for (let depth = 0; level.length > 0; depth++) {
@@ -290,7 +299,7 @@ async function findJsonlFiles(
     level = []
     for (const entry of listings.flat()) {
       if (entry.kind === 'directory') level.push(entry.path)
-      else if (entry.name.endsWith('.jsonl')) results.push(entry.path)
+      else if (entry.name.endsWith('.jsonl')) results.push({ path: entry.path })
     }
   }
   return results
@@ -313,6 +322,8 @@ function transcriptSessionId(path: string, root: string): string {
 
 const OPEN_BRACE_BYTE = 0x7b
 const CLOSE_BRACE_BYTE = 0x7d
+const UNDERSCORE_BYTE = 0x5f
+const BACKSLASH_BYTE = 0x5c
 const USAGE_MARKER = Buffer.from('_tokens"')
 const SEARCH_MARKER = Buffer.from('"web_search_requests"')
 const PARENT_MARKER = Buffer.from('"parentUuid"')
@@ -320,6 +331,19 @@ const ESCAPE_MARKER = Buffer.from('\\u00')
 
 function isAsciiWhitespaceByte(byte: number): boolean {
   return byte === 0x20 || (byte >= 0x09 && byte <= 0x0d)
+}
+
+function mayContainUsage(line: Buffer, tracking: boolean): boolean {
+  // Both kinds of counters contain an underscore. Avoid searching a large
+  // tool result for both strings when it has none.
+  if (line.includes(UNDERSCORE_BYTE) && (line.includes(USAGE_MARKER) || line.includes(SEARCH_MARKER))) return true
+  // A response without a request ID can continue across rows with no usage.
+  if (tracking && line.includes(PARENT_MARKER)) return true
+
+  // Escaped ASCII keys contain \u00. Tool output often has thousands of
+  // escaped newlines, so check for the zero pair before matching each slash.
+  const slash = line.indexOf(BACKSLASH_BYTE)
+  return slash >= 0 && line.includes('00', slash) && line.includes(ESCAPE_MARKER, slash)
 }
 
 /**
@@ -339,7 +363,7 @@ export async function loadDailyUsageData(
   }
 
   const { files: workspace } = options
-  let files: string[]
+  let files: TranscriptFile[]
   if ('transcript' in options) {
     // A session's primary transcript is <id>.jsonl. Current subagent/workflow
     // transcripts live below the adjacent <id>/ directory, so include those in
@@ -351,7 +375,7 @@ export async function loadDailyUsageData(
     try {
       const stat = await workspace.stat(options.transcript)
       if (stat?.kind === 'file') {
-        files.push(options.transcript)
+        files.push({ path: options.transcript, size: stat.size })
         hasPrimaryTranscript = true
       }
       // A newly-created session can exist before its transcript is written.
@@ -412,8 +436,11 @@ export async function loadDailyUsageData(
     const sinceMs = sinceDate.getTime()
     const recent = await Promise.all(files.map(file => limit(async () => {
       try {
-        const stat = await workspace.stat(file)
-        if (stat?.kind === 'file') return stat.mtimeMs >= sinceMs
+        const stat = await workspace.stat(file.path)
+        if (stat?.kind === 'file') {
+          file.size = stat.size
+          return stat.mtimeMs >= sinceMs
+        }
       } catch {
         // Keep the totals from readable files and flag the incomplete scan.
       }
@@ -453,10 +480,14 @@ export async function loadDailyUsageData(
   >()
 
   const root = 'transcript' in options ? workspaceDirname(options.transcript) : options.dir
-  await Promise.all(files.sort().map((file, order) => limit(async () => {
-    const visit = createUsageReader(transcriptSessionId(file, root), order, retainUsage, markIncomplete)
+  files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0)
+  await Promise.all(files.map(({ path, size }, order) => limit(async () => {
+    const visit = createUsageReader(transcriptSessionId(path, root), order, retainUsage, markIncomplete)
     try {
-      for await (const line of streamLines(workspace, file)) visit(line)
+      // Use the size only to choose the read buffer. Always stream through
+      // EOF so an append after the stat still reaches the report.
+      const chunkBytes = size === undefined ? undefined : Math.min(readChunkFor(size), MAX_USAGE_CHUNK_BYTES)
+      for await (const line of streamLines(workspace, path, undefined, undefined, chunkBytes)) visit(line)
     } catch {
       markIncomplete()
     }
@@ -605,10 +636,7 @@ function createUsageReader(
       return
     }
 
-    // Only requestless calls require the intervening parent links. JSON
-    // unicode escapes can also spell any of these ASCII field names.
-    if (!line.includes(USAGE_MARKER) && !line.includes(SEARCH_MARKER) && !line.includes(ESCAPE_MARKER)
-        && !(chains.tracking && line.includes(PARENT_MARKER))) return
+    if (!mayContainUsage(line, chains.tracking)) return
 
     let entry: UsageEntry
     let sessionId: string

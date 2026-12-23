@@ -57,7 +57,7 @@ const provenanceSchema = z.object({
   forkedFrom: z.object({ sessionId: z.string() }).optional().catch(undefined),
 })
 
-export const usageEntrySchema = provenanceSchema.extend({
+const usageEntry = provenanceSchema.extend({
   type: z.string().optional(),
   timestamp: z.iso.datetime({ offset: true }).optional(),
   version: z.string().regex(/^\d+\.\d+\.\d/).optional(),
@@ -75,6 +75,10 @@ export const usageEntrySchema = provenanceSchema.extend({
     }).nullish(),
   }).nullish(),
 })
+
+// Compile on the first usage row so app startup and empty reports pay nothing.
+// Zod falls back to its regular parser if the host disallows code generation.
+export const usageEntrySchema = z.lazy(() => z.compile(usageEntry))
 
 export type TokenUsage = z.infer<typeof tokenUsageSchema>
 export type UsageEntry = z.infer<typeof usageEntrySchema>
@@ -94,7 +98,7 @@ const agentProgressSchema = z.object({
   type: z.literal('agent_progress').optional(),
   message: z.looseObject({ type: z.literal('assistant').optional() }),
 })
-const progressUsageSchema = usageEntrySchema.omit({
+const progressUsageSchema = usageEntry.omit({
   version: true, sessionId: true, forkedFrom: true, uuid: true, parentUuid: true,
 })
 

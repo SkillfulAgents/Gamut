@@ -84,6 +84,26 @@ describe('Usage transcript modification-time cutoff', () => {
     expect(opened).toHaveBeenCalledTimes(3)
   })
 
+  it('reads through EOF when a transcript grows between the mtime check and the open', async () => {
+    const large = { ...current, message: { ...current.message, content: 'x'.repeat(128 * 1024) } }
+    const { files, stats, read, loadStatus } = await logs({ 'a.jsonl': [large] })
+    const before = await files.stat('logs/a.jsonl')
+    await files.append('logs/a.jsonl', line({ ...current, message: { ...current.message, id: 'next' } }))
+    stats.mockResolvedValueOnce(before)
+
+    expect(await read()).toMatchObject([{ inputTokens: 200, outputTokens: 50 }])
+    expect(loadStatus.incomplete).toBe(false)
+  })
+
+  it('recognizes escaped counters with no literal underscores after many escaped newlines', async () => {
+    const { files, read, loadStatus } = await logs({ 'a.jsonl': [] })
+    const content = 'line one\nline two\n'.repeat(5_000)
+    const row = line({ ...current, message: { ...current.message, content } }).replaceAll('_', '\\u005f')
+    await files.putDoc('logs/a.jsonl', row)
+    expect(await read()).toMatchObject([{ inputTokens: 100, outputTokens: 25 }])
+    expect(loadStatus.incomplete).toBe(false)
+  })
+
   it.each(['a/subagents/agent-x.jsonl', 'a/subagents/workflows/run/agent-x.jsonl', 'renamed.jsonl'])(
     'does not reopen an older parent for a recent replay in %s', async name => {
       const { opened, read } = await logs({

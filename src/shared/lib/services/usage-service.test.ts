@@ -599,8 +599,8 @@ describe('usage-service', () => {
   describe('loadDailyUsageData — line splitting', () => {
     // Transcripts are scanned as raw bytes and only usage-bearing lines are
     // decoded, so line boundaries have to survive stream chunking without a
-    // string decoder in front of them. The stream reads 64KiB at a time.
-    const CHUNK_SIZE = 64 * 1024
+    // string decoder in front of them. Exceed the Usage stream's upper bound.
+    const CHUNK_SIZE = 256 * 1024
 
     function usageRow(overrides: { id: string; padding?: string; note?: string }) {
       return JSON.stringify({
@@ -641,7 +641,7 @@ describe('usage-service', () => {
     it('decodes multi-byte characters split across a chunk boundary', async () => {
       const dir = mkdtempSync(path.join(tmpdir(), 'usage-multibyte-'))
       const transcript = path.join(dir, 'session.jsonl')
-      // "€" is three bytes; pad so its bytes straddle the 64KiB read boundary.
+      // "€" is three bytes; pad so its bytes straddle the read boundary.
       const note = '€ mid-boundary'
       const buildRow = (paddingWidth: number) =>
         usageRow({ id: 'multibyte', padding: 'x'.repeat(paddingWidth), note })
