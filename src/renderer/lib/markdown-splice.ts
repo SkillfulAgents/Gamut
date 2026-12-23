@@ -1,4 +1,5 @@
 import { diffArrays } from 'diff'
+import type { Nodes } from 'mdast'
 import { unified } from 'unified'
 import remarkParse from 'remark-parse'
 import remarkGfm from 'remark-gfm'
@@ -21,18 +22,22 @@ function withoutPositions(tree: ReturnType<typeof markdownParser.parse>) {
   return JSON.stringify(tree, (key, value) => key === 'position' ? undefined : value)
 }
 
-/** The serializer escapes a bare link or email. Drops the escapes where the text still reads the same with `after` behind it. */
-export function unescapeLinks(text: string, after = ''): string {
-  text = text.replace(/(?<=[\w+.-])\\(?=@[\w.-])/g, '')
-  return text
-    .replace(/(?:https?\\:\/\/|www\\\.)[^\s<]+/gi, (escaped, start: number) => {
-      const link = escaped.replace(/\\([^a-z\d|])/gi, '$1')
-      const next = start + escaped.length === text.length && after ? after + 'x' : ''
-      const block = markdownParser.parse(link + next).children[0]
-      const parts = block.type === 'paragraph' ? block.children : []
-      const read = parts.map(part => part.type === 'text' ? part.value : part.type === 'link' ? part.children.map(child => 'value' in child ? child.value : '').join('') : '')
-      return parts[0]?.type === 'link' && read[0].length <= link.length && read.join('') === (link + next).trimEnd() ? link : escaped
-    })
+function visibleText(node: Nodes): string {
+  if ('children' in node) return node.children.map(visibleText).join('')
+  return node.type === 'text' ? node.value : ''
+}
+
+/** The serializer escapes a bare link or email. Drops the escapes of each one that still reads the same without them. */
+export function unescapeLinks(escaped: string, before = '', after = ''): string {
+  const text = escaped.replace(/(?<=[\w+.-])\\(?=@[\w.-])/g, '')
+  return text.replace(/(?:https?\\:\/\/|www\\\.)[^\s<]+/gi, (run, start: number) => {
+    const end = start + run.length
+    // What touches the link from outside this text, such as bold or a line break, could become part of it.
+    if ((start === 0 && /\S/.test(before)) || (end === text.length && /\S/.test(after))) return run
+    const link = run.replace(/\\([^a-z\d|])/gi, '$1')
+    const plain = text.slice(0, start) + link + text.slice(end)
+    return visibleText(markdownParser.parse(plain)) === visibleText(markdownParser.parse(text)) ? link : run
+  })
 }
 
 export function spliceChangedBlocks(original: string, opened: string, edited: string): string {

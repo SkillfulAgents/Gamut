@@ -157,7 +157,7 @@ export default function MarkdownEditor(props: Props) {
       })
       ctx.update(remarkStringifyOptionsCtx, options => ({
         ...options,
-        handlers: { ...options.handlers, text: (...args) => unescapeLinks(options.handlers!.text!(...args), args[3].after) },
+        handlers: { ...options.handlers, text: (...args) => unescapeLinks(options.handlers!.text!(...args), args[3].before, args[3].after) },
         // An empty item right under a line of text turns that line into a heading.
         join: [(left, right) => {
           const first = right.type === 'list' && right.children[0].children[0]
@@ -218,14 +218,14 @@ export default function MarkdownEditor(props: Props) {
   const editor = (
     <>
       {draft.conflict ? (
-        <div role="alert" className="not-prose sticky top-0 z-10 mb-4 space-y-2 border-b bg-background py-3 text-sm">
+        <div role="alert" className="not-prose sticky top-0 z-40 mb-4 space-y-2 border-b bg-background py-3 text-sm">
           <p>This file changed since you opened it. Your draft has been kept.</p>
           <div className="flex gap-2">
             <Button variant="outline" size="sm" onClick={() => draft.discard()}>Load latest</Button>
             {draft.conflict !== 'missing' && <Button size="sm" onClick={() => draft.keepMine()}>Keep mine</Button>}
           </div>
         </div>
-      ) : draft.error && <p role="alert" className="not-prose sticky top-0 z-10 border-b bg-background py-3 text-sm text-destructive">{draft.error.message}</p>}
+      ) : draft.error && <p role="alert" className="not-prose sticky top-0 z-40 border-b bg-background py-3 text-sm text-destructive">{draft.error.message}</p>}
       <div hidden ref={link}>
         {href && <Markdown agentSlug={agentSlug} folder={folder}>{`[](<${href.replace(/[\\<>&]/g, '\\$&')}>)`}</Markdown>}
       </div>

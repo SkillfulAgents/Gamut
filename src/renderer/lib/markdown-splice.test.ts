@@ -18,23 +18,25 @@ it('rejects an already lossy opening and falls back to the edited output on a re
 
 describe('unescapeLinks', () => {
   it.each([
-    ['a link', 'See https\\://example.com/\\_a\\_?x=1\\&y=2, then', '', 'See https://example.com/_a_?x=1&y=2, then'],
-    ['a www address and an email', 'www\\.example.com me\\@example.com', '', 'www.example.com me@example.com'],
-    ['a pipe in a table cell', 'https\\://example.com/a\\|b', ' ', 'https://example.com/a\\|b'],
-    ['a typed backslash before an at sign', 'https\\://example.com/a\\\\\\@b', '', 'https://example.com/a\\@b'],
-    ['a typed backslash', 'https\\://example.com/a\\\\\\_b', '', 'https://example.com/a\\_b'],
-  ])('writes %s as typed', (_name, text, after, expected) => {
-    expect(unescapeLinks(text, after)).toBe(expected)
+    ['a link', 'See https\\://example.com/\\_a\\_?x=1\\&y=2, then', 'See https://example.com/_a_?x=1&y=2, then'],
+    ['a www address and an email', 'www\\.example.com me\\@example.com', 'www.example.com me@example.com'],
+    ['a typed backslash', 'https\\://example.com/a\\\\\\_b', 'https://example.com/a\\_b'],
+    ['a typed backslash before an at sign', 'https\\://example.com/a\\\\\\@b', 'https://example.com/a\\@b'],
+  ])('writes %s as typed', (_name, text, expected) => {
+    expect(unescapeLinks(text)).toBe(expected)
   })
 
   it.each([
-    ['a wildcard host', 'allow https\\://\\*.example.com/\\* here', ''],
-    ['a placeholder host', 'https\\://{host}/\\_a\\_/x', ''],
-    ['a character reference', 'https\\://example.com/\\&copy;', ''],
-    ['a line break after it', 'https\\://example.com', '\\'],
-    ['bold text after it', 'https\\://example.com', '*'],
-    ['text that is not a link', '\\*a\\* 1\\. b', ''],
-  ])('keeps the escapes of %s', (_name, text, after) => {
-    expect(unescapeLinks(text, after)).toBe(text)
+    ['a wildcard host', 'allow https\\://\\*.example.com/\\* here', '', ''],
+    ['a placeholder host', 'https\\://{host}/\\_a\\_/x', '', ''],
+    ['a placeholder in the path', 'GET https\\://example.com/\\<id> now', '', ''],
+    ['a character reference', 'https\\://example.com/\\&copy;', '', ''],
+    ['a pipe in a table cell', 'https\\://example.com/a\\|b', ' ', ' '],
+    ['a line break after it', 'https\\://example.com', '', '\\'],
+    ['bold text after it', 'https\\://example.com', '', '*'],
+    ['inline code before it', 'www\\.example.com/\\_a\\_', '`', ''],
+    ['text that is not a link', '\\*a\\* 1\\. b', '', ''],
+  ])('keeps the escapes of %s', (_name, text, before, after) => {
+    expect(unescapeLinks(text, before, after)).toBe(text)
   })
 })
