@@ -291,6 +291,27 @@ it('saves a typed link the way it was typed', async () => {
   expect(saved()).toBe('See https://example.com/_a_?x=1&y=2, www.example.com and me@example.com, 2 \\* 3\n')
 })
 
+it.each([
+  ['a line break', 'Hello\\\nNext\n', 'https\\://example.com/a\\\nNext\n'],
+  ['bold text', 'Hello**bold**\n', 'https\\://example.com/a**bold**\n'],
+])('keeps %s right after a link out of the link', async (_name, body, expected) => {
+  const { type, saved } = await openEditor(body)
+  await type('p', 'https://example.com/a')
+  expect(saved()).toBe(expected)
+})
+
+it('keeps the nested items of a task whose text was cleared', async () => {
+  const { type, saved } = await openEditor('- [x] Parent\n  - Child\n')
+  await type('li p', '')
+  expect(saved()).toBe('-\n  - Child\n')
+})
+
+it('keeps an item an item while the one nested under it is empty', async () => {
+  const { type, saved } = await openEditor('- Parent\n  - Child\n')
+  await type('li li p', '')
+  expect(saved()).toBe('- Parent\n\n  -\n')
+})
+
 it('ticks a task on click', async () => {
   const { settle, saved } = await openEditor('- [ ] Ship\n- [x] Test\n')
   fireEvent.click(screen.getByRole('checkbox', { name: 'Ship' }))
@@ -342,6 +363,18 @@ it('keeps Cmd+B from reaching the sidebar shortcut', async () => {
   fireEvent.keyDown(editor, { key: 'k', metaKey: true })
   window.removeEventListener('keydown', shortcut)
   expect(shortcut.mock.calls.map(([event]) => event.key)).toEqual(['k'])
+})
+
+it('counts a file that ends in a table as untouched when it opens', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('| A |\n|---|\n', { headers: { ETag: '"1"', 'X-File-Editable': '1' } })))
+  function Drawer() {
+    const { reloadIfChanged } = useFilePreview()
+    return <><button onClick={() => reloadIfChanged(path, 'a', '"2"')}>Poll</button><Preview /></>
+  }
+  render(<QueryClientProvider client={new QueryClient()}><FilePreviewProvider><Drawer /></FilePreviewProvider></QueryClientProvider>)
+  await screen.findByRole('textbox', { name: 'Markdown editor' })
+  fireEvent.click(screen.getByText('Poll'))
+  expect(screen.queryByRole('alert')).toBeNull()
 })
 
 it.each([

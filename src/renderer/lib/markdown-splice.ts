@@ -21,6 +21,20 @@ function withoutPositions(tree: ReturnType<typeof markdownParser.parse>) {
   return JSON.stringify(tree, (key, value) => key === 'position' ? undefined : value)
 }
 
+/** The serializer escapes a bare link or email. Drops the escapes where the text still reads the same with `after` behind it. */
+export function unescapeLinks(text: string, after = ''): string {
+  return text
+    .replace(/(?:https?\\:\/\/|www\\\.)[^\s<]+/gi, (escaped, start: number) => {
+      const link = escaped.replace(/\\([^a-z\d|])/gi, '$1')
+      const next = start + escaped.length === text.length && after ? after + 'x' : ''
+      const block = markdownParser.parse(link + next).children[0]
+      const parts = block.type === 'paragraph' ? block.children : []
+      const read = parts.map(part => part.type === 'text' ? part.value : part.type === 'link' ? part.children.map(child => 'value' in child ? child.value : '').join('') : '')
+      return parts[0]?.type === 'link' && read[0].length <= link.length && read.join('') === (link + next).trimEnd() ? link : escaped
+    })
+    .replace(/(?<=[\w+.-])\\(?=@[\w.-])/g, '')
+}
+
 export function spliceChangedBlocks(original: string, opened: string, edited: string): string {
   const source = blocks(original)
   const before = blocks(opened)

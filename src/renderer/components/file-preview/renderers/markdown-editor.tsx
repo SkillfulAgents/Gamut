@@ -20,7 +20,7 @@ import { CodeCopyButton } from '@renderer/components/messages/code-copy-button'
 import { Markdown } from '@renderer/components/ui/markdown'
 import { Button } from '@renderer/components/ui/button'
 import { frontmatterBlock, splitFrontmatter } from '@renderer/lib/markdown-frontmatter'
-import { markdownParser, spliceChangedBlocks } from '@renderer/lib/markdown-splice'
+import { markdownParser, spliceChangedBlocks, unescapeLinks } from '@renderer/lib/markdown-splice'
 import { visibleBefore } from '../file-edits'
 import { diffEditedLines, markEditedBlocks } from './markdown-edit-highlight'
 import { MarkdownRenderer, type MarkdownRendererProps } from './markdown-renderer'
@@ -37,15 +37,16 @@ const basics = commonmark.filter(plugin => !remarkPreserveEmptyLinePlugin.includ
 // A new item defaults to a loose one, which puts a blank line in the file above its nested list.
 const tightListItem = extendListItemSchemaForTask.extendSchema(schema => ctx => {
   const base = schema(ctx)
-  return { ...base, attrs: { ...base.attrs, spread: { default: false, validate: 'boolean' } } }
+  return {
+    ...base,
+    attrs: { ...base.attrs, spread: { default: false, validate: 'boolean' } },
+    toMarkdown: {
+      ...base.toMarkdown,
+      // Markdown has no task without text: its checkbox would break the items nested under it.
+      runner: (state, node) => base.toMarkdown.runner(state, node.firstChild?.childCount ? node : node.type.create({ ...node.attrs, checked: null }, node.content)),
+    },
+  }
 })
-
-// The serializer escapes a bare link or email so that it stays plain text. A pipe stays escaped for table cells.
-function unescapeLinks(text: string) {
-  return text
-    .replace(/(?:https?\\:\/\/|www\\\.)[^\s<]+/gi, link => link.replace(/\\(?=[^a-z\d|])/gi, ''))
-    .replace(/(?<=[\w+.-])\\(?=@[\w.-])/g, '')
-}
 
 function codeBlock() {
   const dom = document.createElement('pre')
@@ -156,7 +157,12 @@ export default function MarkdownEditor(props: Props) {
       })
       ctx.update(remarkStringifyOptionsCtx, options => ({
         ...options,
-        handlers: { ...options.handlers, text: (...args) => unescapeLinks(options.handlers!.text!(...args)) },
+        handlers: { ...options.handlers, text: (...args) => unescapeLinks(options.handlers!.text!(...args), args[3].after) },
+        // An empty item right under a line of text turns that line into a heading.
+        join: [(left, right) => {
+          const first = right.type === 'list' && right.children[0].children[0]
+          if (left.type === 'paragraph' && first && first.type === 'paragraph' && !first.children?.length) return 1
+        }],
       }))
       ctx.update(prosePluginsCtx, plugins => [...plugins, new Plugin<DecorationSet>({
         key: marksKey,
@@ -186,12 +192,13 @@ export default function MarkdownEditor(props: Props) {
       if (disposed) return
       const current = editor.ctx.get(editorViewCtx)
       const state = current.state
-      opened = editor.ctx.get(documentSerializerCtx)(state.doc, markdownSourceKey.getState(state))
-      if (spliceChangedBlocks(original, opened, opened) !== original) {
+      const baseline = editor.ctx.get(documentSerializerCtx)(state.doc, markdownSourceKey.getState(state))
+      if (spliceChangedBlocks(original, baseline, baseline) !== original) {
         void editor.destroy()
         return
       }
       draw(current, body, null)
+      opened = baseline
       root.current?.append(host)
       setView(current)
     }).catch(() => void editor.destroy())
@@ -211,14 +218,14 @@ export default function MarkdownEditor(props: Props) {
   const editor = (
     <>
       {draft.conflict ? (
-        <div role="alert" className="not-prose mb-4 space-y-2 text-sm">
+        <div role="alert" className="not-prose sticky top-0 z-10 mb-4 space-y-2 border-b bg-background py-3 text-sm">
           <p>This file changed since you opened it. Your draft has been kept.</p>
           <div className="flex gap-2">
             <Button variant="outline" size="sm" onClick={() => draft.discard()}>Load latest</Button>
             {draft.conflict !== 'missing' && <Button size="sm" onClick={() => draft.keepMine()}>Keep mine</Button>}
           </div>
         </div>
-      ) : draft.error && <p role="alert" className="text-sm text-destructive">{draft.error.message}</p>}
+      ) : draft.error && <p role="alert" className="not-prose sticky top-0 z-10 border-b bg-background py-3 text-sm text-destructive">{draft.error.message}</p>}
       <div hidden ref={link}>
         {href && <Markdown agentSlug={agentSlug} folder={folder}>{`[](<${href.replace(/[\\<>&]/g, '\\$&')}>)`}</Markdown>}
       </div>
