@@ -153,6 +153,45 @@ async function main() {
     await page.goForward()
     await expect(page.getByTestId('home-view-cards')).toHaveAttribute('aria-pressed', 'true')
     console.log('PASS query-only hash navigation, reload and back/forward preserve the selected home view')
+
+    // One press of a mouse Back or Forward button is one step (SUP-2118). The
+    // page receives mousedown, mouseup and auxclick for it and Chromium also
+    // takes a step of its own, which once added up to three. Three entries
+    // behind the current one tell one step from three.
+    await page.getByTestId('home-view-graph').click()
+    await expect(page.getByTestId('home-view-graph')).toHaveAttribute('aria-pressed', 'true')
+    await page.getByTestId('home-view-cards').click()
+    await expect(page.getByTestId('home-view-cards')).toHaveAttribute('aria-pressed', 'true')
+    await page.getByTestId('home-view-graph').click()
+    await expect(page.getByTestId('home-view-graph')).toHaveAttribute('aria-pressed', 'true')
+    const historyIndex = () => page!.evaluate(() => Number(window.history.state.__TSR_index))
+    const mouseInput = await app.context().newCDPSession(page)
+    const pressMouseButton = async (button: 'back' | 'forward') => {
+      const press = { x: 640, y: 450, button, clickCount: 1 }
+      await mouseInput.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...press })
+      await mouseInput.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...press })
+    }
+    // Extra steps land one history event at a time, so the first check after a
+    // press would pass with them still on the way. Each press is followed by
+    // one known step the other way, which queues behind them: the starting
+    // entry comes back only if the press moved exactly one.
+    const start = await historyIndex()
+    expect(start).toBeGreaterThanOrEqual(3)
+    await pressMouseButton('back')
+    await expect.poll(historyIndex).toBe(start - 1)
+    await page.goForward()
+    await expect.poll(historyIndex).toBe(start)
+    await expect(page.getByTestId('home-view-graph')).toHaveAttribute('aria-pressed', 'true')
+    await page.goBack()
+    await page.goBack()
+    await expect.poll(historyIndex).toBe(start - 2)
+    await pressMouseButton('forward')
+    await expect.poll(historyIndex).toBe(start - 1)
+    await page.goBack()
+    await expect.poll(historyIndex).toBe(start - 2)
+    await expect(page.getByTestId('home-view-graph')).toHaveAttribute('aria-pressed', 'true')
+    await mouseInput.detach()
+    console.log('PASS one press of a mouse Back or Forward button moves one history step')
     expect(pageErrors).toEqual([])
     await page.screenshot({ path: join(artifacts, 'completed.png'), fullPage: true })
     console.log('PASS built Electron navigation contracts completed without renderer errors')
