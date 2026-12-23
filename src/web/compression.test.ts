@@ -358,6 +358,7 @@ describe('isRelayedPath', () => {
     '/api/agents/a/artifacts/board',
     '/api/agents/a/artifacts/board/',
     '/api/agents/a/artifacts/board/assets/app.js',
+    '/api/d/pass.sig/api/agents/a/artifacts/board/',
   ])('keeps %s outside the middleware', (path) => {
     expect(isRelayedPath(path)).toBe(true)
   })

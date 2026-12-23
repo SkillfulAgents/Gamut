@@ -323,6 +323,8 @@ describe('signed file URL redaction', () => {
     expect(redactSignedFileTokens(`https://gamut.test/api/signed-files/${token}`)).toBe('https://gamut.test/api/signed-files/[redacted]')
     expect(redactSignedFileTokens(`PUT /api/signed-files/${token}?x=1`)).toBe('PUT /api/signed-files/[redacted]?x=1')
     expect(redactSignedFileTokens('/api/agents/a1/files/report.pdf')).toBe('/api/agents/a1/files/report.pdf')
+    // A dashboard pass is the same kind of path credential.
+    expect(redactSignedFileTokens(`GET /api/d/${token}/api/agents/a1/artifacts/board/`)).toBe('GET /api/d/[redacted]/api/agents/a1/artifacts/board/')
   })
 
   it('leaves punctuation after the token in prose', () => {

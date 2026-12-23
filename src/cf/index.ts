@@ -89,7 +89,7 @@ const SERVICE_WORKER = '/sw.js'
 /** The live browser view's WebSocket (browser-stream.ts). */
 const BROWSER_STREAM_PATH = /^\/api\/agents\/([^/]+)\/browser\/stream$/
 /** A dashboard's WebSockets (artifact-stream.ts). */
-const ARTIFACT_STREAM_PATH = /^\/api\/agents\/[^/]+\/artifacts\/[^/]+(\/|$)/
+const ARTIFACT_STREAM_PATH = /^(?:\/api\/d\/[^/]+)?\/api\/agents\/[^/]+\/artifacts\/[^/]+(\/|$)/
 /** The meeting bot host's frames of shared screens (meeting-frames.ts). */
 const MEETING_FRAMES_PATH = /^\/api\/meeting-participant\/([^/]+)\/frames\/?$/
 /** What the deploy step calls right after an upload (wrangler.jsonc). */

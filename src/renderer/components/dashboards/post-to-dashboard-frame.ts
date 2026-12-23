@@ -1,18 +1,11 @@
 /**
- * Posts to a dashboard frame's document, targeting the origin its src names.
- * That is the API origin, which in Electron differs from the app's own, so
- * neither `*` nor the app's origin is right. A frame that has wandered to
- * another origin simply doesn't receive it. False when there is no window or
- * no readable src.
+ * Posts to a dashboard frame's document. With sign-in the document is served
+ * under its pass with a `sandbox` CSP, so it has no origin a target could name:
+ * the message goes to whatever document the frame holds. False when there is
+ * no window.
  */
 export function postToDashboardFrame(frame: HTMLIFrameElement | null, message: Record<string, unknown>): boolean {
   if (!frame?.contentWindow) return false
-  let targetOrigin: string
-  try {
-    targetOrigin = new URL(frame.src, window.location.href).origin
-  } catch {
-    return false
-  }
-  frame.contentWindow.postMessage(message, targetOrigin)
+  frame.contentWindow.postMessage(message, '*')
   return true
 }

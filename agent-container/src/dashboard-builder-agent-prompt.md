@@ -184,7 +184,7 @@ Dashboards have access to the following APIs automatically (no setup or imports 
 
 ### Speech Recognition (Web Speech API)
 
-The standard `SpeechRecognition` / `webkitSpeechRecognition` API is available in all dashboards. It uses the user's configured STT provider (Deepgram/OpenAI) under the hood.
+The standard `SpeechRecognition` / `webkitSpeechRecognition` API is available in dashboards, except sandboxed ones (sign-in on), where it does not work. It uses the user's configured STT provider (Deepgram/OpenAI) under the hood.
 
 ```javascript
 const recognition = new SpeechRecognition();

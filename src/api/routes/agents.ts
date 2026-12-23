@@ -45,15 +45,18 @@ import {
   dashboardMountPath,
   dashboardResponseHeaders,
   dashboardUpstreamHeader,
+  getDashboardPassRuntimeJs,
   injectDashboardRuntime,
 } from '../dashboard-runtime'
+import { DASHBOARD_PASS_PREFIX, mintDashboardPass } from '@shared/lib/dashboard-pass/dashboard-pass'
+import { buildDashboardViewPath } from '@shared/lib/dashboard-url'
 import { parsePagination } from '../pagination'
 import { streamJsonArrayResponse } from '../stream-json-array'
 import { mediaResponse, messagesListRequest, pagedMessagesResponse } from '../messages-response'
 import { readLimitedJsonBody } from '../lib/read-limited-json-body'
 import { waitForClientGone } from '../lib/wait-for-client-gone'
 import { UploadFormError, readUploadForm, type UploadForm } from '../lib/upload-form'
-import { Authenticated, AgentRead, AgentUser, AgentAdmin, IsAdmin, ResolveAgent, getAgentId, getResolvedAgent, getAuthorizedAgentRole, getMeetingParticipant, getRequestDeviceId, canUseAgent, getReadableAgentIds } from '../middleware/auth'
+import { Authenticated, AgentRead, AgentUser, AgentAdmin, IsAdmin, ResolveAgent, getAgentId, getResolvedAgent, getAuthorizedAgentRole, getMeetingParticipant, getRequestDeviceId, getRequestSessionId, canUseAgent, getReadableAgentIds } from '../middleware/auth'
 import {
   listAgentsToList,
   getAgentWithListing,
@@ -89,6 +92,7 @@ import { parseRuntimeOptions } from '@shared/lib/container/runtime-options'
 import {
   sessionDashboardDispatchSchema,
   type SessionDashboardDispatch,
+  DASHBOARD_PASS_EXPIRING_TYPE,
 } from '@shared/lib/dashboard-dispatch-schema'
 import { getDashboardViewDispatchHostJs } from '../dashboard-view-dispatch-host'
 import { DASHBOARD_KEEP_ALIVE_INTERVAL_MS } from '@shared/lib/dashboard-keep-alive'
@@ -2309,13 +2313,11 @@ agents.post('/:id/sessions', AgentUser(), async (c) => {
 
     // Optional provenance: the renderer's dashboard-dispatch dialog marks the
     // sessions it creates so they can show where they came from. This is a
-    // LABEL, not proof of user consent: dashboard iframes share the API's
-    // origin and ambient credentials, so dashboard JS can already POST here
-    // directly, with or without this field. The consent dialog is therefore a
-    // guarantee about host-built UI paths (and a throttle on well-behaved
-    // dashboards), not a server-enforced boundary — enforcing consent
-    // server-side requires isolating dashboards onto their own origin with a
-    // host-issued capability, which is deliberately out of scope here.
+    // LABEL, not proof of user consent: without sign-in, dashboard iframes
+    // share the API's origin and ambient credentials, so dashboard JS can POST
+    // here directly, with or without this field. The consent dialog is
+    // therefore a guarantee about host-built UI paths (and a throttle on
+    // well-behaved dashboards), not a server-enforced boundary.
     let dashboardDispatch: SessionDashboardDispatch | undefined
     if (body.dashboardDispatch !== undefined) {
       const parsed = sessionDashboardDispatchSchema.safeParse(body.dashboardDispatch)
@@ -7455,6 +7457,8 @@ agents.get('/:id/files/*', AgentRead(), async (c) => {
     if (inline) {
       c.header('Content-Disposition', `inline; filename="${encodedFilename}"; filename*=UTF-8''${encodedFilename}`)
       c.header('Content-Type', heicPreview ? 'image/jpeg' : guessMimeType(filename))
+      // Agent-written files must never run as the app's origin, as on the drive route (lib/volume-file.ts).
+      c.header('Content-Security-Policy', 'sandbox allow-scripts')
     } else {
       c.header('Content-Disposition', `attachment; filename="${encodedFilename}"; filename*=UTF-8''${encodedFilename}`)
       c.header('Content-Type', 'application/octet-stream')
@@ -7945,7 +7949,7 @@ agents.get('/:id/artifacts/:artifactSlug/view', AgentRead(), async (c) => {
   </div>
   <script>
     const agentSlug = ${JSON.stringify(agentSlug)};
-    const artifactSlug = ${JSON.stringify(artifactSlug)};
+    const artifactSlug = ${JSON.stringify(artifactSlug).replace(/</g, '\\u003c')};
     const basePath = ${JSON.stringify(basePath)};
     const dashboardUrl = basePath + '/artifacts/' + encodeURIComponent(artifactSlug) + '/';
     const statusEl = document.getElementById('status');
@@ -7990,6 +7994,25 @@ agents.get('/:id/artifacts/:artifactSlug/view', AgentRead(), async (c) => {
       iframe.style.visibility = 'visible';
     }
 
+    // A new frame, not a new src: a sandboxed document has no origin, and the
+    // desktop app signs only a frame navigation from the app's own origin.
+    function remountFrame() {
+      iframe.remove();
+      iframe = null;
+      mountFrame();
+      if (revealed) iframe.style.visibility = 'visible';
+    }
+
+    // A dashboard under its pass asks to be reloaded before the pass expires: the remount mints a new one.
+    // typeof-guarded like the dispatch host below: unit tests run this script without a window.
+    if (typeof window !== 'undefined') window.addEventListener('message', function (event) {
+      if (!iframe || event.source !== iframe.contentWindow) return;
+      if (!event.data || event.data.type !== ${JSON.stringify(DASHBOARD_PASS_EXPIRING_TYPE)}) return;
+      remountFrame();
+    });
+
+    let hostOptions = null;
+
     function mountFrame() {
       if (iframe) return;
       iframe = document.createElement('iframe');
@@ -8006,7 +8029,9 @@ agents.get('/:id/artifacts/:artifactSlug/view', AgentRead(), async (c) => {
       // dashboard. typeof-guarded: unit tests run this script in a bare vm
       // context that has no window at all.
       if (typeof window !== 'undefined' && window.__gamutDispatchHost) {
-        window.__gamutDispatchHost.attach({ iframe, agentSlug, agentName, artifactSlug, basePath });
+        // One host for the page, so its throttle outlives a remount the dashboard can trigger.
+        if (hostOptions) hostOptions.iframe = iframe;
+        else window.__gamutDispatchHost.attach(hostOptions = { iframe, agentSlug, agentName, artifactSlug, basePath });
       }
     }
 
@@ -8017,7 +8042,7 @@ agents.get('/:id/artifacts/:artifactSlug/view', AgentRead(), async (c) => {
       mountFrame();
       if (loadedEarly) {
         loadedEarly = false;
-        iframe.src = dashboardUrl;
+        remountFrame();
       }
     }
 
@@ -8116,7 +8141,8 @@ const skipProxyRequestHeaders = new Set([
 ])
 const conditionalRequestHeaders = new Set(['if-modified-since', 'if-none-match'])
 
-async function proxyArtifactRequest(c: any) {
+/** Proxies to the dashboard server. Under a dashboard pass, `pass` carries its URL prefix and expiry. */
+export async function proxyArtifactRequest(c: any, pass?: { prefix: string; expiresAt: number }) {
   // eslint-disable-next-line local-rules/no-unhandled-throwing-builtins -- c.req.url is always a valid URL
   const url = new URL(c.req.url)
   // A path whose dashboard segment is not a dashboard name gets 404.
@@ -8134,7 +8160,8 @@ async function proxyArtifactRequest(c: any) {
   }
 
   const routeSlug = c.req.param('id')
-  const publicBasePath = dashboardMountPath(routeSlug, artifactSlug)
+  const mountPath = dashboardMountPath(routeSlug, artifactSlug)
+  const publicBasePath = (pass?.prefix ?? '') + mountPath
   const subPath = route.containerPath.slice(`/artifacts/${artifactSlug}`.length)
   const containerPath = `${route.containerPath}${url.search}`
 
@@ -8148,7 +8175,7 @@ async function proxyArtifactRequest(c: any) {
     && c.req.header('accept')?.includes('text/html')
   ) {
     const canonicalBasePath = dashboardMountPath(encodeURIComponent(agentSlug), artifactSlug)
-    return c.redirect(`${canonicalBasePath.slice(0, -1)}${subPath}${url.search}`, 307)
+    return c.redirect(`${pass?.prefix ?? ''}${canonicalBasePath.slice(0, -1)}${subPath}${url.search}`, 307)
   }
 
   // Forward request headers (minus hop-by-hop headers)
@@ -8164,13 +8191,15 @@ async function proxyArtifactRequest(c: any) {
     if (
       !skipProxyRequestHeaders.has(normalizedKey)
       && !(isDocumentRequest && conditionalRequestHeaders.has(normalizedKey))
+      // A dashboard under its pass has no cookies of its own (it has no origin to keep them under).
+      && !(pass && normalizedKey === 'cookie')
     ) {
       const value = dashboardUpstreamHeader(key, reqHeaders[key])
       if (value !== undefined) headers[key] = value
     }
   }
   headers['accept-encoding'] = 'identity'
-  headers['x-forwarded-prefix'] = publicBasePath.slice(0, -1)
+  headers['x-forwarded-prefix'] = mountPath.slice(0, -1)
   headers['x-forwarded-host'] = c.req.header('x-forwarded-host') || url.host
   headers['x-forwarded-proto'] = c.req.header('x-forwarded-proto') || url.protocol.slice(0, -1)
   // Hono's Node connection metadata is unavailable in direct app.request()
@@ -8194,29 +8223,76 @@ async function proxyArtifactRequest(c: any) {
 
   const response = await actor.container.fetch(containerPath, init)
 
+  const responseHeaders = (options?: { transformedHtml: boolean }) => {
+    const scoped = dashboardResponseHeaders(response.headers, publicBasePath, options)
+    if (pass) scoped.delete('set-cookie')
+    return scoped
+  }
   const contentType = response.headers.get('content-type') || ''
   if (contentType.includes('text/html')) {
     const html = injectDashboardRuntime(await response.text(), {
-      basePath: publicBasePath,
+      basePath: mountPath,
+      basePrefix: pass?.prefix,
       slug: artifactSlug,
-      // The inspector first, so it hears the polyfills' own console lines too.
-      polyfillJs: getDashboardInspectorJs() + getPolyfillJs() + getLlmPolyfillJs(),
+      // The pass shims first, so storage exists before any dashboard script reads it.
+      // The inspector next, so it hears the polyfills' own console lines too.
+      // No speech shim under a pass: a pass opens no speech token, and a dashboard that restarts on `end` would retry forever.
+      polyfillJs: pass
+        ? getDashboardPassRuntimeJs(pass.expiresAt - Date.now()) + getDashboardInspectorJs() + getLlmPolyfillJs()
+        : getDashboardInspectorJs() + getPolyfillJs() + getLlmPolyfillJs(),
     })
     return new Response(html, {
       status: response.status,
-      headers: dashboardResponseHeaders(response.headers, publicBasePath, { transformedHtml: true }),
+      headers: responseHeaders({ transformedHtml: true }),
     })
   }
 
   return new Response(response.body, {
     status: response.status,
-    headers: dashboardResponseHeaders(response.headers, publicBasePath),
+    headers: responseHeaders(),
   })
 }
+
+/**
+ * With sign-in, the dashboard never runs on the app's origin. Its frame's load
+ * is sent to a dashboard pass URL, and a page opened directly to the wrapper,
+ * which frames it. The pane's readiness HEAD is answered here. Anything else
+ * reached this path with the viewer's sign-in and is not the dashboard's.
+ */
+async function dashboardEntry(c: Context<any, '/:id/artifacts/:artifactSlug'>): Promise<Response | null> {
+  if (!isAuthMode() || c.req.method === 'HEAD') return null
+  const destination = c.req.header('sec-fetch-dest')
+  // eslint-disable-next-line local-rules/no-unhandled-throwing-builtins -- c.req.url is always a valid URL
+  const url = new URL(c.req.url)
+  const sessionId = getRequestSessionId(c)
+  if (c.req.method === 'GET' && destination === 'iframe' && sessionId) {
+    const pass = await mintDashboardPass(
+      { userId: getCurrentUserId(c), sessionId },
+      getAgentId(c),
+      c.req.param('artifactSlug'),
+    )
+    return c.redirect(`${DASHBOARD_PASS_PREFIX}${pass}${url.pathname}${url.search}`, 302)
+  }
+  if (c.req.method === 'GET' && destination === 'document') {
+    return c.redirect(buildDashboardViewPath(c.req.param('id'), c.req.param('artifactSlug')), 302)
+  }
+  return c.json({ error: 'Dashboards open through their pass' }, 403)
+}
+
+// POST /api/agents/:id/artifacts/:slug/pass - The dashboard's pass for a client that loads it outside a frame (iOS)
+agents.post('/:id/artifacts/:artifactSlug/pass', AgentRead(), async (c) => {
+  if (!isAuthMode()) return c.json({ error: 'Dashboards need no pass without sign-in' }, 404)
+  const sessionId = getRequestSessionId(c)
+  if (!sessionId) return c.json({ error: 'Dashboards open through their pass' }, 403)
+  const pass = await mintDashboardPass({ userId: getCurrentUserId(c), sessionId }, getAgentId(c), c.req.param('artifactSlug'))
+  return c.json({ path: `${DASHBOARD_PASS_PREFIX}${pass}${dashboardMountPath(c.req.param('id'), c.req.param('artifactSlug'))}` })
+})
 
 // ALL /api/agents/:id/artifacts/:slug/* - Proxy all methods to dashboard server
 agents.all('/:id/artifacts/:artifactSlug/*', AgentRead(), async (c) => {
   try {
+    const entry = await dashboardEntry(c)
+    if (entry) return entry
     return await proxyArtifactRequest(c)
   } catch (error: any) {
     console.error('Failed to proxy artifact:', error)
@@ -8227,6 +8303,8 @@ agents.all('/:id/artifacts/:artifactSlug/*', AgentRead(), async (c) => {
 // Also handle without trailing path
 agents.all('/:id/artifacts/:artifactSlug', AgentRead(), async (c) => {
   try {
+    const entry = await dashboardEntry(c)
+    if (entry) return entry
     return await proxyArtifactRequest(c)
   } catch (error: any) {
     console.error('Failed to proxy artifact:', error)

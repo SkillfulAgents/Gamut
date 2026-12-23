@@ -73,6 +73,8 @@ import mobilePairing from './routes/mobile-pairing'
 import agentBootstrap from './routes/agent-bootstrap'
 import activityRouter from './routes/activity'
 import signedFiles from './routes/signed-files'
+import dashboardPass from './routes/dashboard-pass'
+import { DASHBOARD_PASS_PREFIX } from '@shared/lib/dashboard-pass/dashboard-pass'
 import mcpRoute, { MCP_ROUTE_PATH } from './routes/mcp'
 import mcpOAuthDiscovery from './routes/mcp-oauth-discovery'
 import { mcpClientRegistrationBodyLimit, mcpClientRegistrationLimits } from './middleware/mcp-client-registration'
@@ -108,14 +110,16 @@ app.use('*', (_c, next) => runWithSettingsMemo(next))
 
 // Enable CORS for all routes
 const trustedOrigins = process.env.TRUSTED_ORIGINS?.split(',').map(o => o.trim()).filter(Boolean)
-app.use('*', cors({
+const appCors = cors({
   ...(trustedOrigins?.length ? { origin: trustedOrigins } : {}),
   // The packaged renderer is file:// calling loopback, so the cloud router's
   // not-ready marker (relayed by cloud-proxy.ts) is only readable if exposed here.
   // So is a workspace file's ETag, which an open preview polls for changes.
   // And the MCP endpoint's OAuth challenge, which browser-based MCP clients read cross-origin.
   exposeHeaders: [WORKSPACE_UNAVAILABLE_HEADER, 'ETag', 'WWW-Authenticate'],
-}))
+})
+// A dashboard under its pass has no origin; its router answers CORS itself (routes/dashboard-pass.ts).
+app.use('*', (c, next) => c.req.path.startsWith(DASHBOARD_PASS_PREFIX) ? next() : appCors(c, next))
 
 // Uncacheable unless a route opts in — see the middleware for why an absent
 // Cache-Control is the wrong default behind a CDN. Scoped to '*' rather than
@@ -245,6 +249,8 @@ app.get('/api/llm/anthropic-sdk.js', async (c) => {
 })
 
 // Mount route handlers
+// Dashboards under their pass: the pass is the credential, so no Authenticated() (routes/dashboard-pass.ts).
+app.route('/api/d/:token', dashboardPass)
 app.route('/api/agents', agents)
 app.route('/api/agents/:id/capabilities', agentCapabilities)
 // Signed, user-bound file URLs: the token in the path is the credential, so the
