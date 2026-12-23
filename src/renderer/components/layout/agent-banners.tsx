@@ -13,8 +13,7 @@ interface AgentBannersProps {
 }
 
 /**
- * Agent-level banners (image pull progress, start error, health warnings,
- * missing mounts) rendered by the shared AgentShell layout above the `<Outlet/>`,
+ * Agent-level banners (image pull progress, start error, missing mounts) rendered by the shared AgentShell layout above the `<Outlet/>`,
  * so they appear on every agent sub-view exactly as they did when the agent body
  * owned them. `startAgent` is shared with AgentHeader's start button so the error
  * banner reflects that exact mutation.
@@ -78,27 +77,6 @@ export function AgentBanners({ slug, startAgent }: AgentBannersProps) {
         </div>
       )}
 
-      {/* Health warning banner */}
-      {agent?.healthWarnings?.map((warning) => (
-        <div
-          key={warning.checkName}
-          data-top-banner
-          className={`shrink-0 border-b px-4 py-2 ${
-            warning.status === 'critical'
-              ? 'bg-destructive/10'
-              : 'bg-yellow-500/10'
-          }`}
-        >
-          <div className={`flex items-center gap-2 text-xs select-text ${
-            warning.status === 'critical'
-              ? 'text-destructive'
-              : 'text-yellow-700 dark:text-yellow-400'
-          }`}>
-            <AlertTriangle className="h-3 w-3 shrink-0" />
-            <span>{warning.message}</span>
-          </div>
-        </div>
-      ))}
 
       {/* Drives the running agent started without */}
       {driveLines.length > 0 && dismissedDrives !== drivesKey && (

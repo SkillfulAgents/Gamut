@@ -936,6 +936,7 @@ describe('createAgentRegistry', () => {
       const actor = registry.get('a') as LocalAgentActor
       expect(await actor.sessions.live('s1')).toEqual({
         activity: 'idle', isActive: false, isAwaitingInput: false, streamAttached: false, openRequests: [], runtime: null,
+        backgroundTasks: [],
       })
 
       actor.state.sessions.markActive('s1')

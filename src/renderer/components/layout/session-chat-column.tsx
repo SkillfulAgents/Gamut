@@ -17,6 +17,7 @@ import { useStaleSession } from '@renderer/hooks/use-stale-session'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { DonutChart } from '@renderer/components/ui/donut-chart'
 import { useRequiredTray } from '@renderer/context/session-tray-context'
+import { ResourceUsageHint } from './resource-usage-hint'
 import type { RuntimeOptions } from '@shared/lib/container/runtime-options'
 import type { PendingMessage } from '@renderer/components/messages/pending-message'
 import type { PendingMessagesContextValue } from '@renderer/context/pending-messages-context'
@@ -169,7 +170,7 @@ export function SessionChatColumn({
                     inputRequests={voiceInputRequests}
                     onNotifiesOnlyChange={setNotifiesOnly}
                   />}
-                  <SessionComposerHints contextPercent={contextPercent} isActive={isActive} voiceModeActive={voiceModeActive} notifiesOnly={isViewOnly ? null : notifiesOnly} />
+                  <SessionComposerHints agentSlug={agentSlug} contextPercent={contextPercent} isActive={isActive} voiceModeActive={voiceModeActive} notifiesOnly={isViewOnly ? null : notifiesOnly} />
                 </>
               )}
             </ProviderErrorPlacement>
@@ -190,7 +191,8 @@ const HINT_FADE_STOPS = [
   [1, 0], [0.75, 50], [0.675, 55], [0.533, 60], [0.3, 70], [0.133, 80], [0.033, 90], [0, 100],
 ].map(([alpha, at]) => `hsl(var(--canvas) / ${alpha}) ${at}%`).join(', ')
 
-function SessionComposerHints({ contextPercent, isActive = false, voiceModeActive = false, notifiesOnly = null }: {
+function SessionComposerHints({ agentSlug, contextPercent, isActive = false, voiceModeActive = false, notifiesOnly = null }: {
+  agentSlug: string
   contextPercent: number | null
   isActive?: boolean
   voiceModeActive?: boolean
@@ -216,32 +218,33 @@ function SessionComposerHints({ contextPercent, isActive = false, voiceModeActiv
           <AtSign className="h-3 w-3 shrink-0 text-violet-500" aria-hidden />
           <span className="truncate" title={`Only notifies ${notifiesOnly}`}>Message ignored by agent</span>
         </span>
-      ) : contextPercent != null ? (
-        <TooltipProvider delayDuration={0}>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                aria-label={`Open Context Usage, ${contextPercent}% used`}
-                onClick={() => tray.openUtility('context')}
-                className="relative z-10 flex items-center gap-1.5 whitespace-nowrap rounded-icon py-1 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                <span>Context Usage</span>
-                <DonutChart
-                  percent={contextPercent}
-                  animated={isActive}
-                  size="sm"
-                  showLabel={false}
-                />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent>
-              <p>{contextPercent}%</p>
-            </TooltipContent>
-          </Tooltip>
-        </TooltipProvider>
       ) : (
-        <span className="relative z-10" />
+        <span className="relative z-10 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5">
+          {contextPercent != null && <TooltipProvider delayDuration={0}>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  aria-label={`Open Context Usage, ${contextPercent}% used`}
+                  onClick={() => tray.openUtility('context')}
+                  className="relative z-10 flex items-center gap-1.5 whitespace-nowrap rounded-icon py-1 text-xs text-muted-foreground underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <span>Context Usage</span>
+                  <DonutChart
+                    percent={contextPercent}
+                    animated={isActive}
+                    size="sm"
+                    showLabel={false}
+                  />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent>
+                <p>{contextPercent}%</p>
+              </TooltipContent>
+            </Tooltip>
+          </TooltipProvider>}
+          <ResourceUsageHint agentSlug={agentSlug} />
+        </span>
       )}
       {voiceModeActive ? (
         <span className="relative z-10 flex items-center gap-1 whitespace-nowrap text-xs text-muted-foreground" data-testid="voice-mode-hint">
