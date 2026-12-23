@@ -13,6 +13,7 @@ import {
   type FlatModelPricing,
   type ModelPricingTable,
 } from './lib/model-pricing-merge'
+import { modelPricingTableSchema } from '../src/shared/lib/llm-provider/model-pricing-schema'
 
 const LITELLM_URL =
   'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json'
@@ -56,14 +57,14 @@ async function main() {
   const fs = await import('fs')
   let existingPricing: ModelPricingTable
   try {
-    existingPricing = JSON.parse(fs.readFileSync(OUTPUT_PATH, 'utf8')) as ModelPricingTable
+    existingPricing = modelPricingTableSchema.parse(JSON.parse(fs.readFileSync(OUTPUT_PATH, 'utf8')))
   } catch (error) {
     throw new Error(`Failed to read existing pricing table at ${OUTPUT_PATH}`, { cause: error })
   }
   for (const warning of getPricingRefreshDriftWarnings(existingPricing, refreshedPricing)) {
     console.warn(warning)
   }
-  const mergedPricing = mergeRefreshedModelPricing(existingPricing, refreshedPricing)
+  const mergedPricing = modelPricingTableSchema.parse(mergeRefreshedModelPricing(existingPricing, refreshedPricing))
   fs.writeFileSync(
     OUTPUT_PATH,
     JSON.stringify(mergedPricing, null, 2) + '\n'

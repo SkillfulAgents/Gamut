@@ -1,6 +1,6 @@
 import { beforeEach, describe, it, expect, vi } from 'vitest'
 import * as path from 'path'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, promises as fsPromises } from 'fs'
+import { mkdtempSync, mkdirSync, readdirSync, writeFileSync, rmSync, promises as fsPromises } from 'fs'
 import { tmpdir } from 'os'
 
 const settingsMock = vi.fn()
@@ -16,6 +16,8 @@ import {
 } from './usage-service'
 
 import { LocalFileOps } from '@shared/lib/agent-actor/local-file-ops'
+import { InMemoryFileOps } from '@shared/lib/agent-actor/testing/in-memory-file-ops'
+import { isCcusage2013, loadWithCcusage, referenceDaysSchema, referenceTotals } from './testing/ccusage-reference'
 import { stopForcingWorkspaceFilesAfterEachTest, workspaceFilesGoByPathInThisTest } from '@shared/lib/workspace-confinement/testing'
 
 stopForcingWorkspaceFilesAfterEachTest()
@@ -34,66 +36,33 @@ function sessionOptions(sessionPath: string) {
 const RUNTIME_MODEL_FIXTURE = path.join(FIXTURES_DIR, 'runtime-model-ids')
 const MISSING_PRICE_FIXTURE = path.join(FIXTURES_DIR, 'missing-model-price')
 
-const AGENT_SLUGS = [
-  '4b41c573-4c33-456d-9cc5-3df6ee95dc32', // has subagent files (agent-*)
-  'fba8892d-17b2-4364-ac84-e27379bf021a', // mid-size, sonnet + haiku
-  '573ca7e0-b1bf-471f-a7a9-ca8ddebcdb7d', // small, sonnet + haiku
-  'github-3padfa',                          // opus 4.6
-]
+const AGENT_SLUGS = readdirSync(FIXTURES_DIR, { withFileTypes: true })
+  .filter(entry => entry.isDirectory())
+  .map(entry => entry.name)
+
+// Exact exceptions for different price sources. Pin both numbers and
+// reconcile the daily sum even on a day with one of these model IDs.
+const differentPrices = new Map<string, [ccusage: number, app: number]>([
+  // Missing Bedrock alias and US regional markup respectively.
+  ['bedrock-agent/2025-12-05/us.anthropic.claude-sonnet-4-5-20250929-v1', [0, 0.007485]],
+  ['edge-cases/2025-12-10/us.anthropic.claude-opus-4-6-v1', [0.009625, 0.00875]],
+  // API-equivalent prices for the concrete models behind proxy aliases.
+  ['runtime-model-ids/2026-01-02/anthropic/claude-4.6-sonnet-20260217', [isCcusage2013 ? 0.138854627 : 0.133416374, 0.1221165]],
+  ['runtime-model-ids/2026-01-02/anthropic/claude-4.6-opus-20260205', [0, 0.19845875]],
+  // No app price for this model. The estimate exposes a missing-price flag.
+  ['missing-model-price/2026-01-03/qwen/qwen3.7-plus-20260602', [isCcusage2013 ? 0.014922072 : 0.014113008, 0]],
+])
 
 function getClaudePath(slug: string): string {
   return path.join(FIXTURES_DIR, slug)
 }
 
-/**
- * Load daily usage data via ccusage (the reference implementation).
- */
-async function loadWithCcusage(claudePath: string, since?: string) {
-  const { loadDailyUsageData } = await import('ccusage/data-loader')
-  return loadDailyUsageData({ claudePath, since })
-}
-
-interface ModelBreakdown {
-  modelName: string
-  inputTokens: number
-  outputTokens: number
-  cacheCreationTokens: number
-  cacheReadTokens: number
-  cost: number
-}
-
-interface DailyResult {
-  date: string
-  inputTokens: number
-  outputTokens: number
-  cacheCreationTokens: number
-  cacheReadTokens: number
-  totalCost: number
-  modelBreakdowns: ModelBreakdown[]
-}
-
-/**
- * Normalize results for comparison: sort by date, sort model breakdowns by name.
- */
-function normalize(data: DailyResult[]): DailyResult[] {
-  return data
-    .map((d) => ({
-      date: d.date,
-      totalCost: d.totalCost,
-      inputTokens: d.inputTokens,
-      outputTokens: d.outputTokens,
-      cacheCreationTokens: d.cacheCreationTokens,
-      cacheReadTokens: d.cacheReadTokens,
-      modelBreakdowns: [...d.modelBreakdowns]
-        .sort((a, b) => a.modelName.localeCompare(b.modelName))
-        .map((mb) => ({
-          modelName: mb.modelName,
-          inputTokens: mb.inputTokens,
-          outputTokens: mb.outputTokens,
-          cacheCreationTokens: mb.cacheCreationTokens,
-          cacheReadTokens: mb.cacheReadTokens,
-          cost: mb.cost,
-        })),
+// The reference schema projects away the app's extra completeness flags.
+function normalize(data: unknown) {
+  return referenceDaysSchema.parse(data)
+    .map(day => ({
+      ...day,
+      modelBreakdowns: day.modelBreakdowns.sort((a, b) => a.modelName.localeCompare(b.modelName)),
     }))
     .sort((a, b) => a.date.localeCompare(b.date))
 }
@@ -103,47 +72,35 @@ describe('usage-service', () => {
     settingsMock.mockReturnValue({ llmProvider: 'anthropic' })
   })
 
-  describe('loadDailyUsageData — matches ccusage stable token counts', () => {
-    for (const slug of AGENT_SLUGS) {
-      it(`matches ccusage stable counts for agent ${slug}`, async () => {
-        const claudePath = getClaudePath(slug)
-
-        const [ccusageResult, lightweightResult] = await Promise.all([
-          loadWithCcusage(claudePath),
-          loadDailyUsageDataLightweight({ ...dailyOptions(claudePath) }),
-        ])
-
-        const normalizedCcusage = normalize(ccusageResult as DailyResult[])
-        const normalizedLightweight = normalize(lightweightResult)
-
-        expect(normalizedLightweight.length).toBe(normalizedCcusage.length)
-
-        for (let i = 0; i < normalizedCcusage.length; i++) {
-          const cc = normalizedCcusage[i]
-          const lw = normalizedLightweight[i]
-
-          expect(lw.date).toBe(cc.date)
-          expect(lw.inputTokens).toBe(cc.inputTokens)
-          // This pinned ccusage version keeps the first duplicate snapshot.
-          // We keep the richest total-token snapshot, so output/cost can be higher.
-          expect(lw.outputTokens).toBeGreaterThanOrEqual(cc.outputTokens)
-          expect(lw.cacheCreationTokens).toBe(cc.cacheCreationTokens)
-          expect(lw.cacheReadTokens).toBe(cc.cacheReadTokens)
-
-          expect(lw.totalCost).toBeGreaterThanOrEqual(cc.totalCost - 1e-10)
-
-          // Model breakdowns: token counts and costs must match
-          expect(lw.modelBreakdowns.length).toBe(cc.modelBreakdowns.length)
-          for (let j = 0; j < cc.modelBreakdowns.length; j++) {
-            expect(lw.modelBreakdowns[j].modelName).toBe(cc.modelBreakdowns[j].modelName)
-            expect(lw.modelBreakdowns[j].inputTokens).toBe(cc.modelBreakdowns[j].inputTokens)
-            expect(lw.modelBreakdowns[j].outputTokens).toBeGreaterThanOrEqual(cc.modelBreakdowns[j].outputTokens)
-            expect(lw.modelBreakdowns[j].cacheCreationTokens).toBe(cc.modelBreakdowns[j].cacheCreationTokens)
-            expect(lw.modelBreakdowns[j].cacheReadTokens).toBe(cc.modelBreakdowns[j].cacheReadTokens)
-            expect(lw.modelBreakdowns[j].cost).toBeGreaterThanOrEqual(cc.modelBreakdowns[j].cost - 1e-10)
-          }
+  it.each(AGENT_SLUGS)('matches CCUsage offline for every token bucket and shared rate in %s', async slug => {
+    const root = getClaudePath(slug)
+    const [reference, result] = await Promise.all([
+      loadWithCcusage(root),
+      loadDailyUsageDataLightweight(dailyOptions(root)),
+    ])
+    const expected = normalize(reference)
+    const actual = normalize(result)
+    expect(expected.length).toBeGreaterThan(0)
+    expect(actual).toHaveLength(expected.length)
+    for (const [i, { modelBreakdowns, totalCost, ...day }] of expected.entries()) {
+      const { modelBreakdowns: models, totalCost: cost, ...counters } = actual[i]
+      expect(counters).toEqual(day)
+      // CCUsage includes rows without a model in day totals only. We also
+      // assign their tokens to an explicit unknown group.
+      const named = models.filter(row => row.modelName !== 'unknown')
+      expect(named).toHaveLength(modelBreakdowns.length)
+      let expectedCost = totalCost
+      for (const [j, { cost: modelCost, ...tokens }] of modelBreakdowns.entries()) {
+        const { cost: actualCost, ...actualTokens } = named[j]
+        expect(actualTokens).toEqual(tokens)
+        const prices = differentPrices.get([slug, day.date, tokens.modelName].join('/'))
+        if (prices) {
+          expect(modelCost).toBeCloseTo(prices[0], 9)
+          expectedCost += prices[1] - prices[0]
         }
-      })
+        expect(actualCost).toBeCloseTo(prices?.[1] ?? modelCost, 9)
+      }
+      expect(cost).toBeCloseTo(expectedCost, 9)
     }
   })
 
@@ -169,7 +126,7 @@ describe('usage-service', () => {
         loadDailyUsageDataLightweight({ ...dailyOptions(claudePath), since }),
       ])
 
-      const normalizedCcusage = normalize(ccusageResult as DailyResult[])
+      const normalizedCcusage = normalize(ccusageResult)
       const normalizedLightweight = normalize(lightweightResult)
 
       expect(normalizedLightweight.length).toBe(normalizedCcusage.length)
@@ -214,7 +171,7 @@ describe('usage-service', () => {
 
       // Compare against ccusage to verify subagent data is included equally
       const ccusageResult = await loadWithCcusage(claudePath)
-      const ccTotalTokens = (ccusageResult as DailyResult[]).reduce(
+      const ccTotalTokens = ccusageResult.reduce(
         (sum, d) => sum + d.inputTokens + d.outputTokens,
         0
       )
@@ -377,6 +334,19 @@ describe('usage-service', () => {
     })
   })
 
+  it.each([
+    ['runtime-model-ids', 378_122], ['missing-model-price', 264_609],
+  ] as const)('preserves independent calls when sanitization strips every parent link in %s', async (slug, tokens) => {
+    // Reproduce the original fixtures before their synthetic links were
+    // restored. Different timestamps alone cannot establish a duplicate.
+    const path = getClaudePath(slug) + '/projects/-workspace/sanitized-session.jsonl'
+    const unlinked = (await fsPromises.readFile(path, 'utf8')).replace(/,"parentUuid":"fixture-[^"]+"/g, '')
+    const files = new InMemoryFileOps()
+    await files.putDoc('logs/a.jsonl', unlinked)
+    expect((await referenceTotals(unlinked.trim().split('\n'))).tokens).toBe(tokens)
+    expect((await loadSessionUsageTotals({ files, transcript: 'logs/a.jsonl' })).totalTokens).toBe(tokens)
+  })
+
   describe('sanitized runtime-model regression fixture', () => {
     const sessionPath = path.join(
       RUNTIME_MODEL_FIXTURE,
@@ -386,10 +356,7 @@ describe('usage-service', () => {
     )
 
     it('deduplicates repeated snapshots that omit requestId', async () => {
-      const result = await loadDailyUsageDataLightweight({
-        ...dailyOptions(RUNTIME_MODEL_FIXTURE),
-
-      })
+      const result = await loadDailyUsageDataLightweight(dailyOptions(RUNTIME_MODEL_FIXTURE))
       const day = result.find((entry) => entry.date === '2026-01-01')!
 
       // The source transcript had three identical snapshots for the first
@@ -415,10 +382,7 @@ describe('usage-service', () => {
     })
 
     it('prices each provider-qualified dated model id retained in the fixture', async () => {
-      const result = await loadDailyUsageDataLightweight({
-        ...dailyOptions(RUNTIME_MODEL_FIXTURE),
-
-      })
+      const result = await loadDailyUsageDataLightweight(dailyOptions(RUNTIME_MODEL_FIXTURE))
       const day = result.find((entry) => entry.date === '2026-01-02')!
       const costs = new Map(day.modelBreakdowns.map((entry) => [entry.modelName, entry.cost]))
 
@@ -635,8 +599,8 @@ describe('usage-service', () => {
   describe('loadDailyUsageData — line splitting', () => {
     // Transcripts are scanned as raw bytes and only usage-bearing lines are
     // decoded, so line boundaries have to survive stream chunking without a
-    // string decoder in front of them. The stream reads 64KiB at a time.
-    const CHUNK_SIZE = 64 * 1024
+    // string decoder in front of them. Exceed the Usage stream's upper bound.
+    const CHUNK_SIZE = 256 * 1024
 
     function usageRow(overrides: { id: string; padding?: string; note?: string }) {
       return JSON.stringify({
@@ -677,7 +641,7 @@ describe('usage-service', () => {
     it('decodes multi-byte characters split across a chunk boundary', async () => {
       const dir = mkdtempSync(path.join(tmpdir(), 'usage-multibyte-'))
       const transcript = path.join(dir, 'session.jsonl')
-      // "€" is three bytes; pad so its bytes straddle the 64KiB read boundary.
+      // "€" is three bytes; pad so its bytes straddle the read boundary.
       const note = '€ mid-boundary'
       const buildRow = (paddingWidth: number) =>
         usageRow({ id: 'multibyte', padding: 'x'.repeat(paddingWidth), note })
@@ -884,6 +848,13 @@ describe('usage-service', () => {
   })
 
   describe('calculateCost — Grok 200K long-context cliff', () => {
+    it.each(['grok-4.5', 'grok-4.6', 'grok-4.7'])('includes the exact 200K boundary for %s', async (model) => {
+      expect(await calculateCost(model, 100_000, 1, 99_999, 0)).toBeCloseTo(0.400004, 10)
+      expect(await calculateCost(model, 100_000, 1, 100_000, 0)).toBeCloseTo(0.800012, 10)
+      settingsMock.mockReturnValue({ modelPricing: { [model]: { inputPerMtok: 1, outputPerMtok: 3 } } })
+      expect(await calculateCost(model, 100_000, 1, 100_000, 0)).toBeCloseTo(0.400006, 10)
+    })
+
     it('bills grok-4.7 on the same card as grok-4.6', async () => {
       expect(await calculateCost('grok-4.7', 100_000, 1_000, 0, 0)).toBeCloseTo(
         (100_000 * 2 + 1_000 * 6) / 1_000_000,
@@ -914,6 +885,59 @@ describe('usage-service', () => {
         (150_000 * 4 + 2_000 * 12 + 100_000 * 0.6) / 1_000_000,
         9,
       )
+    })
+  })
+
+  describe('Platform rate cards', () => {
+    const current = Date.parse('2026-12-23T12:00:00Z')
+
+    it.each([
+      ['gpt-5.6', 5, 30, 6.25, 0.5],
+      ['gpt-5.6-sol', 4, 20, 5, 0.4],
+      ['gpt-5.6-terra', 2, 12, 2.5, 0.2],
+      ['gpt-5.6-luna', 0.2, 1.2, 0.25, 0.02],
+      ['gemini-4-carbon', 4, 20, 4, 0.2],
+      ['gemini-4-neon', 3, 15, 3, 0.15],
+      ['gemini-4-hydrogen', 1.5, 7.5, 1.5, 0.075],
+      ['muse-spark-1.1', 1.25, 4.25, 1.25, 0.15],
+      ['muse-spark-1.2', 1.25, 4.25, 1.25, 0.15],
+      ['muse-spark-1.3', 1.25, 4.25, 1.25, 0.15],
+      ['muse-spark-1.2-contributor', 0.1, 0.2, 0.1, 0.002],
+      ['muse-spark-1.3-contributor', 0.1, 0.2, 0.1, 0.002],
+      ['glm-5.3-flash', 0.15, 0.5, 0.15, 0.029],
+      ['glm-5.2', 1.4, 4.4, 1.4, 0.14],
+      ['kimi-k2.6', 0.95, 4, 0.95, 0.16],
+      ['kimi-k2.7-code', 0.95, 4, 0.95, 0.19],
+      // These qualified OpenRouter ids have their own rates.
+      ['z-ai/glm-5.2', 1.2, 4.2, 0, 0.12],
+      ['moonshotai/kimi-k2.6', 0.646, 2.72, 0.646, 0.0646],
+      ['moonshotai/kimi-k2.7-code', 0.73, 3.5, 0.73, 0.073],
+    ] as const)('bills all four token types for %s', async (model, input, output, writes, reads) => {
+      expect(await calculateCost(model, 10_000, 1_000, 20_000, 100_000, current)).toBeCloseTo(
+        (10_000 * input + 1_000 * output + 20_000 * writes + 100_000 * reads) / 1_000_000, 10,
+      )
+    })
+
+    it.each([
+      ['gemini-4-carbon', '2026-12-01T17:53:11Z', 2, 4],
+      ['gemini-4-argon', '2026-12-01T17:53:11Z', 2, 4],
+      ['deepseek-v4.1-flash', '2026-10-19T00:17:56Z', 0.22, 0.3],
+      ['deepseek-v4.1-flash', '2026-12-16T21:36:55Z', 0.3, 0.15],
+    ] as const)('applies the %s price change at %s', async (model, cutoff, before, after) => {
+      expect(await calculateCost(model, 1_000_000, 0, 0, 0, Date.parse(cutoff) - 1)).toBeCloseTo(before, 10)
+      expect(await calculateCost(model, 1_000_000, 0, 0, 0, Date.parse(cutoff))).toBeCloseTo(after, 10)
+    })
+
+    it('uses historical GPT rates for both short and long prompts', async () => {
+      const cutoff = Date.parse('2026-10-13T19:10:24Z')
+      expect(await calculateCost('gpt-5.6-sol', 0, 1_000, 100_000, 100_000, cutoff - 1)).toBeCloseTo(0.705, 10)
+      expect(await calculateCost('gpt-5.6-sol', 0, 1_000, 100_000, 300_000, cutoff - 1)).toBeCloseTo(1.595, 10)
+      expect(await calculateCost('gpt-5.6-sol', 0, 1_000, 100_000, 300_000, cutoff)).toBeCloseTo(1.27, 10)
+    })
+
+    it('keeps the 200K Muse Ember boundary exclusive', async () => {
+      expect(await calculateCost('muse-ember-1.0', 100_000, 1_000, 0, 100_000, current)).toBeCloseTo(0.0109, 10)
+      expect(await calculateCost('muse-ember-1.0', 100_000, 1_000, 1, 100_000, current)).toBeCloseTo(0.0327003, 10)
     })
   })
 
@@ -1214,7 +1238,7 @@ describe('usage-service', () => {
     function makeEntry(model: string, opts: EntryOpts = {}) {
       seq += 1
       return {
-        timestamp: '2026-07-01T12:00:00.000Z',
+        timestamp: '2026-12-23T12:00:00.000Z',
         requestId: `req-${seq}`,
         ...(opts.costUSD !== undefined ? { costUSD: opts.costUSD } : {}),
         message: {
@@ -1337,7 +1361,7 @@ describe('usage-service', () => {
       expect(await costOf('kimi-k3', { speed: 'slow' })).toBeCloseTo(kimiBase, 9)
     })
 
-    it('bills platform GLM-5.3 Flash at Cloudflare list rates with no speed tier', async () => {
+    it('bills platform GLM-5.3 Flash at Fireworks rates with no speed tier', async () => {
       const glmBase = (100_000 * 0.15 + 1_000 * 0.5) / 1_000_000
       expect(await costOf('glm-5.3-flash', {})).toBeCloseTo(glmBase, 9)
       expect(await costOf('glm-5.3-flash', { speed: 'fast' })).toBeCloseTo(glmBase, 9)

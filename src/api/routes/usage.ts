@@ -1,8 +1,8 @@
 import { Hono } from 'hono'
 import { listAgents } from '@shared/lib/services/agent-service'
 import { agents as catalog } from '@shared/lib/agent-actor'
-import { subDays, format, addDays } from 'date-fns'
-import type { DailyUsageEntry, UsageResponse } from '@shared/lib/types/usage'
+import { subDays, format, addDays, startOfDay } from 'date-fns'
+import type { DailyUsageEntry, UsageByAgent, UsageByModel, UsageResponse } from '@shared/lib/types/usage'
 import { Authenticated } from '../middleware/auth'
 import { isAuthMode } from '@shared/lib/auth/mode'
 import { getCurrentUserId } from '@shared/lib/auth/config'
@@ -51,9 +51,13 @@ usage.get('/', async (c) => {
   const user = isAuthMode() ? c.get('user' as never) as { id: string; role?: string } | undefined : undefined
   const globalView = globalParam && (!isAuthMode() || user?.role === 'admin')
 
-  const now = new Date()
-  const sinceDate = subDays(now, days)
+  // Include today once. Starting at midnight keeps the inclusive endpoints
+  // stable across the clock changes on a daylight-saving boundary.
+  const today = startOfDay(new Date())
+  const sinceDate = subDays(today, days - 1)
   const since = format(sinceDate, 'yyyyMMdd')
+  const firstDay = format(sinceDate, 'yyyy-MM-dd')
+  const lastDay = format(today, 'yyyy-MM-dd')
 
   // In auth mode, only load agents the user has access to (unless admin requests global view)
   let agents;
@@ -72,8 +76,8 @@ usage.get('/', async (c) => {
   const dateMap = new Map<string, {
     totalCost: number
     totalTokens: number
-    byAgent: Map<string, { agentSlug: string; agentName: string; cost: number; totalTokens: number }>
-    byModel: Map<string, { cost: number; totalTokens: number }>
+    byAgent: Map<string, UsageByAgent>
+    byModel: Map<string, UsageByModel>
   }>()
 
   // Every agent at once: an actor bounds how many reads of its own process run together.
@@ -88,11 +92,19 @@ usage.get('/', async (c) => {
     })
   )
 
+  let usageIncomplete = false
+  let priceMissing = false
   for (const result of results) {
-    if (!result) continue
+    if (!result) {
+      usageIncomplete = true
+      continue
+    }
     const { agent, dailyData } = result
+    usageIncomplete ||= dailyData.incomplete
 
-    for (const day of dailyData) {
+    for (const day of dailyData.daily) {
+      if (day.date < firstDay || day.date > lastDay) continue
+      priceMissing ||= day.priceMissing
       let entry = dateMap.get(day.date)
       if (!entry) {
         entry = { totalCost: 0, totalTokens: 0, byAgent: new Map(), byModel: new Map() }
@@ -103,33 +115,27 @@ usage.get('/', async (c) => {
       entry.totalCost += day.totalCost
       entry.totalTokens += dayTokens
 
-      const existing = entry.byAgent.get(agent.slug)
-      if (existing) {
-        existing.cost += day.totalCost
-        existing.totalTokens += dayTokens
-      } else {
-        entry.byAgent.set(agent.slug, {
-          agentSlug: agent.slug,
-          agentName: agent.name,
-          cost: day.totalCost,
-          totalTokens: dayTokens,
-        })
+      const agentUsage = entry.byAgent.get(agent.slug) ?? {
+        agentSlug: agent.slug, agentName: agent.name, cost: 0, totalTokens: 0,
       }
+      agentUsage.cost += day.totalCost
+      agentUsage.totalTokens += dayTokens
+      if (day.priceMissing) agentUsage.priceMissing = true
+      entry.byAgent.set(agent.slug, agentUsage)
 
       for (const mb of day.modelBreakdowns) {
-        const normalizedName = normalizeModelName(mb.modelName)
-        const totalTokens = mb.inputTokens + mb.outputTokens + mb.cacheCreationTokens + mb.cacheReadTokens
-        const prev = entry.byModel.get(normalizedName)
-        entry.byModel.set(normalizedName, {
-          cost: (prev?.cost ?? 0) + mb.cost,
-          totalTokens: (prev?.totalTokens ?? 0) + totalTokens,
-        })
+        const model = normalizeModelName(mb.modelName)
+        const modelUsage = entry.byModel.get(model) ?? { model, cost: 0, totalTokens: 0 }
+        modelUsage.cost += mb.cost
+        modelUsage.totalTokens += mb.inputTokens + mb.outputTokens + mb.cacheCreationTokens + mb.cacheReadTokens
+        if (mb.priceMissing) modelUsage.priceMissing = true
+        entry.byModel.set(model, modelUsage)
       }
     }
   }
 
   // Fill in missing dates with zero-cost entries
-  for (let d = sinceDate; d <= now; d = addDays(d, 1)) {
+  for (let d = sinceDate; d <= today; d = addDays(d, 1)) {
     const dateStr = format(d, 'yyyy-MM-dd')
     if (!dateMap.has(dateStr)) {
       dateMap.set(dateStr, { totalCost: 0, totalTokens: 0, byAgent: new Map(), byModel: new Map() })
@@ -143,14 +149,10 @@ usage.get('/', async (c) => {
       totalCost: data.totalCost,
       totalTokens: data.totalTokens,
       byAgent: Array.from(data.byAgent.values()),
-      byModel: Array.from(data.byModel.entries()).map(([model, usage]) => ({
-        model,
-        cost: usage.cost,
-        totalTokens: usage.totalTokens,
-      })),
+      byModel: Array.from(data.byModel.values()),
     }))
 
-  const response: UsageResponse = { daily }
+  const response: UsageResponse = { daily, usageIncomplete, priceMissing }
   return c.json(response)
 })
 

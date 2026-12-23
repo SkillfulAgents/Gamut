@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { Hono } from 'hono'
 
 // ---------------------------------------------------------------------------
@@ -18,8 +18,16 @@ vi.mock('@shared/lib/agent-actor/agent-catalog', () => ({
   identityFromInstructions: () => ({}),
 }))
 
-function usageAgent(record: { slug: string }) {
-  return { ...record, usage: { daily: (options: unknown) => mockLoadDailyUsageData(mockGetAgentClaudeConfigDir(record.slug), options) } }
+function usageAgent(record: { slug: string; incomplete?: boolean }) {
+  return {
+    ...record,
+    usage: {
+      daily: async (options: unknown) => ({
+        daily: await mockLoadDailyUsageData(mockGetAgentClaudeConfigDir(record.slug), options),
+        incomplete: record.incomplete ?? false,
+      }),
+    },
+  }
 }
 
 const mockGetAgentClaudeConfigDir = vi.fn()
@@ -89,6 +97,7 @@ interface MockAgent {
 interface MockModelBreakdown {
   modelName: string
   cost: number
+  priceMissing?: boolean
   inputTokens?: number
   outputTokens?: number
   cacheCreationTokens?: number
@@ -98,6 +107,7 @@ interface MockModelBreakdown {
 interface MockDayUsage {
   date: string
   totalCost: number
+  priceMissing: boolean
   inputTokens: number
   outputTokens: number
   cacheCreationTokens: number
@@ -120,6 +130,7 @@ function makeDay(date: string, totalCost: number, models: MockModelBreakdown[] =
   return {
     date,
     totalCost,
+    priceMissing: models.some(model => model.priceMissing),
     inputTokens: breakdowns.reduce((s, m) => s + m.inputTokens, 0),
     outputTokens: breakdowns.reduce((s, m) => s + m.outputTokens, 0),
     cacheCreationTokens: breakdowns.reduce((s, m) => s + m.cacheCreationTokens, 0),
@@ -136,12 +147,16 @@ describe('usage route', () => {
   let app: ReturnType<typeof createApp>
 
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2025, 0, 17, 12))
     vi.clearAllMocks()
     mockIsAuthMode.mockReturnValue(false)
     mockListAgents.mockResolvedValue([])
     mockLoadDailyUsageData.mockResolvedValue([])
     app = createApp()
   })
+
+  afterEach(() => { vi.useRealTimers() })
 
   async function getUsage(query = ''): Promise<Response> {
     return app.request(`http://localhost/api/usage${query ? '?' + query : ''}`)
@@ -324,6 +339,42 @@ describe('usage route', () => {
   // Date gap filling with zero-cost entries
   // =========================================================================
   describe('date gap filling', () => {
+    it.each([1, 7, 14, 30, 90])('includes exactly %i calendar days ending today', async (days) => {
+      const body = await (await getUsage(`days=${days}`)).json()
+      expect(body.daily).toHaveLength(days)
+      expect(body.daily.at(-1).date).toBe('2025-01-17')
+    })
+
+    it('includes both endpoints and excludes earlier and future rows', async () => {
+      mockListAgents.mockResolvedValue([makeAgent('agent-1', 'Agent One')])
+      mockGetAgentClaudeConfigDir.mockReturnValue('/data/agents/agent-1/.claude')
+      mockLoadDailyUsageData.mockResolvedValue([
+        makeDay('2025-01-10', 100), makeDay('2025-01-11', 2),
+        makeDay('2025-01-17', 3), makeDay('2025-01-18', 200),
+      ])
+      const body = await (await getUsage('days=7')).json()
+      expect(mockLoadDailyUsageData).toHaveBeenCalledWith(expect.anything(), { since: '20250111' })
+      expect(body.daily.map((day: MockDayUsage) => day.totalCost)).toEqual([2, 0, 0, 0, 0, 0, 3])
+      expect(body).toMatchObject({ priceMissing: false, usageIncomplete: false })
+    })
+
+    it('reports unreadable transcripts and unpriced usage while preserving available tokens', async () => {
+      mockListAgents.mockResolvedValue([
+        { ...makeAgent('unreadable', 'Unreadable'), incomplete: true },
+        makeAgent('unknown', 'Unknown'),
+      ])
+      mockLoadDailyUsageData.mockResolvedValueOnce([]).mockResolvedValueOnce([
+        makeDay('2025-01-17', 0, [{ modelName: 'custom', cost: 0, inputTokens: 123, priceMissing: true }]),
+      ])
+      const body = await (await getUsage()).json()
+      expect(body).toMatchObject({ priceMissing: true, usageIncomplete: true })
+      expect(body.daily.at(-1)).toMatchObject({
+        totalTokens: 123,
+        byModel: [{ model: 'custom', priceMissing: true }],
+        byAgent: [{ agentSlug: 'unknown', priceMissing: true }],
+      })
+    })
+
     it('fills missing dates with zero-cost entries', async () => {
       mockListAgents.mockResolvedValue([])
 
@@ -331,8 +382,7 @@ describe('usage route', () => {
       expect(res.status).toBe(200)
 
       const body = await res.json()
-      // Should have at least 3 entries (today, yesterday, day before)
-      expect(body.daily.length).toBeGreaterThanOrEqual(3)
+      expect(body.daily).toHaveLength(3)
       for (const entry of body.daily) {
         expect(entry.totalCost).toBe(0)
         expect(entry.byAgent).toEqual([])
@@ -361,9 +411,7 @@ describe('usage route', () => {
 
       const res = await getUsage()
       const body = await res.json()
-      // Should produce approximately 7+ entries (7 days + today)
-      expect(body.daily.length).toBeGreaterThanOrEqual(7)
-      expect(body.daily.length).toBeLessThanOrEqual(9) // 7 days range + rounding
+      expect(body.daily).toHaveLength(7)
     })
 
     it('treats days=0 as default 7 (0 is falsy, falls through to || 7)', async () => {
@@ -372,8 +420,7 @@ describe('usage route', () => {
       const res = await getUsage('days=0')
       const body = await res.json()
       // parseInt('0') = 0, which is falsy, so || 7 kicks in => 7 days
-      expect(body.daily.length).toBeGreaterThanOrEqual(7)
-      expect(body.daily.length).toBeLessThanOrEqual(9)
+      expect(body.daily).toHaveLength(7)
     })
 
     it('clamps negative to 1 day', async () => {
@@ -381,8 +428,7 @@ describe('usage route', () => {
 
       const res = await getUsage('days=-5')
       const body = await res.json()
-      expect(body.daily.length).toBeGreaterThanOrEqual(1)
-      expect(body.daily.length).toBeLessThanOrEqual(3)
+      expect(body.daily).toHaveLength(1)
     })
 
     it('clamps maximum to 90 days', async () => {
@@ -390,9 +436,7 @@ describe('usage route', () => {
 
       const res = await getUsage('days=200')
       const body = await res.json()
-      // Should have at most ~91 entries (90 days + today)
-      expect(body.daily.length).toBeLessThanOrEqual(92)
-      expect(body.daily.length).toBeGreaterThanOrEqual(90)
+      expect(body.daily).toHaveLength(90)
     })
 
     it('defaults to 7 when days is non-numeric', async () => {
@@ -400,8 +444,7 @@ describe('usage route', () => {
 
       const res = await getUsage('days=abc')
       const body = await res.json()
-      expect(body.daily.length).toBeGreaterThanOrEqual(7)
-      expect(body.daily.length).toBeLessThanOrEqual(9)
+      expect(body.daily).toHaveLength(7)
     })
   })
 
@@ -610,6 +653,7 @@ describe('usage route', () => {
       const body = await res.json()
       const dayEntry = body.daily.find((d: { date: string }) => d.date === '2025-01-15')
       // Only agent-1 data should be present
+      expect(body.usageIncomplete).toBe(true)
       expect(dayEntry.totalCost).toBe(2.00)
       expect(dayEntry.byAgent).toHaveLength(1)
       expect(dayEntry.byAgent[0].agentSlug).toBe('agent-1')

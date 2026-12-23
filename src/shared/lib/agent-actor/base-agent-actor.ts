@@ -389,7 +389,11 @@ function createSessionOps(
   const client = async () => state.runtime().getClient()
   const live = state.sessions
   const usage = joinedRead((sessionId) =>
-    loadSessionUsageTotals({ files: store.files, transcript: transcriptPath(store, sessionId) }))
+    loadSessionUsageTotals({
+      files: store.files,
+      transcript: transcriptPath(store, sessionId),
+      loadForkMetadata: async () => ({ [sessionId]: (await store.index.get(sessionId))?.meta ?? {} }),
+    }))
   // The container's CLI process rewrites the transcript on exit, so the container drops the session before the files go.
   const release = async (sessionId: string) => {
     // Settle the calls parked on the session's own cards before the stream drops them.
@@ -766,7 +770,15 @@ function createVolumeUploadOps(state: AgentState): VolumeUploadOps {
 
 function createUsageOps(store: SessionStore): UsageOps {
   return {
-    daily: (options) => usageLimit(() => loadDailyUsageData({ files: store.files, dir: store.transcriptsDir, ...options })),
+    daily: (options) => usageLimit(async () => {
+      // Status must cross the actor boundary even when no rows could be read.
+      const loadStatus = { incomplete: false }
+      const daily = await loadDailyUsageData({
+        files: store.files, dir: store.transcriptsDir, ...options, loadStatus,
+        loadForkMetadata: () => store.index.metadata(),
+      })
+      return { daily, incomplete: loadStatus.incomplete }
+    }),
   }
 }
 

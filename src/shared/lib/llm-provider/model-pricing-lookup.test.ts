@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import MODEL_PRICING from '../services/model-pricing.json'
-import { pricingFor, restatesBuiltinRate } from './model-pricing-lookup'
+import { builtinRateCard, pricingFor, restatesBuiltinRate } from './model-pricing-lookup'
 
 vi.mock('../services/model-pricing.json', async (importOriginal) => {
   const actual = await importOriginal<{ default: typeof MODEL_PRICING }>()
@@ -52,6 +52,19 @@ describe('restatesBuiltinRate', () => {
 })
 
 describe('pricingFor', () => {
+  it('prices every Claude one-hour write at twice the input rate across catalogs, dates and context tiers', () => {
+    for (const id of Object.keys(MODEL_PRICING).filter(id => id.startsWith('claude-'))) {
+      const card = builtinRateCard(id)!
+      for (const rates of [card, ...(card.historicalRates ?? [])]) {
+        expect(rates.cacheCreation1h, id).toBe(rates.input * 2)
+        if (rates.longContext) expect(rates.longContext.cacheCreation1h, id).toBe(rates.longContext.input * 2)
+      }
+      const pricing = pricingFor(id)!
+      expect(pricing.cacheCreation1hPerMtok, id).toBe(pricing.inputPerMtok * 2)
+      expect(restatesBuiltinRate(id, pricing), id).toBe(true)
+    }
+  })
+
   it.each(['2026-08-20T12:00:00Z', '2026-09-01T00:00:00Z', '2027-01-01T00:00:00Z'])(
     'uses Sonnet 5 permanent rates at %s',
     (at) => {
@@ -130,23 +143,30 @@ describe('pricingFor', () => {
   it('charges Sonnet 5.5 cache reads at $0.10 from 2026-10-07 and $0.20 before', () => {
     const card = { inputPerMtok: 2, outputPerMtok: 10, cacheCreationPerMtok: 2.5, cacheCreation1hPerMtok: 4 }
     expect(pricingFor('claude-sonnet-5-5')).toEqual({ ...card, cacheReadPerMtok: 0.1 })
-    expect(pricingFor('claude-sonnet-5-5', new Date('2026-10-07T00:00:00Z'))).toEqual({ ...card, cacheReadPerMtok: 0.1 })
-    expect(pricingFor('claude-sonnet-5-5', new Date('2026-10-06T23:59:59Z'))).toEqual({ ...card, cacheReadPerMtok: 0.2 })
+    expect(pricingFor('claude-sonnet-5-5', new Date('2026-10-07T20:03:29Z'))).toEqual({ ...card, cacheReadPerMtok: 0.1 })
+    expect(pricingFor('claude-sonnet-5-5', new Date('2026-10-07T20:03:28Z'))).toEqual({ ...card, cacheReadPerMtok: 0.2 })
   })
 
   it.each(['claude-opus-4-6', 'claude-opus-4-6-20260205', 'claude-opus-4-7'])(
     'retains the historical 6x fast multiplier for %s',
     (id) => {
-      expect(pricingFor(id)?.speedMultipliers).toEqual({ fast: 6 })
+      expect(pricingFor(id, new Date('2026-07-01T12:00:00Z'))?.speedMultipliers).toEqual({ fast: 6 })
     },
   )
+
+  it('keeps the Opus 4.7 fast rate from the proxy rollout and recognizes older defaults', () => {
+    const model = 'claude-opus-4-7'
+    const old = pricingFor(model, new Date('2026-07-15T20:23:07Z'))!
+    expect(restatesBuiltinRate(model, old)).toBe(true)
+    expect(pricingFor(model, new Date('2026-07-15T20:23:08Z'))?.speedMultipliers).toEqual({ fast: 2 })
+  })
 })
 
 describe('historical Claude long-context pricing data', () => {
-  it.each(['claude-4-sonnet-20250514', 'claude-sonnet-4-20250514'] as const)(
-    'stores marginal rates for %s',
+  it.each(['claude-4-sonnet-20250514', 'claude-sonnet-4-20250514', 'claude-sonnet-4-5'] as const)(
+    'stores whole-request rates for %s',
     (id) => {
-      expect(MODEL_PRICING[id].marginalLongContext).toEqual({
+      expect(MODEL_PRICING[id].longContext).toEqual({
         thresholdTokens: 200_000,
         input: 6,
         output: 22.5,

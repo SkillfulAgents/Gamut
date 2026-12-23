@@ -9,6 +9,41 @@ import { VENDOR_PREFIXES, canonicalPricingId, modelPricingCandidates } from './m
 import { pricingFor } from './model-pricing-lookup'
 
 describe('model pricing ids', () => {
+  it.each([
+    ['anthropic-claude-4.6-opus', 'claude-opus-4-6'],
+    ['anthropic/claude-5-mythos', 'claude-mythos-5'],
+    ['claude-sonnet-4-5-20250929-thinking', 'claude-sonnet-4-5'],
+    ['claude-sonnet-4-6[1m]', 'claude-sonnet-4-6'],
+    ['claude-sonnet-4-6[200k]', 'claude-sonnet-4-6'],
+    ['anthropic/CLAUDE-OPUS-4-6', 'claude-opus-4-6'],
+    ['OPENAI/GPT-5.5', 'gpt-5.5'],
+    ['gpt-5.5_high', 'gpt-5.5'],
+    ['gpt-5.5.high', 'gpt-5.5'],
+    ['gpt-5.5@high', 'gpt-5.5'],
+    ['Gemini-4-Carbon-THINKING', 'gemini-4-carbon'],
+    ['openai/gpt-6-1-terra-high', 'gpt-6.1-terra'],
+    ['gpt-5.5-2026-04-23-extra-high', 'gpt-5.5'],
+    ['gpt-6.2-astra:beta', 'gpt-6.2-astra'],
+    ['grok-4.7-non-reasoning', 'grok-4.7'],
+    ['x-ai/grok-4.6-reasoning', 'grok-4.6'],
+    ['gemini-4-carbon-thinking', 'gemini-4-carbon'],
+    ['deepseek-v4.1-flash-thinking', 'deepseek-v4.1-flash'],
+    ['z-ai/glm-5.2-thinking', 'z-ai/glm-5.2'],
+    ['moonshotai/kimi-k2.6-thinking', 'moonshotai/kimi-k2.6'],
+    ['muse-spark-1.3-contributor-latest', 'muse-spark-1.3-contributor'],
+  ])('prices the documented variant %s like %s (ccusage #2236)', (variant, model) => {
+    expect(pricingFor(model)).toBeDefined()
+    expect(pricingFor(variant)).toEqual(pricingFor(model))
+  })
+
+  it.each([
+    'gpt-6.10-sol', 'gpt-6.1-sol-pro', 'gpt-6.2-sol-thinking', 'claude-opus-4.70',
+    'openai/gpt-5.5:free', 'muse-spark-1.3-mini', 'unknown-gpt-5.6',
+    'grok-4.6-experimental', 'kimi-k3.1-pro-free', 'private/claude-sonnet-5-custom',
+  ])('leaves unknown releases and potentially different prices unpriced for %s', (variant) => {
+    expect(pricingFor(variant)).toBeUndefined()
+  })
+
   it('lists the vendor prefix of every slash-qualified built-in id that has a shared rate', () => {
     const missing = [BEDROCK_CATALOG, CLAUDE_BARE_CATALOG, OPENROUTER_CATALOG, PLATFORM_CATALOG]
       .flat()

@@ -314,19 +314,19 @@ describe('getProviderCatalog', () => {
       icon: 'openai',
       supportsWebSearch: true,
       supportsWebFetch: false,
-      pricing: { inputPerMtok: 1, outputPerMtok: 6 },
+      pricing: { inputPerMtok: 0.2, outputPerMtok: 1.2, cacheCreationPerMtok: 0.25 },
     })
     expect(catalog.find((m) => m.id === 'gpt-5.6-terra')).toMatchObject({
       family: 'gpt-terra',
       supportsWebSearch: true,
       supportsWebFetch: false,
-      pricing: { inputPerMtok: 2.5, outputPerMtok: 15 },
+      pricing: { inputPerMtok: 2, outputPerMtok: 12, cacheCreationPerMtok: 2.5 },
     })
     expect(catalog.find((m) => m.id === 'gpt-5.6-sol')).toMatchObject({
       family: 'gpt-sol',
       supportsWebSearch: true,
       supportsWebFetch: false,
-      pricing: { inputPerMtok: 5, outputPerMtok: 30 },
+      pricing: { inputPerMtok: 4, outputPerMtok: 20, cacheCreationPerMtok: 5 },
     })
     expect(catalog.find((m) => m.id === 'gpt-6-luna')).toMatchObject({
       family: 'gpt-luna',
@@ -446,7 +446,7 @@ describe('getProviderCatalog', () => {
     })
     expect(catalog.find((m) => m.id === 'kimi-k3')!.isLatest).toBeFalsy()
     expect(catalog.find((m) => m.id === 'kimi-k3')!.isDefault).toBeFalsy()
-    // Cloudflare Workers AI via the platform proxy. Bare id only.
+    // Fireworks via the platform proxy. Bare id only.
     expect(catalog.find((m) => m.id === 'glm-5.3-flash')).toMatchObject({
       family: 'glm',
       isLatest: true,
@@ -455,7 +455,7 @@ describe('getProviderCatalog', () => {
       supportsWebFetch: false,
       supportsImageInput: true,
       contextWindow: 1_048_576,
-      pricing: { inputPerMtok: 0.15, outputPerMtok: 0.5, cacheReadPerMtok: 0.03 },
+      pricing: { inputPerMtok: 0.15, outputPerMtok: 0.5, cacheReadPerMtok: 0.029 },
     })
     expect(catalog.find((m) => m.id === 'glm-5.3')).toMatchObject({
       label: 'GLM-5.3 Standard',
