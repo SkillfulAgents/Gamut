@@ -1410,6 +1410,19 @@ export const COMMON_MCP_SERVERS: CommonMcpServer[] = [
     },
   },
   {
+    slug: 'magic-hour',
+    displayName: 'Magic Hour',
+    description: 'AI video, image, and audio generation and editing',
+    url: 'https://mcp.magichour.ai/',
+    authType: 'bearer',
+    category: 'Documents & Content',
+    setup: {
+      steps: [
+        'Create an API key at [magichour.ai/developer](https://magichour.ai/developer) and use it as the token. Generations consume Magic Hour credits. See [Magic Hour MCP setup](https://docs.magichour.ai/integration/model-context-protocol).',
+      ],
+    },
+  },
+  {
     slug: 'pandadoc',
     displayName: 'PandaDoc',
     description: 'eSignature & documents — proposals, contracts, quotes, signing workflows',
@@ -1740,6 +1753,14 @@ export const COMMON_MCP_SERVERS: CommonMcpServer[] = [
     displayName: 'Firecrawl',
     description: 'Web scraping API — crawl, scrape, map, and search sites into clean markdown',
     url: 'https://mcp.firecrawl.dev/v2/mcp-oauth',
+    authType: 'oauth',
+    category: 'Search & AI',
+  },
+  {
+    slug: 'staticbox',
+    displayName: 'StaticBox',
+    description: 'Always-on real Chrome on a fixed US home IP that stays signed in between runs',
+    url: 'https://staticbox.co/mcp',
     authType: 'oauth',
     category: 'Search & AI',
   },
@@ -2475,14 +2496,15 @@ export function getCommonMcpServer(slug: string): CommonMcpServer | undefined {
 
 /**
  * Redirect candidates in the order to offer them to the server at `mcpUrl`:
- * http(s) ones first for a catalog server marked `loopbackRedirectFirst`,
- * unchanged otherwise.
+ * http(s) ones first for a catalog server marked `loopbackRedirectFirst` or
+ * whose client is registered by hand (provider consoles take only http(s), and
+ * a reconnect must send the redirect registered there), unchanged otherwise.
  */
 export function orderRedirectCandidates(mcpUrl: string, candidates: string[]): string[] {
   const normalize = (url: string) => url.trim().replace(/\/+$/, '').toLowerCase()
   const target = normalize(mcpUrl)
   const server = COMMON_MCP_SERVERS.find((s) => normalize(s.url) === target)
-  if (!server?.loopbackRedirectFirst) return candidates
+  if (!server?.loopbackRedirectFirst && !server?.setup?.requiresClientId) return candidates
   const isHttp = (candidate: string) => /^https?:/i.test(candidate)
   return [...candidates.filter(isHttp), ...candidates.filter((candidate) => !isHttp(candidate))]
 }

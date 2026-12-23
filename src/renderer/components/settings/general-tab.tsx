@@ -230,7 +230,8 @@ export function GeneralTab({ onOpenWizard }: GeneralTabProps) {
             />
           )}
           <SettingRow
-            name="Time zone for scheduled tasks"
+            name="Time zone"
+            help="Your agents use it for today's date and time, and for scheduled tasks. A running agent picks up a change the next time it starts."
             right={
               <TimezonePicker
                 variant="row"

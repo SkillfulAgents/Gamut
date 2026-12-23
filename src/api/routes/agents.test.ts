@@ -977,7 +977,7 @@ import type { ApiAgent } from '@shared/lib/types/api'
 import { getAgent, getAgentRecord, getAgentWithListing, getAgentWithStatus, listAgentsToList, listAgentsWithStatus, updateAgentAvatar } from '@shared/lib/services/agent-service'
 import { countMembersWithMinRole, countOtherMembers, listAgentMembers } from '@shared/lib/services/agent-members-service'
 import { loginFillAccountSchema } from '../../../agent-container/src/login-schema'
-import { attachMount, canRemoveMount, getMounts, removeMount, resolveMountPath } from '@shared/lib/services/mount-service'
+import { addMount, attachMount, canRemoveMount, getMounts, removeMount, resolveMountPath } from '@shared/lib/services/mount-service'
 import { notificationManager } from '@shared/lib/notifications/notification-manager'
 import { appendMentions } from '@shared/lib/utils/mentions'
 import { appendComputerUseNote } from '@shared/lib/utils/computer-use-note'
@@ -1034,6 +1034,9 @@ import { runtimeCapabilities } from '@shared/lib/facts/capabilities'
 import { osOf } from '@shared/lib/facts/facts-schema'
 import { declareServerCapabilities } from '@shared/lib/facts/server-facts'
 import { workspaceFilesGoByPath } from '@shared/lib/workspace-confinement/testing'
+import { IMPORT_ANSWER_WITHIN_MS } from './agent-import-job'
+import { appState } from '@shared/lib/app-state'
+import { runWithBackground } from '@shared/lib/background'
 
 // This file watches or replaces Node's `fs`, which the native workspace calls do not go through.
 workspaceFilesGoByPath()
@@ -2472,6 +2475,130 @@ describe('POST /api/agents/import-template', () => {
     }))
     expect(getAgentTemplatePrompt).toHaveBeenCalledWith('imported-agent')
   })
+
+  describe('with an import id', () => {
+    let importId: string
+
+    beforeEach(() => {
+      importId = crypto.randomUUID()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    })
+    afterEach(() => { vi.useRealTimers() })
+
+    /** An import that runs until the test finishes it. */
+    function holdImport() {
+      let finish!: () => void
+      vi.mocked(importAgentFromTemplate).mockImplementation(() => new Promise((resolve) => {
+        finish = () => resolve({ slug: 'imported-agent', name: 'Imported Agent' } as any)
+      }))
+      return { finish: () => finish() }
+    }
+
+    /** Sends the import and lets time pass, up to `maxMs`, until it is answered. */
+    async function sendImport(maxMs = 10 * IMPORT_ANSWER_WITHIN_MS) {
+      const form = buildImportForm('full')
+      form.append('importId', importId)
+      let res: Response | undefined
+      const answer = postFormData(app, '/api/agents/import-template', form).then((r) => { res = r })
+      for (let passed = 0; passed < maxMs && !res; passed += 1_000) await vi.advanceTimersByTimeAsync(1_000)
+      await answer
+      return res!
+    }
+
+    const poll = async () => await app.request(`http://localhost/api/agents/import-template/${importId}`)
+
+    it('answers 202 for a long import, then serves the result', async () => {
+      const held = holdImport()
+      expect((await sendImport()).status).toBe(202)
+      expect((await poll()).status).toBe(202)
+
+      held.finish()
+      await vi.advanceTimersByTimeAsync(0)
+      const finished = await poll()
+      expect(finished.status).toBe(201)
+      await expect(finished.json()).resolves.toEqual(expect.objectContaining({ slug: 'imported-agent' }))
+    })
+
+    it('runs one import when the 202 is lost and the client sends the file again', async () => {
+      const held = holdImport()
+      await sendImport() // The client never sees this answer.
+
+      const whileRunning = await sendImport()
+      expect(whileRunning.status).toBe(202)
+      await expect(whileRunning.json()).resolves.toEqual({ status: 'importing', importId })
+
+      held.finish()
+      await vi.advanceTimersByTimeAsync(0)
+      const afterwards = await sendImport()
+      expect(afterwards.status).toBe(201)
+      await expect(afterwards.json()).resolves.toEqual(expect.objectContaining({ slug: 'imported-agent' }))
+      expect(importAgentFromTemplate).toHaveBeenCalledTimes(1)
+    })
+
+    it('runs one import when two requests claim the id at once', async () => {
+      const held = holdImport()
+      const answers = Promise.all([sendImport(), sendImport()])
+      await expect(answers.then((all) => all.map((res) => res.status))).resolves.toEqual([202, 202])
+      held.finish()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(importAgentFromTemplate).toHaveBeenCalledTimes(1)
+    })
+
+    it('waits for the import when the runtime cuts work off after the response', async () => {
+      vi.mocked(importAgentFromTemplate).mockImplementation(() => new Promise((resolve) => {
+        setTimeout(() => resolve({ slug: 'imported-agent', name: 'Imported Agent' } as any), 70_000)
+      }))
+      const res = await runWithBackground({ waitUntil: () => {} }, () => sendImport())
+      expect(res.status).toBe(201)
+    })
+
+    it('still counts as running after minutes', async () => {
+      const held = holdImport()
+      await sendImport()
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+      expect((await poll()).status).toBe(202)
+      held.finish()
+      await vi.advanceTimersByTimeAsync(0)
+      expect((await poll()).status).toBe(201)
+    })
+
+    it('stores the result again when a write fails', async () => {
+      const held = holdImport()
+      await sendImport()
+      const set = vi.spyOn(appState(), 'set').mockRejectedValueOnce(new Error('storage blip'))
+      onTestFinished(() => { set.mockRestore() })
+      held.finish()
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect((await poll()).status).toBe(201)
+      expect(importAgentFromTemplate).toHaveBeenCalledTimes(1)
+    })
+
+    it('says the outcome is unknown when the result cannot be stored', async () => {
+      const held = holdImport()
+      await sendImport()
+      const set = vi.spyOn(appState(), 'set')
+      onTestFinished(() => { set.mockRestore() })
+      for (let write = 0; write < 4; write++) set.mockRejectedValueOnce(new Error('storage down'))
+      held.finish()
+      await vi.advanceTimersByTimeAsync(5_000)
+      const res = await poll()
+      expect(res.status).toBe(500)
+      await expect(res.json()).resolves.toEqual({ error: expect.stringContaining('its result is unknown') })
+    })
+  })
+
+  it('refuses an import id that is not a UUID', async () => {
+    const form = buildImportForm('full')
+    form.append('importId', '../x')
+    expect((await postFormData(app, '/api/agents/import-template', form)).status).toBe(400)
+    expect(importAgentFromTemplate).not.toHaveBeenCalled()
+  })
+
+  it('answers an unknown import id with 404', async () => {
+    const res = await app.request('http://localhost/api/agents/import-template/22222222-2222-4222-8222-222222222222')
+
+    expect(res.status).toBe(404)
+  })
 })
 
 // ============================================================================
@@ -2574,6 +2701,20 @@ describe('POST /api/agents/import-template (chunked)', () => {
       undefined,
       'full',
     )
+  })
+
+  it('imports the stored chunks only once when a retry reuses the import id', async () => {
+    const importId = crypto.randomUUID()
+    const first = assembledUpload()
+    mockStoreUploadChunk.mockImplementationOnce(assembleTo(first)).mockImplementationOnce(assembleTo())
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const form = buildChunkForm({ chunk: 'last', uploadId: crypto.randomUUID(), chunkIndex: 1, totalChunks: 2, mode: 'full' })
+      form.append('importId', importId)
+      const res = await postFormData(app, '/api/agents/import-template', form)
+      expect(res.status).toBe(201)
+      expect(await res.json()).toMatchObject({ slug: 'imported-agent' })
+    }
+    expect(importAgentFromTemplate).toHaveBeenCalledExactlyOnceWith(first, undefined, 'full')
   })
 
   it('passes name override on final chunk', async () => {
@@ -7147,6 +7288,22 @@ describe('decision routes settle their request immediately', () => {
     const [path, init] = mockContainerFetch.mock.calls.at(-1)!
     expect(path).toBe('/inputs/tool-dec-12/reject')
     expect(JSON.parse(String(init?.body))).toEqual({ reason: 'Not now', unanswered: 'skipped' })
+  })
+
+  it.each([
+    ['none', undefined],
+    ['a blank one', '  '],
+    ['the default an older client fills in', 'User declined to answer'],
+  ])('sends no reason with a skipped question when the person typed none (%s)', async (_label, declineReason) => {
+    parkOpen('tool-dec-14', 'question')
+    const res = await postJson(app, '/api/agents/test-agent/sessions/sess-1/answer-question', {
+      toolUseId: 'tool-dec-14',
+      decline: true,
+      declineReason,
+    })
+    expect(res.status).toBe(200)
+    const [, init] = mockContainerFetch.mock.calls.at(-1)!
+    expect(JSON.parse(String(init?.body))).toEqual({ unanswered: 'skipped' })
   })
 
   it('answers 409 to a decision whose request another decision settled between its gate and its claim', async () => {
@@ -13251,6 +13408,9 @@ describe('drive changes on a running agent', () => {
   it('adds a drive read-only when asked', async () => {
     expect((await postJson(createApp(), '/api/agents/drives-read-only/mounts', { volumeId: 'v1', readOnly: true })).ok).toBe(true)
     expect(attachMount).toHaveBeenLastCalledWith('drives-read-only', 'v1', expect.anything(), { readOnly: true })
+    vi.mocked(addMount).mockResolvedValueOnce({ id: 'm2', volumeId: 'v2', volumeName: 'notes' } as never)
+    expect((await postJson(createApp(), '/api/agents/drives-read-only/mounts', { type: 'local', config: { path: '/notes' }, readOnly: true })).ok).toBe(true)
+    expect(addMount).toHaveBeenLastCalledWith('drives-read-only', 'local', { path: '/notes' }, expect.anything(), expect.objectContaining({ readOnly: true }))
   })
 
   it('answers 404 to removing a drive the caller may not remove, and lets nothing go', async () => {

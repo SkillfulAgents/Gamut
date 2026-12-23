@@ -2,6 +2,7 @@ import { defineToolRenderer } from '../renderer-types'
 import { CircleHelp } from 'lucide-react'
 import type { ToolRendererProps } from '../renderer-types'
 import { askUserQuestionDef, type AskUserQuestionInput } from './definition'
+import { InlineMarkdown } from '../requests/inline-markdown'
 import type { UnansweredReason } from '../types'
 
 const UNANSWERED_LABELS: Record<UnansweredReason, string> = {
@@ -31,9 +32,11 @@ function parseAnswers(result: string): Record<string, string> {
   return answers
 }
 
-function ExpandedView({ input, result, isError, unansweredQuestions }: ToolRendererProps) {
+function ExpandedView({ input, result, isError, unansweredQuestions, unansweredNotes }: ToolRendererProps) {
   const { questions } = parseInput(input)
   const answers = result && !isError ? parseAnswers(result) : {}
+
+  const reasonFor = (question: string) => unansweredNotes?.[question] ?? answers[question]
 
   return (
     <div className="space-y-3">
@@ -47,22 +50,27 @@ function ExpandedView({ input, result, isError, unansweredQuestions }: ToolRende
           )}
 
           {/* Question text */}
-          <div className="text-xs font-medium">{q.question}</div>
+          <div className="text-xs font-medium"><InlineMarkdown>{q.question}</InlineMarkdown></div>
 
           {/* Answer, or how the question went unanswered. An unanswered
-              question's answer text is the reason the agent read, so it is
-              shown as that, muted, never as a (green) answer. */}
+              question's note (or answer text, from older CLIs) is the reason
+              the agent read, so it is shown as that, muted, never as a (green)
+              answer. */}
           {unansweredQuestions?.[q.question] ? (
             <div
               className="bg-background text-muted-foreground rounded-item px-2 py-1 text-xs"
               data-testid="ask-user-question-unanswered"
             >
               <span className="font-medium">{UNANSWERED_LABELS[unansweredQuestions[q.question]]}</span>
-              {answers[q.question] && <span> · {answers[q.question]}</span>}
+              {reasonFor(q.question) && <span> · {reasonFor(q.question)}</span>}
             </div>
           ) : answers[q.question] && (
             <div className="bg-background text-green-800 dark:text-green-200 rounded-item px-2 py-1 text-xs">
-              {answers[q.question]}
+              {/* An answer that is one of the options is agent text and is drawn like the
+                  option below it. Anything else is what the person typed: shown as typed. */}
+              {q.options?.some((opt) => opt.label === answers[q.question])
+                ? <InlineMarkdown>{answers[q.question]}</InlineMarkdown>
+                : answers[q.question]}
             </div>
           )}
 
@@ -78,9 +86,9 @@ function ExpandedView({ input, result, isError, unansweredQuestions }: ToolRende
                   >
                     <span className="shrink-0">{isSelected ? '✓' : '○'}</span>
                     <span>
-                      {opt.label}
+                      <InlineMarkdown>{opt.label}</InlineMarkdown>
                       {opt.description && (
-                        <span className="text-muted-foreground font-normal ml-1">- {opt.description}</span>
+                        <span className="text-muted-foreground font-normal ml-1">- <InlineMarkdown>{opt.description}</InlineMarkdown></span>
                       )}
                     </span>
                   </div>

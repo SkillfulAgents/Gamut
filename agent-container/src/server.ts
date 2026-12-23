@@ -157,8 +157,10 @@ installVolumeStop(app, {
 });
 
 const createSession = (initialShouldQuery?: false) => async (c: Context) => {
+  const signal = c.req.raw.signal;
   try {
     const body = await c.req.json<CreateSessionRequest>();
+    signal.throwIfAborted();
 
     if (!body.initialMessage) {
       return c.json({ error: 'initialMessage is required', inputAccepted: false }, 400);
@@ -167,9 +169,10 @@ const createSession = (initialShouldQuery?: false) => async (c: Context) => {
     if (body.maxBrowserTabs) {
       tabManager.setMaxTabs(body.maxBrowserTabs);
     }
-    const session = await sessionManager.createSession({ ...body, initialShouldQuery });
+    const session = await sessionManager.createSession({ ...body, initialShouldQuery }, signal);
     return c.json(session, 201);
   } catch (error: any) {
+    if (signal.aborted) return new Response(null, { status: 499 });
     console.error('Error creating session:', error);
     // The Agent SDK attaches the spawn errno (`code`) and a failure class
     // (`errorClass`, e.g. 'executable_launch_failed') to CLI launch errors.
@@ -487,6 +490,7 @@ app.post('/inputs/:toolUseId/resolve', async (c) => {
 
 // `unanswered`: the person chose not to answer (the card's Decline); a
 // question then ends as an annotated answer rather than a failed tool call.
+// `reason` is then sent only when they typed one, so the agent can be told it.
 const rejectInputBodySchema = z.object({
   reason: z.string().optional(),
   unanswered: z.enum(UNANSWERED_REASONS).optional(),
@@ -501,7 +505,7 @@ app.post('/inputs/:toolUseId/reject', async (c) => {
     if (!parsed.success) return c.json({ error: parsed.error.message }, 400);
     const reason = parsed.data.reason || 'User declined';
 
-    if (inputManager.reject(toolUseId, reason, parsed.data.unanswered)) {
+    if (inputManager.reject(toolUseId, reason, parsed.data.unanswered, parsed.data.reason || undefined)) {
       return c.json({ success: true });
     }
 

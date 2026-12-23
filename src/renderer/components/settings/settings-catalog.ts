@@ -58,8 +58,8 @@ export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
   {
     id: 'general', label: 'General', icon: 'general', group: 'App Settings',
     keywords: [
-      'Preferences', 'Appearance', 'Theme', 'Dark mode', 'Light mode', 'Timezone',
-      'Time zone for scheduled tasks', 'Show agent status', 'Menu bar', 'System tray', 'Keep awake',
+      'Preferences', 'Appearance', 'Theme', 'Dark mode', 'Light mode', 'Timezone', 'Time zone',
+      'Scheduled tasks', "Today's date", 'Show agent status', 'Menu bar', 'System tray', 'Keep awake',
       'Keyboard shortcuts', 'Quick Dispatch launcher', 'Launcher shortcut', 'Branding',
       'Tab icon', 'Web icon', 'Favicon', 'Privacy', 'Share error reports',
       'Share anonymous usage data', 'Anonymous analytics', 'Auto-delete inactive sessions',
