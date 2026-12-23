@@ -12,7 +12,7 @@ import { useSessionTurn } from '@renderer/lib/session-turns'
 import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useBlocker } from '@tanstack/react-router'
 import { apiFetch } from '@renderer/lib/api'
-import { isRetryableRequestError, readHttpError } from '@renderer/lib/http-error'
+import { HttpError, isRetryableRequestError, readHttpError } from '@renderer/lib/http-error'
 import { getAgentFileApiPath } from '@renderer/lib/workspace-file-url'
 import { revisionKey } from '@renderer/components/file-preview/use-reload-when-changed'
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '@renderer/components/ui/alert-dialog'
@@ -46,11 +46,15 @@ class MarkdownDraft {
 
   get dirty() { return !!(this.pending || this.running || this.error || this.conflict) }
 
+  /** Typing that ended back at the saved text. */
+  get undone() { return !this.running && !this.error && !this.conflict && this.pending?.() === this.text }
+
   change(read: () => string) {
     const notify = !this.pending
     let cached: string | undefined
     this.pending = () => cached ??= read()
     window.clearTimeout(this.timer)
+    if (this.error instanceof HttpError && this.error.status === 413) this.error = undefined
     if (!this.conflict && (!this.error || isRetryableRequestError(this.error))) {
       this.timer = window.setTimeout(() => void this.flush(), SAVE_DELAY_MS)
     }
@@ -555,7 +559,7 @@ function FilePreviewState({ children, sessionId, sessionAgentSlug, commentsEnabl
     const version = nextFileVersion()
     mapFiles(tab => {
       if (tab.kind !== 'file' || tab.agentSlug !== agentSlug || tab.filePath !== path || tab.revision === revision) return tab
-      if (tab.draft?.dirty) return tab.draft.external(revision) ? { ...tab } : tab
+      if (tab.draft?.dirty && !tab.draft.undone) return tab.draft.external(revision) ? { ...tab } : tab
       return tab.revision === undefined ? { ...tab, revision } : { ...tab, revision, version, draft: undefined }
     })
   }, [mapFiles])

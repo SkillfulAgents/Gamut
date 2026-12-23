@@ -1,12 +1,15 @@
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { Hono } from 'hono'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { AgentLocks } from '@shared/lib/agent-actor/agent-locks'
 import { LocalFileOps } from '@shared/lib/agent-actor/local-file-ops'
 import agents from './agents'
 
 let role = 'user'
+let guest = false
 let root: string
 const files = new LocalFileOps(() => root, { confinement: 'path' })
+const locks = new AgentLocks()
 vi.mock('@shared/lib/db', () => ({ db: {} }))
 vi.mock('@shared/lib/auth/mode', async importOriginal => ({
   ...await importOriginal<typeof import('@shared/lib/auth/mode')>(),
@@ -14,12 +17,16 @@ vi.mock('@shared/lib/auth/mode', async importOriginal => ({
 }))
 vi.mock('@shared/lib/auth/index', () => ({
   getAuth: () => ({ api: { getSession: async () => ({
-    response: { user: { id: 'member' }, session: {} }, headers: new Headers(),
+    response: guest ? null : { user: { id: 'member' }, session: {} }, headers: new Headers(),
   }) } }),
 }))
+vi.mock('@shared/lib/meeting-integrations/participant-credential', async importOriginal => ({
+  ...await importOriginal<typeof import('@shared/lib/meeting-integrations/participant-credential')>(),
+  authenticateMeetingParticipant: async () => ({ meetingId: 'm', agentSlug: 'a', sessionId: 's', userId: 'member' }),
+}))
 vi.mock('@shared/lib/agent-actor/agent-catalog', () => ({
-  agents: {},
-  resolveAgentRecordWithRole: async () => ({ agent: { slug: 'a', files }, role }),
+  agents: { resolveRecord: async () => ({ slug: 'a', files, locks }) },
+  resolveAgentRecordWithRole: async () => ({ agent: { slug: 'a', files, locks }, role }),
 }))
 
 const app = new Hono().route('/api/agents', agents)
@@ -30,6 +37,7 @@ const put = (name: string, tag?: string, body = 'updated') => app.request(url(na
 
 beforeEach(async () => {
   role = 'user'
+  guest = false
   root = await mkdtemp('node_modules/.cache/files-write-')
   await mkdir(root + '/.claude')
   for (const name of ['test.md', 'other.markdown', 'AGENTS.md', 'CLAUDE.md', '.claude/x.md', '.env']) {
@@ -59,6 +67,14 @@ it.each(['test.md', 'other.markdown'])('serializes writes against the GET versio
 it('refuses a viewer and omits the edit flag', async () => {
   role = 'viewer'
   const read = await app.request(url('test.md'))
+  expect(read.headers.has('X-File-Editable')).toBe(false)
+  expect((await put('test.md', read.headers.get('etag')!)).status).toBe(403)
+})
+
+it('lets a meeting guest read without the edit flag', async () => {
+  guest = true
+  const read = await app.request(url('test.md'))
+  expect(read.status).toBe(200)
   expect(read.headers.has('X-File-Editable')).toBe(false)
   expect((await put('test.md', read.headers.get('etag')!)).status).toBe(403)
 })
@@ -103,4 +119,30 @@ it('refuses the file an instructions link leads to', async () => {
   const read = await app.request(url('test.md'))
   expect(read.headers.has('X-File-Editable')).toBe(false)
   expect((await put('test.md', read.headers.get('etag')!)).status).toBe(403)
+})
+
+it('refuses linked instructions in a store that does not resolve links', async () => {
+  vi.spyOn(files, 'resolve').mockImplementation(async path => path)
+  await rm(root + '/CLAUDE.md')
+  await symlink('test.md', root + '/CLAUDE.md')
+  const read = await app.request(url('test.md'))
+  expect(read.headers.has('X-File-Editable')).toBe(false)
+  expect((await put('test.md', read.headers.get('etag')!)).status).toBe(403)
+  expect((await put('alias.md', '"any"')).status).toBe(403)
+})
+
+it('accepts one of two writes that reach different server instances', async () => {
+  const tag = (await app.request(url('test.md'))).headers.get('etag')!
+  vi.resetModules()
+  const other = new Hono().route('/api/agents', (await import('./agents')).default)
+  const putDoc = files.putDoc.bind(files)
+  let wait = 0
+  vi.spyOn(files, 'putDoc').mockImplementation(async (path, bytes) => {
+    await new Promise(resolve => setTimeout(resolve, wait += 100))
+    await putDoc(path, bytes)
+  })
+  const answers = await Promise.all([app, other].map((server, i) => server.request(url('test.md'), {
+    method: 'PUT', headers: { 'If-Match': tag }, body: `writer ${i}`,
+  })))
+  expect(answers.map(answer => answer.status).sort()).toEqual([200, 412])
 })

@@ -23,7 +23,6 @@ import { searchInviteCandidates } from '@shared/lib/team-directory/invite-candid
 import { DirectoryInviteError, inviteDirectoryPerson, notifyInvitedUser } from '@shared/lib/team-directory/invited-users'
 import { directoryRefSchema } from '@shared/lib/team-directory/candidate-schema'
 import { getAgentsWaitingOnSessions, getSessionRosters } from '@shared/lib/services/session-participants-service'
-import { serializeByKey } from '@shared/lib/utils/keyed-queue'
 import { editableMarkdownPath } from '@shared/lib/utils/editable-markdown-path'
 import { Hono, type Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
@@ -7457,10 +7456,14 @@ async function workspaceFile(c: Context) {
   return { actor, filePath, resolved, stat }
 }
 
-async function isEditableMarkdown(actor: AgentOperations, resolved: string) {
+async function isEditableMarkdown(actor: AgentOperations, resolved: string, stat: FileStat) {
   if (!editableMarkdownPath(resolved)) return false
-  const instructions = await Promise.all(['AGENTS.md', 'CLAUDE.md'].map(name => actor.files.resolve(name).catch(() => null)))
-  return !instructions.includes(resolved)
+  // By stat, which reads through a link in every store; the Cloudflare store's resolve does not follow one.
+  const instructions = await Promise.all(['AGENTS.md', 'CLAUDE.md'].map(name => actor.files.stat(name).catch(error => {
+    if (error instanceof WorkspaceFileError) return null
+    throw error
+  })))
+  return !instructions.some(file => file && fileETag(file) === fileETag(stat))
 }
 
 const markdownBodyLimit = bodyLimit({
@@ -7474,12 +7477,14 @@ agents.put('/:id/files/*', AgentUser(), markdownBodyLimit, async c => {
   try {
     const file = await workspaceFile(c)
     if (file instanceof Response) return file
-    const { actor, resolved } = file
-    if (!await isEditableMarkdown(actor, resolved)) return c.json({ error: 'File is read-only' }, 403)
+    const { actor, resolved, stat } = file
+    if (!await isEditableMarkdown(actor, resolved, stat)) return c.json({ error: 'File is read-only' }, 403)
     const bytes = Buffer.from(await c.req.arrayBuffer())
     if (bytes.toString('utf8').length > 5_000_000) return c.json({ error: 'File is too large' }, 413)
 
-    return await serializeByKey(`markdown:${getAgentId(c)}:${resolved.toLowerCase()}`, async () => {
+    const lockKey = `markdown:${resolved.toLowerCase()}`
+    const lock = await actor.locks.acquire(lockKey)
+    try {
       const current = await actor.files.stat(resolved)
       if (current?.kind !== 'file') return c.json({ error: 'File not found' }, 404)
       const conflict = (version: FileStat) => c.json({ error: 'File changed' }, 412, { ETag: fileETag(version) })
@@ -7491,7 +7496,9 @@ agents.put('/:id/files/*', AgentUser(), markdownBodyLimit, async c => {
       if (written && stored && bytes.equals(stored)) return c.body(null, 200, { ETag: fileETag(written) })
       const latest = await actor.files.stat(resolved)
       return latest ? conflict(latest) : c.json({ error: 'File not found' }, 404)
-    })
+    } finally {
+      await actor.locks.release(lockKey, lock)
+    }
   } catch (error) {
     if (error instanceof WorkspaceFileError) return c.json({ error: error.message }, error.status === 400 ? 403 : error.status)
     throw error
@@ -7506,7 +7513,7 @@ agents.get('/:id/files/*', AgentRead(), async (c) => {
     if (file instanceof Response) return file
     const { actor, filePath, resolved, stat } = file
     const role = getAuthorizedAgentRole(c)
-    if (hasMinRole(role, 'user') && !getMeetingParticipant(c) && await isEditableMarkdown(actor, resolved)) c.header('X-File-Editable', '1')
+    if (hasMinRole(role, 'user') && !getMeetingParticipant(c) && await isEditableMarkdown(actor, resolved, stat)) c.header('X-File-Editable', '1')
 
     const filename = path.basename(filePath)
     const encodedFilename = encodeURIComponent(filename)

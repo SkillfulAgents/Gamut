@@ -198,6 +198,55 @@ it('sends nothing when typing is undone before the save', async () => {
   expect(request).toHaveBeenCalledTimes(1)
 })
 
+it('saves again once a file that was too large is shortened', async () => {
+  const request = vi.fn()
+    .mockResolvedValueOnce(new Response(text, { headers: { ETag: '"1"', 'X-File-Editable': '1' } }))
+    .mockResolvedValueOnce(Response.json({ error: 'File is too large' }, { status: 413 }))
+    .mockResolvedValueOnce(new Response(null, { headers: { ETag: '"2"' } }))
+  vi.stubGlobal('fetch', request)
+  render(<QueryClientProvider client={new QueryClient()}><FilePreviewProvider><Preview /></FilePreviewProvider></QueryClientProvider>)
+  const editor = await screen.findByRole('textbox', { name: 'Markdown editor' })
+  vi.useFakeTimers()
+  const type = (value: string) => act(async () => {
+    editor.querySelector('p:last-child')!.firstChild!.nodeValue = value
+    fireEvent.input(editor)
+    await vi.advanceTimersByTimeAsync(610)
+  })
+  await type('Too long')
+  expect(screen.getByRole('alert')).toHaveTextContent('File is too large')
+  await type('Short')
+  expect(request).toHaveBeenCalledTimes(3)
+  expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it('loads an outside edit without a conflict when typing was undone', async () => {
+  let body = text
+  let tag = '"1"'
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(body, { headers: { ETag: tag, 'X-File-Editable': '1' } })))
+  function Drawer() {
+    const { openFile, openTabs, reloadIfChanged } = useFilePreview()
+    useEffect(() => { openFile(path, 'a') }, [openFile])
+    const tab = openTabs[0]
+    return <>
+      <button onClick={() => reloadIfChanged(path, 'a', tag)}>Poll</button>
+      {tab?.kind === 'file' && <FileRenderer key={tab.version} filePath={path} fileUrl={url + tab.version} agentSlug="a" pdfPage={1} onPdfPageChange={() => {}} />}
+    </>
+  }
+  render(<QueryClientProvider client={new QueryClient()}><FilePreviewProvider><Drawer /></FilePreviewProvider></QueryClientProvider>)
+  const editor = await screen.findByRole('textbox', { name: 'Markdown editor' })
+  for (const value of ['Hello!', 'Hello']) {
+    await act(async () => {
+      editor.querySelector('p:last-child')!.firstChild!.nodeValue = value
+      fireEvent.input(editor)
+    })
+  }
+  body = text.replace('Hello', 'From the agent')
+  tag = '"2"'
+  fireEvent.click(screen.getByText('Poll'))
+  expect(screen.queryByRole('alert')).toBeNull()
+  await waitFor(() => expect(screen.getByRole('textbox', { name: 'Markdown editor' })).toHaveTextContent('From the agent'))
+})
+
 it.each([
   ['a file without the edit flag', 'Plain\n', {}],
   ['a diagram', '```mermaid\nflowchart LR\n  A --> B\n```\n', { 'X-File-Editable': '1' }],
@@ -207,7 +256,7 @@ it.each([
   vi.stubGlobal('fetch', request)
   render(<QueryClientProvider client={new QueryClient()}><FilePreviewProvider><Preview /></FilePreviewProvider></QueryClientProvider>)
   await screen.findByTestId('markdown-renderer')
-  await act(() => new Promise(resolve => setTimeout(resolve, 300)))
+  await act(() => new Promise(resolve => setTimeout(resolve, 700)))
   expect(screen.queryByRole('textbox', { name: 'Markdown editor' })).toBeNull()
   expect(request.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false)
 })

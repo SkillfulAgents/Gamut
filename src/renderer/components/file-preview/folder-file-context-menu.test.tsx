@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   apiFetch: vi.fn(),
   downloadBlob: vi.fn(),
   invalidateQueries: vi.fn().mockResolvedValue(undefined),
+  finishDrafts: vi.fn().mockResolvedValue(true),
   renameFilePath: vi.fn(),
   removeFilePath: vi.fn(),
   renameDirectoryPath: vi.fn(),
@@ -38,6 +39,7 @@ vi.mock('@tanstack/react-query', () => ({
 
 vi.mock('@renderer/context/file-preview-context', () => ({
   useFilePreview: () => ({
+    finishDrafts: mocks.finishDrafts,
     renameFilePath: mocks.renameFilePath,
     removeFilePath: mocks.removeFilePath,
     renameDirectoryPath: mocks.renameDirectoryPath,
@@ -258,6 +260,29 @@ describe('FolderFileContextMenu', () => {
     expect(mocks.invalidateQueries).toHaveBeenCalledWith({
       queryKey: ['folder-entries', 'test-agent', '/workspace/reports'],
     })
+  })
+
+  it('saves the open draft first and keeps the dialog in place until the rename ends', async () => {
+    const user = userEvent.setup()
+    let finish!: (done: boolean) => void
+    let answer!: (response: Response) => void
+    mocks.finishDrafts.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    mocks.apiFetch.mockReturnValueOnce(new Promise(resolve => { answer = resolve }))
+    renderMenu()
+
+    await user.click(screen.getByRole('button', { name: 'Rename' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'File name' }), { target: { value: 'renamed.md' } })
+    await user.click(screen.getAllByRole('button', { name: 'Rename' }).at(-1)!)
+    expect(mocks.finishDrafts).toHaveBeenCalledWith('/workspace/reports/notes.md', 'test-agent')
+    expect(mocks.apiFetch).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: 'Renaming...' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled()
+
+    finish(true)
+    await waitFor(() => expect(mocks.apiFetch).toHaveBeenCalled())
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled()
+    answer(Response.json({ path: '/workspace/reports/renamed.md' }))
+    await waitFor(() => expect(screen.queryByRole('textbox', { name: 'File name' })).toBeNull())
   })
 
   it('requires confirmation before deleting the file', async () => {
