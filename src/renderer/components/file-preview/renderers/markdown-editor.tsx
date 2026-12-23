@@ -3,10 +3,10 @@ import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
 import {
   Editor, defaultValueCtx, documentSerializerCtx, editorViewCtx, editorViewOptionsCtx,
-  markdownSourceKey, prosePluginsCtx, rootCtx,
+  markdownSourceKey, prosePluginsCtx, remarkStringifyOptionsCtx, rootCtx,
 } from '@milkdown/core'
-import { commonmark } from '@milkdown/preset-commonmark'
-import { gfm } from '@milkdown/preset-gfm'
+import { commonmark, remarkPreserveEmptyLinePlugin } from '@milkdown/preset-commonmark'
+import { extendListItemSchemaForTask, gfm, taskCheckboxPlugin } from '@milkdown/preset-gfm'
 import { history } from '@milkdown/plugin-history'
 import { listener, listenerCtx } from '@milkdown/plugin-listener'
 import { Plugin, PluginKey } from '@milkdown/prose/state'
@@ -31,6 +31,22 @@ function needsReader(node: Nodes): boolean {
   return 'children' in node && node.children.some(needsReader)
 }
 
+// That plugin writes an empty line into the file as `<br />`.
+const basics = commonmark.filter(plugin => !remarkPreserveEmptyLinePlugin.includes(plugin))
+
+// A new item defaults to a loose one, which puts a blank line in the file above its nested list.
+const tightListItem = extendListItemSchemaForTask.extendSchema(schema => ctx => {
+  const base = schema(ctx)
+  return { ...base, attrs: { ...base.attrs, spread: { default: false, validate: 'boolean' } } }
+})
+
+// The serializer escapes a bare link or email so that it stays plain text. A pipe stays escaped for table cells.
+function unescapeLinks(text: string) {
+  return text
+    .replace(/(?:https?\\:\/\/|www\\\.)[^\s<]+/gi, link => link.replace(/\\(?=[^a-z\d|])/gi, ''))
+    .replace(/(?<=[\w+.-])\\(?=@[\w.-])/g, '')
+}
+
 function codeBlock() {
   const dom = document.createElement('pre')
   dom.className = CODE_BLOCK_CLASS
@@ -48,11 +64,11 @@ function codeBlock() {
 }
 
 const EDITOR_CLASSES = [
-  'whitespace-pre-wrap [&_li[data-spread=false]>p]:m-0',
+  'whitespace-pre-wrap [&_[data-spread=false]>li[data-spread=false]>p]:m-0',
   '[&_table]:block [&_table]:my-3 [&_table]:py-[1.625rem] [&_table]:overflow-x-auto [&_table]:text-sm [&_tbody]:table [&_tbody]:w-max [&_tbody]:min-w-full [&_tbody]:border-collapse',
   '[&_tr]:border-0 [&_td]:border-b [&_th]:border-b-2 [&_:is(td,th)]:border-border [&_:is(td,th)]:px-3 [&_:is(td,th)]:py-1.5 [&_:is(td,th)]:!text-left [&_:is(td,th)]:align-top [&_th]:font-medium [&_th]:text-foreground [&_:is(td,th)>p]:m-0 [&_:is(td,th)>p]:max-w-[32rem]',
-  "[&_li[data-checked]>p:first-child]:relative [&_li[data-checked]]:list-none [&_li[data-checked]>p:first-child]:before:absolute [&_li[data-checked]>p:first-child]:before:-left-[1.125rem] [&_li[data-checked]>p:first-child]:before:top-[calc(0.5lh-0.5rem)] [&_li[data-checked]>p:first-child]:before:size-4 [&_li[data-checked]>p:first-child]:before:rounded-sm [&_li[data-checked]>p:first-child]:before:border [&_li[data-checked]>p:first-child]:before:border-primary [&_li[data-checked]>p:first-child]:before:content-['']",
-  "[&_li[data-checked=true]>p:first-child]:before:bg-primary [&_li[data-checked=true]>p:first-child]:after:absolute [&_li[data-checked=true]>p:first-child]:after:-left-3 [&_li[data-checked=true]>p:first-child]:after:top-[calc(0.5lh-0.3125rem)] [&_li[data-checked=true]>p:first-child]:after:h-2 [&_li[data-checked=true]>p:first-child]:after:w-1 [&_li[data-checked=true]>p:first-child]:after:rotate-45 [&_li[data-checked=true]>p:first-child]:after:border-b-[1.5px] [&_li[data-checked=true]>p:first-child]:after:border-r-[1.5px] [&_li[data-checked=true]>p:first-child]:after:border-primary-foreground [&_li[data-checked=true]>p:first-child]:after:content-['']",
+  '[&_li[data-checked]]:list-none [&_li>input]:absolute [&_li>input]:-ms-6 [&_li>input]:mt-[calc(0.5lh-0.5rem)] [&_li>input]:size-4 [&_li>input]:appearance-none [&_li>input]:rounded-sm [&_li>input]:border [&_li>input]:border-primary',
+  "[&_li>input:checked]:bg-primary [&_li>input:checked]:after:absolute [&_li>input:checked]:after:left-[0.3125rem] [&_li>input:checked]:after:top-0.5 [&_li>input:checked]:after:h-2 [&_li>input:checked]:after:w-1 [&_li>input:checked]:after:rotate-45 [&_li>input:checked]:after:border-b-[1.5px] [&_li>input:checked]:after:border-r-[1.5px] [&_li>input:checked]:after:border-primary-foreground [&_li>input:checked]:after:content-['']",
   '[&_:not(pre)>code]:rounded [&_:not(pre)>code]:px-1.5 [&_:not(pre)>code]:py-0.5 [&_:not(pre)>code]:text-sm [&_:not(pre)>code]:font-medium [&_:not(pre)>code]:bg-black/[0.05] dark:[&_:not(pre)>code]:bg-white/[0.08]',
 ].join(' ')
 
@@ -63,8 +79,10 @@ function blockMarks(doc: ProseNode, body: string, before: string | null) {
   const blocks: { from: number; to: number; position: Nodes['position']; properties: Properties; lines?: string; highlight: boolean }[] = []
   function walk(parent: ProseNode, source: Nodes, offset: number, top: boolean) {
     if (!('children' in source) || parent.isTextblock || source.type === 'tableCell') return
-    parent.forEach((node, pos, i) => {
-      const child = source.children[i]
+    let i = 0
+    parent.forEach((node, pos) => {
+      if (node.type.name === 'paragraph' && !node.childCount) return
+      const child = source.children[i++]
       const position = child?.position
       if (!position) return
       const from = offset + pos
@@ -111,12 +129,18 @@ export default function MarkdownEditor(props: Props) {
     const host = document.createElement('div')
     let disposed = false
     let opened: string | undefined
-    const editor = Editor.make().use(commonmark).use(gfm).use(history).use(listener).config(ctx => {
+    const editor = Editor.make().use(basics).use(gfm).use(tightListItem).use(taskCheckboxPlugin).use(history).use(listener).config(ctx => {
       ctx.set(rootCtx, host)
       ctx.set(defaultValueCtx, original)
       ctx.set(editorViewOptionsCtx, {
-        attributes: { class: 'outline-none', 'aria-label': 'Markdown editor', role: 'textbox' },
+        attributes: { class: 'min-h-[60vh] outline-none', 'aria-label': 'Markdown editor', role: 'textbox' },
         nodeViews: { code_block: codeBlock },
+        handleDOMEvents: {
+          keydown: (_view, event) => {
+            // The sidebar toggles on the same keys.
+            if (event.key === 'b' && (event.metaKey || event.ctrlKey)) event.stopPropagation()
+          },
+        },
         markViews: {
           link: mark => {
             const dom = document.createElement('span')
@@ -130,6 +154,10 @@ export default function MarkdownEditor(props: Props) {
           },
         },
       })
+      ctx.update(remarkStringifyOptionsCtx, options => ({
+        ...options,
+        handlers: { ...options.handlers, text: (...args) => unescapeLinks(options.handlers!.text!(...args)) },
+      }))
       ctx.update(prosePluginsCtx, plugins => [...plugins, new Plugin<DecorationSet>({
         key: marksKey,
         state: {
@@ -137,6 +165,11 @@ export default function MarkdownEditor(props: Props) {
           apply: (tr, set) => tr.getMeta(marksKey) ?? set.map(tr.mapping, tr.doc),
         },
         props: { decorations: state => marksKey.getState(state) },
+        appendTransaction: (_transactions, _old, state) => {
+          // Without a line below it, nothing can be typed after one of these.
+          if (!['table', 'code_block', 'hr'].includes(state.doc.lastChild!.type.name)) return
+          return state.tr.insert(state.doc.content.size, state.schema.nodes.paragraph.create())
+        },
       })])
       ctx.get(listenerCtx).stateUpdated((ctx, state, previous) => {
         if (opened === undefined || disposed || previous.doc === state.doc) return

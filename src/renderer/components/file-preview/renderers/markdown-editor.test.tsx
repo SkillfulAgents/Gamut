@@ -267,6 +267,83 @@ it('keeps unsaved typing and shows the notice when the file changes underneath i
   expect(request.mock.calls.some(([, init]) => init?.method === 'PUT')).toBe(false)
 })
 
+async function openEditor(body: string) {
+  const request = vi.fn(async (_url: string, init?: RequestInit) => new Response(init?.method === 'PUT' ? null : body, {
+    headers: { ETag: init?.method === 'PUT' ? '"2"' : '"1"', 'X-File-Editable': '1' },
+  }))
+  vi.stubGlobal('fetch', request)
+  render(<QueryClientProvider client={new QueryClient()}><FilePreviewProvider><Preview /></FilePreviewProvider></QueryClientProvider>)
+  const editor = await screen.findByRole('textbox', { name: 'Markdown editor' })
+  vi.useFakeTimers()
+  const settle = () => act(() => vi.advanceTimersByTimeAsync(700))
+  const type = async (block: string, value: string) => {
+    editor.querySelector(block)!.firstChild!.nodeValue = value
+    fireEvent.input(editor)
+    await settle()
+  }
+  const saved = () => request.mock.calls.filter(([, init]) => init?.method === 'PUT').at(-1)?.[1]?.body
+  return { editor, settle, type, saved }
+}
+
+it('saves a typed link the way it was typed', async () => {
+  const { type, saved } = await openEditor('Hello\n')
+  await type('p', 'See https://example.com/_a_?x=1&y=2, www.example.com and me@example.com, 2 * 3')
+  expect(saved()).toBe('See https://example.com/_a_?x=1&y=2, www.example.com and me@example.com, 2 \\* 3\n')
+})
+
+it('ticks a task on click', async () => {
+  const { settle, saved } = await openEditor('- [ ] Ship\n- [x] Test\n')
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Ship' }))
+  await settle()
+  expect(saved()).toBe('- [x] Ship\n- [x] Test\n')
+})
+
+it('keeps an empty line out of the file and the line numbers right after it', async () => {
+  const { editor, settle, type, saved } = await openEditor('One\n\nTwo\n')
+  editor.focus()
+  getSelection()!.collapse(editor.querySelector('p')!.firstChild, 3)
+  fireEvent(document, new Event('selectionchange'))
+  fireEvent.keyDown(editor, { key: 'Enter', keyCode: 13 })
+  await settle()
+  expect(editor.querySelectorAll('p')).toHaveLength(3)
+  expect(saved()).toBeUndefined()
+  await type('p:last-child', 'Two!')
+  expect(saved()).toBe('One\n\nTwo!\n')
+  expect(editor.querySelector('p:last-child')).toHaveAttribute('data-comment-lines', '3-3')
+})
+
+it.each([
+  ['a table', '| A | B |\n|---|---|\n| x | y |\n'],
+  ['a code block', '```ts\nconst x = 1\n```\n'],
+  ['a divider', 'One\n\n---\n'],
+])('leaves room to type after %s at the end', async (_name, body) => {
+  const { editor, settle, saved } = await openEditor(body)
+  const last = editor.lastElementChild!
+  expect(last.tagName).toBe('P')
+  await settle()
+  expect(saved()).toBeUndefined()
+  last.replaceChildren('After')
+  fireEvent.input(editor)
+  await settle()
+  expect(saved()).toBe(`${body}\nAfter\n`)
+})
+
+it('starts a typed list without spacing between a parent and its children', async () => {
+  const { editor, type } = await openEditor('\\-\n')
+  await type('p', '- ')
+  expect(editor.querySelector('li')).toHaveAttribute('data-spread', 'false')
+})
+
+it('keeps Cmd+B from reaching the sidebar shortcut', async () => {
+  const { editor } = await openEditor('Hello\n')
+  const shortcut = vi.fn()
+  window.addEventListener('keydown', shortcut)
+  fireEvent.keyDown(editor, { key: 'b', metaKey: true })
+  fireEvent.keyDown(editor, { key: 'k', metaKey: true })
+  window.removeEventListener('keydown', shortcut)
+  expect(shortcut.mock.calls.map(([event]) => event.key)).toEqual(['k'])
+})
+
 it.each([
   ['a file without the edit flag', 'Plain\n', {}],
   ['a diagram', '```mermaid\nflowchart LR\n  A --> B\n```\n', { 'X-File-Editable': '1' }],
