@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { Hono } from 'hono'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { AgentLocks } from '@shared/lib/agent-actor/agent-locks'
@@ -129,6 +129,14 @@ it('refuses linked instructions in a store that does not resolve links', async (
   expect(read.headers.has('X-File-Editable')).toBe(false)
   expect((await put('test.md', read.headers.get('etag')!)).status).toBe(403)
   expect((await put('alias.md', '"any"')).status).toBe(403)
+})
+
+it('refuses a file without write permission', async () => {
+  await chmod(root + '/test.md', 0o444)
+  const read = await app.request(url('test.md'))
+  expect(read.headers.has('X-File-Editable')).toBe(false)
+  expect((await put('test.md', read.headers.get('etag')!)).status).toBe(403)
+  expect(await readFile(root + '/test.md', 'utf8')).toBe('old')
 })
 
 it('accepts one of two writes that reach different server instances', async () => {

@@ -7457,7 +7457,7 @@ async function workspaceFile(c: Context) {
 }
 
 async function isEditableMarkdown(actor: AgentOperations, resolved: string, stat: FileStat) {
-  if (!editableMarkdownPath(resolved)) return false
+  if (!editableMarkdownPath(resolved) || (stat.mode !== undefined && !(stat.mode & 0o222))) return false
   // By stat, which reads through a link in every store; the Cloudflare store's resolve does not follow one.
   const instructions = await Promise.all(['AGENTS.md', 'CLAUDE.md'].map(name => actor.files.stat(name).catch(error => {
     if (error instanceof WorkspaceFileError) return null

@@ -46,9 +46,6 @@ class MarkdownDraft {
 
   get dirty() { return !!(this.pending || this.running || this.error || this.conflict) }
 
-  /** Typing that ended back at the saved text. */
-  get undone() { return !this.running && !this.error && !this.conflict && this.pending?.() === this.text }
-
   change(read: () => string) {
     const notify = !this.pending
     let cached: string | undefined
@@ -122,6 +119,7 @@ class MarkdownDraft {
       this.client.setQueryData(revisionKey(this.apiPath), tag)
       this.update('saved')
     } catch (error) {
+      if (read !== this.pending && error instanceof HttpError && error.status === 413) return
       this.error = error instanceof Error ? error : new Error('Failed to save the file')
     }
   }
@@ -559,7 +557,7 @@ function FilePreviewState({ children, sessionId, sessionAgentSlug, commentsEnabl
     const version = nextFileVersion()
     mapFiles(tab => {
       if (tab.kind !== 'file' || tab.agentSlug !== agentSlug || tab.filePath !== path || tab.revision === revision) return tab
-      if (tab.draft?.dirty && !tab.draft.undone) return tab.draft.external(revision) ? { ...tab } : tab
+      if (tab.draft?.dirty) return tab.draft.external(revision) ? { ...tab } : tab
       return tab.revision === undefined ? { ...tab, revision } : { ...tab, revision, version, draft: undefined }
     })
   }, [mapFiles])

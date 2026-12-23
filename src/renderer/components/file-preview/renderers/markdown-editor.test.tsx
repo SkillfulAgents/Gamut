@@ -219,32 +219,29 @@ it('saves again once a file that was too large is shortened', async () => {
   expect(screen.queryByRole('alert')).toBeNull()
 })
 
-it('loads an outside edit without a conflict when typing was undone', async () => {
-  let body = text
-  let tag = '"1"'
-  vi.stubGlobal('fetch', vi.fn(async () => new Response(body, { headers: { ETag: tag, 'X-File-Editable': '1' } })))
-  function Drawer() {
-    const { openFile, openTabs, reloadIfChanged } = useFilePreview()
-    useEffect(() => { openFile(path, 'a') }, [openFile])
-    const tab = openTabs[0]
-    return <>
-      <button onClick={() => reloadIfChanged(path, 'a', tag)}>Poll</button>
-      {tab?.kind === 'file' && <FileRenderer key={tab.version} filePath={path} fileUrl={url + tab.version} agentSlug="a" pdfPage={1} onPdfPageChange={() => {}} />}
-    </>
-  }
-  render(<QueryClientProvider client={new QueryClient()}><FilePreviewProvider><Drawer /></FilePreviewProvider></QueryClientProvider>)
+it('saves a shortened file when the refusal of the longer one arrives late', async () => {
+  let refuse!: (response: Response) => void
+  const request = vi.fn()
+    .mockResolvedValueOnce(new Response(text, { headers: { ETag: '"1"', 'X-File-Editable': '1' } }))
+    .mockReturnValueOnce(new Promise(resolve => { refuse = resolve }))
+    .mockResolvedValueOnce(new Response(null, { headers: { ETag: '"2"' } }))
+  vi.stubGlobal('fetch', request)
+  render(<QueryClientProvider client={new QueryClient()}><FilePreviewProvider><Preview /></FilePreviewProvider></QueryClientProvider>)
   const editor = await screen.findByRole('textbox', { name: 'Markdown editor' })
-  for (const value of ['Hello!', 'Hello']) {
+  vi.useFakeTimers()
+  for (const value of ['Too long', 'Short']) {
     await act(async () => {
       editor.querySelector('p:last-child')!.firstChild!.nodeValue = value
       fireEvent.input(editor)
+      await vi.advanceTimersByTimeAsync(610)
     })
   }
-  body = text.replace('Hello', 'From the agent')
-  tag = '"2"'
-  fireEvent.click(screen.getByText('Poll'))
+  await act(async () => {
+    refuse(Response.json({ error: 'File is too large' }, { status: 413 }))
+    await vi.advanceTimersByTimeAsync(0)
+  })
+  expect(request).toHaveBeenCalledTimes(3)
   expect(screen.queryByRole('alert')).toBeNull()
-  await waitFor(() => expect(screen.getByRole('textbox', { name: 'Markdown editor' })).toHaveTextContent('From the agent'))
 })
 
 it.each([
