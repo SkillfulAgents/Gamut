@@ -161,7 +161,7 @@ export default function MarkdownEditor(props: Props) {
         // An empty item right under a line of text turns that line into a heading.
         join: [(left, right) => {
           const first = right.type === 'list' && right.children[0].children[0]
-          if (left.type === 'paragraph' && first && first.type === 'paragraph' && !first.children?.length) return 1
+          if (left.type === 'paragraph' && left.children?.length && first && first.type === 'paragraph' && !first.children?.length) return 1
         }],
       }))
       ctx.update(prosePluginsCtx, plugins => [...plugins, new Plugin<DecorationSet>({

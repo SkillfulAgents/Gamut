@@ -310,6 +310,8 @@ it('keeps an item an item while the one nested under it is empty', async () => {
   const { type, saved } = await openEditor('- Parent\n  - Child\n')
   await type('li li p', '')
   expect(saved()).toBe('- Parent\n\n  -\n')
+  await type('li p', '')
+  expect(saved()).toBe('-\n  -\n')
 })
 
 it('ticks a task on click', async () => {

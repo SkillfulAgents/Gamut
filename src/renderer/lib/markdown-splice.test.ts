@@ -21,6 +21,7 @@ describe('unescapeLinks', () => {
     ['a link', 'See https\\://example.com/\\_a\\_?x=1\\&y=2, then', '', 'See https://example.com/_a_?x=1&y=2, then'],
     ['a www address and an email', 'www\\.example.com me\\@example.com', '', 'www.example.com me@example.com'],
     ['a pipe in a table cell', 'https\\://example.com/a\\|b', ' ', 'https://example.com/a\\|b'],
+    ['a typed backslash before an at sign', 'https\\://example.com/a\\\\\\@b', '', 'https://example.com/a\\@b'],
     ['a typed backslash', 'https\\://example.com/a\\\\\\_b', '', 'https://example.com/a\\_b'],
   ])('writes %s as typed', (_name, text, after, expected) => {
     expect(unescapeLinks(text, after)).toBe(expected)
