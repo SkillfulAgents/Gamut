@@ -213,7 +213,7 @@ export class DropboxMountableVolume extends BaseMountableVolume<DropboxVolumeCon
     })
   }
 
-  private uploadKey(relative: string): string {
+  override uploadKey(relative: string): string {
     return JSON.stringify([this.id, relative.toLowerCase()])
   }
 

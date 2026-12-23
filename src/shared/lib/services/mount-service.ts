@@ -184,6 +184,22 @@ async function mountById(slug: string, mountId: string): Promise<MountedVolume |
   return row ? attachedMount(row) : null
 }
 
+/** The drive a mount id names, whoever's mount it is. This grants nothing: `resolveVolume` does. */
+export async function driveOfMount(mountId: string): Promise<string | null> {
+  const row = await db.select({ volumeId: agentVolumes.volumeId }).from(agentVolumes).where(eq(agentVolumes.id, mountId)).get()
+  if (row) return row.volumeId
+  if (!mountId.startsWith('global-')) return null
+  // `global-<slug>-<volumeId>`, where both parts may hold dashes.
+  const named = await db.select({ id: volumeDefinitions.id }).from(volumeDefinitions)
+    .where(sql`${mountId} like '%-' || ${volumeDefinitions.id}`).get()
+  return named?.id ?? null
+}
+
+/** The id itself when a drive has it. */
+export async function existingDrive(volumeId: string): Promise<string | null> {
+  return (await db.select({ id: volumeDefinitions.id }).from(volumeDefinitions).where(eq(volumeDefinitions.id, volumeId)).get())?.id ?? null
+}
+
 /** The agent's own attachment or a global drive is the grant; knowing a shared definition's id grants no access. */
 export async function resolveVolume(slug: string, mountId: string) {
   const row = await mountById(slug, mountId)

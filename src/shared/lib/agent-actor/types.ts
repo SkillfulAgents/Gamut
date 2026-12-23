@@ -208,6 +208,8 @@ export interface VolumeUploadOps {
   begin(key: string): Promise<number>
   /** The upload `begin` numbered is over. */
   end(key: string, upload: number, outcome: VolumeUploadOutcome): Promise<void>
+  /** An upload of `key` ended with the host that ran it. */
+  interrupted(key: string): Promise<void>
   /** Whether a delete of `key` may go ahead. A refusal consumes what one unfinished upload left. */
   allowDelete(key: string): Promise<boolean>
 }

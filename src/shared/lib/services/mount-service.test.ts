@@ -9,7 +9,7 @@ import { eq } from 'drizzle-orm'
 import { z } from 'zod'
 import { createTestDatabase, type TestDatabase } from '@shared/lib/db/testing/create-test-database'
 import { agents, agentVolumes, volumeDefinitions } from '@shared/lib/db/schema'
-import { addMount, agentsWithVolume, attachMount, getMounts, getMountsWithHealth, listVolumes, removeMount, resolveMountPath, resolveVolume, setMountReadOnly, volumeSummary } from './mount-service'
+import { addMount, agentsWithVolume, attachMount, driveOfMount, existingDrive, getMounts, getMountsWithHealth, listVolumes, removeMount, resolveMountPath, resolveVolume, setMountReadOnly, volumeSummary } from './mount-service'
 import { createVolumeDefinition, updateVolumeDefinition } from './volume-service'
 import { addMountSchema } from './mount-schema'
 import { volumeHealth } from '@shared/lib/volumes/volume-health'
@@ -192,6 +192,17 @@ describe('global drives', () => {
     // Restarting uses listVolumes again; the existing drive keeps its original id and name.
     expect((await listVolumes('agent-b')).volumes).toEqual(expect.arrayContaining(beforeStart))
     expect((await resolveMountPath('agent-b', '/mounts/team-2/notes.md', viewer))?.ops.id).toBe(incoming.id)
+  })
+
+  it('names the drive of an attachment and of a global mount, and of nothing else', async () => {
+    const mount = await add(folder('brain'))
+    expect(await driveOfMount(mount.id)).toBe(mount.volumeId)
+    await updateVolumeDefinition(mount.volumeId, { global: 'read' }, viewer)
+    const global = (await getMounts('agent-b')).find(item => item.global)!
+    expect(await driveOfMount(global.id)).toBe(mount.volumeId)
+    expect(await driveOfMount('global-agent-b-missing')).toBeNull()
+    expect(await driveOfMount('missing')).toBeNull()
+    expect([await existingDrive(mount.volumeId), await existingDrive('missing')]).toEqual([mount.volumeId, null])
   })
 
   it('reserves suffixed global names as well as their source names', async () => {

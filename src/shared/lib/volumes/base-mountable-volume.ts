@@ -71,6 +71,9 @@ export abstract class BaseMountableVolume<C> {
     return null
   }
 
+  /** What the agent's upload guard knows a file of this mount by. */
+  uploadKey(path: string): string { return JSON.stringify([this.id, path]) }
+
   abstract list(path: string): Promise<VolumeEntry[]>
   abstract stat(path: string): Promise<VolumeEntry>
   /** Advisory root health for settings and mount status. Remote drivers may cache it. */

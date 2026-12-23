@@ -11,6 +11,7 @@ import { runWithBackground } from '@shared/lib/background'
 import { CONSENT_PAGE_HEADERS, isConsentPagePath, MCP_RESOURCE_PATH } from '@shared/lib/mcp-server/oauth/oauth-config'
 import type { AppStateDurableObject } from './objects/cloudflare-app-state'
 import { serveContainerCall, type AgentDurableObject } from './objects/cloudflare-agent'
+import { driveServing, serveInDrive, type DriveDurableObject } from './objects/cloudflare-drive'
 import { DeployStepNotReady, needsLiveConnections, prepareDeploy, serveInTaskManager, type TaskManagerDurableObject } from './objects/cloudflare-task-manager'
 import { logErrorsAsText } from './lib/cloudflare-error-reporting'
 import { nearStorage } from './lib/object-location'
@@ -20,6 +21,7 @@ import type { RuleWorkerLoader } from './lib/cloudflare-rule-runner'
 export { AppStateDurableObject } from './objects/cloudflare-app-state'
 export { TaskManagerDurableObject } from './objects/cloudflare-task-manager'
 export { AgentDurableObject } from './objects/cloudflare-agent'
+export { DriveDurableObject } from './objects/cloudflare-drive'
 
 /**
  * A container's calls to http://host.internal and http://workspace.internal, which its
@@ -47,6 +49,8 @@ export interface Env {
   RULE_LOADER: RuleWorkerLoader
   /** One per agent: its container and, while it sleeps, its saved workspace (cloudflare-agent.ts). */
   AGENT: DurableObjectNamespace<AgentDurableObject>
+  /** One per drive: the requests for its files (cloudflare-drive.ts). */
+  DRIVE: DurableObjectNamespace<DriveDurableObject>
   /** Agent workspace files, one object per file at its path (lib/saved-workspace.ts). */
   WORKSPACES: R2Bucket
   /** The built UI. */
@@ -137,6 +141,8 @@ export default {
         const meetingFrames = MEETING_FRAMES_PATH.exec(pathname)
         if (meetingFrames) return await (await import('./lib/meeting-frames')).serveMeetingFrames(request, meetingFrames[1])
       }
+      const drive = await driveServing(pathname)
+      if (drive) return await serveInDrive(withClientAddress(request), env, drive)
       return await app.serve(withClientAddress(request), env, ctx)
     } catch (error) {
       // A failed boot, or an error the API did not answer itself: reported before the request ends,
