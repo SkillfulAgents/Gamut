@@ -18,6 +18,7 @@ const mockListAgents = vi.fn()
 const mockListSessions = vi.fn()
 const mockReadSessionMetadata = vi.fn()
 const mockDeleteSessionsBatch = vi.fn()
+const mockListThreadSessions = vi.fn(async (_parentSessionId: string): Promise<SessionInfo[]> => [])
 const mockReadAgentPreferences = vi.fn()
 const mockGetSettings = vi.fn()
 const mockIsAuthMode = vi.fn(() => false)
@@ -32,6 +33,7 @@ vi.mock('@shared/lib/services/session-service', () => ({
   listSessions: (slug: string) => mockListSessions(slug),
   readSessionMetadata: (slug: string) => mockReadSessionMetadata(slug),
   deleteSessionsBatch: (slug: string, ids: string[]) => mockDeleteSessionsBatch(slug, ids),
+  listThreadSessions: (_store: unknown, parentSessionId: string) => mockListThreadSessions(parentSessionId),
 }))
 
 vi.mock('@shared/lib/services/agent-preferences-service', () => ({
@@ -289,6 +291,73 @@ describe('SessionAutoDeleteMonitor', () => {
 
     expect(mockListSessionIdsWithPendingWakes).toHaveBeenCalledWith('test-agent')
     expect(mockDeleteSessionsBatch).toHaveBeenCalledWith(expect.objectContaining({ slug: 'test-agent' }), ['normal'])
+  })
+
+  describe('threads', () => {
+    const DAY = 86_400_000
+    const thread = (parentSessionId: string) => ({ thread: { parentSessionId, anchorMessageUuid: 'm1' } })
+    const deletedIds = () => mockDeleteSessionsBatch.mock.calls.flatMap(([, ids]) => ids as string[])
+
+    beforeEach(() => {
+      mockGetSettings.mockReturnValue({ app: { autoDeleteInactiveDays: 30 } })
+      mockListAgents.mockResolvedValue([agentFixture('test-agent')])
+      mockReadAgentPreferences.mockResolvedValue({})
+      mockListThreadSessions.mockResolvedValue([])
+    })
+
+    it('deletes a stale session\'s threads with it, threads first, and their records', async () => {
+      const now = Date.now()
+      const parent = makeSession('parent', new Date(now - 60 * DAY))
+      const threads = [makeSession('thread-1', new Date(now - 50 * DAY)), makeSession('thread-2', new Date(now - 40 * DAY))]
+      for (const session of [parent, ...threads]) await seedSessionRecords(session)
+      // The session listing holds no thread: only the metadata names them.
+      mockListSessions.mockResolvedValue([parent, makeSession('plain', new Date(now - 60 * DAY))])
+      mockReadSessionMetadata.mockResolvedValue({ 'thread-1': thread('parent'), 'thread-2': thread('parent') })
+      mockListThreadSessions.mockImplementation(async (id) => (id === 'parent' ? threads : []))
+
+      await startAndTrigger()
+
+      expect(deletedIds()).toEqual(['thread-1', 'thread-2', 'parent', 'plain'])
+      // Asked only for the session the metadata says has threads.
+      expect(mockListThreadSessions.mock.calls).toEqual([['parent']])
+      await expectSessionRecords([])
+    })
+
+    it('keeps a stale session while one of its threads is still in use', async () => {
+      const now = Date.now()
+      const parent = makeSession('parent', new Date(now - 60 * DAY))
+      mockListSessions.mockResolvedValue([parent])
+      mockReadSessionMetadata.mockResolvedValue({ recent: thread('parent'), old: thread('parent') })
+      mockListThreadSessions.mockResolvedValue([makeSession('old', new Date(now - 60 * DAY)), makeSession('recent', new Date(now - DAY))])
+
+      await startAndTrigger()
+
+      expect(mockDeleteSessionsBatch).not.toHaveBeenCalled()
+    })
+
+    it('never deletes a thread of a session that stays', async () => {
+      const now = Date.now()
+      // The thread is long idle; its session was written to yesterday.
+      mockListSessions.mockResolvedValue([makeSession('parent', new Date(now - DAY))])
+      mockReadSessionMetadata.mockResolvedValue({ old: thread('parent') })
+      mockListThreadSessions.mockResolvedValue([makeSession('old', new Date(now - 60 * DAY))])
+
+      await startAndTrigger()
+
+      expect(mockDeleteSessionsBatch).not.toHaveBeenCalled()
+    })
+
+    it('keeps a session whose thread could not be deleted', async () => {
+      const now = Date.now()
+      mockListSessions.mockResolvedValue([makeSession('parent', new Date(now - 60 * DAY))])
+      mockReadSessionMetadata.mockResolvedValue({ stuck: thread('parent') })
+      mockListThreadSessions.mockResolvedValue([makeSession('stuck', new Date(now - 60 * DAY))])
+      mockDeleteSessionsBatch.mockImplementation(async (_store: unknown, ids: string[]) => ids.filter((id) => id !== 'stuck'))
+
+      await startAndTrigger()
+
+      expect(deletedIds()).toEqual(['stuck'])
+    })
   })
 
   it('does not delete when no sessions exceed threshold', async () => {

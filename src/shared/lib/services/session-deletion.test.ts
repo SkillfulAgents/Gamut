@@ -6,11 +6,23 @@ const database = perTestDatabase()
 vi.mock('@shared/lib/db', () => ({ get db() { return database.db } }))
 
 // Which sessions each agent's actor has: its delete answers whether one was there.
-const actors = vi.hoisted(() => ({ sessions: {} as Record<string, Set<string>> }))
+// `threads` names each agent's threads by their parent; `deleted` is the order sessions went in.
+const actors = vi.hoisted(() => ({
+  sessions: {} as Record<string, Set<string>>,
+  threads: {} as Record<string, Record<string, string[]>>,
+  deleted: [] as string[],
+}))
 vi.mock('@shared/lib/agent-actor', () => ({
   agents: {
     require: (slug: string) => ({
-      sessions: { delete: async (id: string) => actors.sessions[slug]?.delete(id) ?? false },
+      sessions: {
+        delete: async (id: string) => {
+          const had = actors.sessions[slug]?.delete(id) ?? false
+          if (had) actors.deleted.push(`${slug}/${id}`)
+          return had
+        },
+        threads: async (id: string) => (actors.threads[slug]?.[id] ?? []).filter((thread) => actors.sessions[slug]?.has(thread)).map((thread) => ({ id: thread })),
+      },
     }),
   },
 }))
@@ -33,6 +45,8 @@ const notified = async () =>
 
 beforeEach(async () => {
   actors.sessions = { agent: new Set(['s1', 's2']), other: new Set(['s1']) }
+  actors.threads = {}
+  actors.deleted = []
   cancelled.length = 0
   for (const [agentSlug, sessionId] of [['agent', 's1'], ['agent', 's2'], ['other', 's1']]) {
     await database.db.insert(messageAuthor).values({
@@ -60,6 +74,31 @@ describe('deleteSessionAndRecords', () => {
     expect(actors.sessions.other).toEqual(new Set(['s1']))
     expect(await authors()).toEqual(['agent/s2', 'other/s1'])
     expect(await notified()).toEqual(['agent/s2', 'other/s1'])
+  })
+
+  it('deletes a session\'s threads first, with their own records, and no other session\'s threads', async () => {
+    actors.sessions.agent = new Set(['s1', 's2', 't1', 't2', 't-of-s2'])
+    actors.threads = { agent: { s1: ['t1', 't2'], s2: ['t-of-s2'] } }
+    for (const sessionId of ['t1', 't2', 't-of-s2']) {
+      await createNotification({ type: 'session_complete', agentSlug: 'agent', sessionId, title: 't', body: 'b' })
+      await markSessionUnread('agent', sessionId, 'user-1')
+    }
+
+    expect(await deleteSessionAndRecords('agent', 's1')).toBe(true)
+
+    expect(actors.deleted).toEqual(['agent/t1', 'agent/t2', 'agent/s1'])
+    expect(await notified()).toEqual(['agent/s2', 'agent/t-of-s2', 'other/s1'])
+    expect((await database.db.select().from(sessionUnreadMarks).all()).map((row) => row.sessionId)).toEqual(['t-of-s2'])
+    expect(cancelled).toEqual([['agent', 't1'], ['agent', 't2'], ['agent', 's1']])
+  })
+
+  it('deleting a thread leaves its parent and its sibling threads', async () => {
+    actors.sessions.agent = new Set(['s1', 't1', 't2'])
+    actors.threads = { agent: { s1: ['t1', 't2'] } }
+
+    expect(await deleteSessionAndRecords('agent', 't1')).toBe(true)
+
+    expect(actors.sessions.agent).toEqual(new Set(['s1', 't2']))
   })
 
   it('touches nothing for a session the agent does not have', async () => {

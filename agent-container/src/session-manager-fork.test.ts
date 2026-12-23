@@ -85,6 +85,15 @@ describe('SessionManager.forkSession', () => {
     expect(persisted.get('src-1')).toEqual(source) // source untouched
   })
 
+  it('copies only through one message when asked, and records the id the SDK chose', async () => {
+    sdkFork.mockResolvedValue({ sessionId: 'fork-1' })
+
+    expect(await manager.forkSession('src-1', 'boundary')).toBe('fork-1')
+
+    expect(sdkFork).toHaveBeenCalledWith('src-1', { dir: '/workspace', upToMessageId: 'boundary' })
+    expect(persisted.get('fork-1')!.claudeSessionId).toBe('fork-1')
+  })
+
   it('does not inherit isAutomated or the session context from the source', async () => {
     persisted.set('src-1', { ...source, metadata: { isAutomated: true, other: 'keep', session_context: { session_trigger: 'scheduled' } } })
     sdkFork.mockResolvedValue({ sessionId: 'fork-1' })

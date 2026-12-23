@@ -381,7 +381,7 @@ export interface OpenWebSocketInit {
 export interface SessionOps {
   // Stored session data — session-service. Works without a running container.
 
-  /** `listSessions` — from the agent's session index; no transcript is read or statted again. */
+  /** `listSessions` — from the agent's session index; no transcript is read or statted again. Never lists a thread. */
   list(options?: ListSessionsOptions): Promise<SessionInfo[]>
   /** `listSessionsByIds` */
   listByIds(sessionIds: string[], options?: { excludeAutomated?: boolean }): Promise<SessionInfo[]>
@@ -399,9 +399,9 @@ export interface SessionOps {
   isRegistered(sessionId: string): Promise<boolean>
   /** `registerSession` */
   register(sessionId: string, name?: string, initialMetadata?: Partial<SessionMetadata>): Promise<void>
-  /** `updateSessionName`, then `session_updated` on the session's stream and the global feed. */
+  /** `updateSessionName`, then `session_updated` on the session's stream and the global feed; a thread's parent hears `threads_updated`. */
   rename(sessionId: string, name: string): Promise<void>
-  /** Stop the writer, delete its files, then forget its resume record. Unknown runtime state keeps the files. */
+  /** Stop the writer, delete its files, then forget its resume record. Unknown runtime state keeps the files. A thread's parent hears `threads_updated`. */
   delete(sessionId: string): Promise<boolean>
   /**
    * Delete each idle session after its writer has stopped, holding its delivery queue through file removal.
@@ -430,6 +430,8 @@ export interface SessionOps {
   byWebhookTrigger(webhookTriggerId: string): Promise<SessionInfo[]>
   /** `getSessionForScheduledExecution` */
   forScheduledExecution(scheduledTaskId: string, scheduledExecutionAt: Date): Promise<SessionInfo | null>
+  /** `listThreadSessions` — the threads of a session, which no other listing holds. */
+  threads(parentSessionId: string): Promise<import('@shared/lib/services/session-service').ThreadSessionInfo[]>
   /** `recordSessionActivity` — a transcript write happened that no stream frame will report. */
   recordActivity(sessionId: string, activityAt?: Date | number): Promise<void>
   /** The model runtime the session's turns now run on (the llm-runtime callback resolved it), for its errors' presentation. */
@@ -470,8 +472,8 @@ export interface SessionOps {
    * revokes the container's session; `StartError` says where it stopped.
    */
   start(request: StartSessionRequest): Promise<ContainerSession>
-  /** `client.forkSession` */
-  fork(sessionId: string): Promise<{ id: string } | null>
+  /** `client.forkSession`; with `upToMessageId`, a copy through that transcript line. */
+  fork(sessionId: string, upToMessageId?: string): Promise<{ id: string } | null>
   /** `client.deleteSession` — the container's copy, not the stored files. */
   deleteLive(sessionId: string): Promise<boolean>
   /** `client.warmSession` — resume the session's CLI ahead of its next message. Best-effort; never throws. */
@@ -643,6 +645,12 @@ export interface MessageOps {
   transcriptView(sessionId: string, opts: { fullTranscript?: boolean; limit?: number }): Promise<TranscriptView>
   /** `findDeliveredFile`: one delivered file of the transcript, found in one streaming pass. */
   findDeliveredFile(sessionId: string, deliveryId: string): Promise<ResolvedDeliveredAgentFile | undefined>
+  /**
+   * `findThreadForkBoundary`: where a thread on this message would end its
+   * copy of the session, in one streaming pass that stops at the end of the
+   * message's turn.
+   */
+  threadForkBoundary(sessionId: string, anchorMessageUuid: string): Promise<import('@shared/lib/services/thread-fork-boundary').ThreadForkBoundary>
   /** `getSessionMessagesPage`; with `subagent`, the page of that subagent's transcript. */
   page(
     sessionId: string,

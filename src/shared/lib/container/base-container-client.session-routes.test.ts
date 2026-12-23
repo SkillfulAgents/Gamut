@@ -36,6 +36,32 @@ describe('BaseContainerClient.forkSession', () => {
   })
 })
 
+describe('BaseContainerClient.forkSession, through one message', () => {
+  const upToMessageId = '22222222-2222-4222-8222-222222222222'
+
+  it('asks the route of its own for a copy through the message', async () => {
+    const client = new StubFetchClient(Response.json({ id: 'fork-1' }, { status: 201 }))
+    const fetch = vi.spyOn(client, 'fetch')
+    expect(await client.forkSession('src-1', upToMessageId)).toEqual({ id: 'fork-1' })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(fetch).toHaveBeenCalledWith('/sessions/src-1/fork-through', expect.objectContaining({ method: 'POST', body: JSON.stringify({ upToMessageId }) }))
+  })
+
+  it('answers null on an image without that route, and never asks for a full copy', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const client = new StubFetchClient(new Response('404 Not Found', { status: 404 }))
+    const fetch = vi.spyOn(client, 'fetch')
+    expect(await client.forkSession('src-1', upToMessageId)).toBeNull()
+    expect(fetch).toHaveBeenCalledTimes(1)
+    warn.mockRestore()
+  })
+
+  it('rejects a response without an id', async () => {
+    const client = new StubFetchClient(Response.json({}, { status: 201 }))
+    await expect(client.forkSession('src-1', upToMessageId)).rejects.toThrow()
+  })
+})
+
 describe('BaseContainerClient.getContextBreakdown', () => {
   it('passes the session id as one URL segment', async () => {
     const client = new StubFetchClient(Response.json({ breakdown: null }))

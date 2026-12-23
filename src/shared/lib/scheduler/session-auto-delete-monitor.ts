@@ -4,6 +4,7 @@ import { deleteSessionRecords } from '@shared/lib/services/session-deletion'
 import { listSessionIdsWithPendingWakes } from '@shared/lib/services/scheduled-task-service'
 import { sessionIdsInWaits } from '@shared/lib/session-waits'
 import type { AgentOperations } from '@shared/lib/agent-actor'
+import type { SessionInfo } from '@shared/lib/types/agent'
 import { getSettings } from '@shared/lib/config/settings'
 import { background } from '@shared/lib/background'
 import { PassTask, taskManager, type Service } from '@shared/lib/background-work'
@@ -89,21 +90,42 @@ class SessionAutoDeleteMonitor implements Service {
     const waitSessionIds = await sessionIdsInWaits(agentSlug)
 
     const active = new Set((await actor.live()).activeSessionIds)
-    const toDelete = sessions
-      .filter((s) => {
-        if (s.lastActivityAt.getTime() >= cutoff) return false
-        if (metadata[s.id]?.starred) return false
-        if (active.has(s.id)) return false
-        if (pendingWakeSessionIds.has(s.id)) return false
-        if (waitSessionIds.has(s.id)) return false
-        return true
-      })
-      .map((s) => s.id)
+    const isStale = (s: SessionInfo) => {
+      if (s.lastActivityAt.getTime() >= cutoff) return false
+      if (metadata[s.id]?.starred) return false
+      if (active.has(s.id)) return false
+      if (pendingWakeSessionIds.has(s.id)) return false
+      if (waitSessionIds.has(s.id)) return false
+      return true
+    }
+
+    // A thread is never picked on its own: the listing above holds none, and
+    // it has no life apart from the session it hangs from. It goes with that
+    // session, and a session with a thread still in use stays. Only sessions
+    // the metadata says have threads are asked for them.
+    const parentIds = new Set(Object.values(metadata).flatMap((meta) => (meta.thread ? [meta.thread.parentSessionId] : [])))
+    const toDelete: string[] = []
+    const threadsToDelete = new Map<string, string[]>()
+    for (const session of sessions.filter(isStale)) {
+      const threads = parentIds.has(session.id) ? await actor.sessions.threads(session.id) : []
+      if (!threads.every(isStale)) continue
+      toDelete.push(session.id)
+      if (threads.length > 0) threadsToDelete.set(session.id, threads.map((thread) => thread.id))
+    }
 
     if (toDelete.length === 0) return
 
-    // Lets go of each deleted session's stream too.
-    const deletedIds = await actor.sessions.deleteMany(toDelete)
+    // Threads first, and a session only once all of its threads are gone: no
+    // listing shows a thread, so one outliving its session could never be
+    // found again. Deleting lets go of each session's stream too.
+    const deletedThreadIds = await actor.sessions.deleteMany([...threadsToDelete.values()].flat())
+    const threadsGone = new Set(deletedThreadIds)
+    const deletedIds = [
+      ...deletedThreadIds,
+      ...(await actor.sessions.deleteMany(
+        toDelete.filter((id) => (threadsToDelete.get(id) ?? []).every((threadId) => threadsGone.has(threadId))),
+      )),
+    ]
 
     // What the host keeps about them, as a single delete removes it. Of
     // `deletedIds`, not `toDelete`: a session whose delete failed still

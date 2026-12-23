@@ -2406,6 +2406,15 @@ export class ClaudeCodeProcess extends EventEmitter {
     this.processingDone = this.processMessages();
   }
 
+  /**
+   * Whether a CLI holds the session's transcript: only it may write there.
+   * False from a finished stop until the next query is created, which is
+   * where the CLI is spawned and reads the transcript.
+   */
+  holdsTranscript(): boolean {
+    return !!this.messageQueue || !!this.queryInstance || !!this.warmHandle;
+  }
+
   /** Whether a send would have to restart the query before queueing (see sendMessageNow). */
   private isCold(): boolean {
     return this.stopping || !this.messageQueue || !this.isReady;

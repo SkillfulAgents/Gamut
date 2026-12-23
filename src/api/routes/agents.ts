@@ -38,6 +38,7 @@ import accountReauth from './account-reauth'
 import mcpReauth from './mcp-reauth'
 import { agentMemoryRoutes } from './agent-memories'
 import { agentAutoModelRoutes } from './agent-auto-model'
+import { sessionThreadRoutes } from './session-threads'
 import { agentBrowserAccountRoutes, sharedAgentRefusal } from './browser-accounts'
 import { getLlmPolyfillJs } from '../llm-polyfill'
 import { getDashboardInspectorJs } from '../dashboard-inspector'
@@ -271,10 +272,10 @@ import { invokedSessionResult, INVOKE_AGENT_TOOL, type InvokedSession } from '@s
 import { recheckWaiter } from '@shared/lib/services/x-agent/wait-notices'
 import { sessionWaits, type SessionWait } from '@shared/lib/session-waits'
 import { notificationManager } from '@shared/lib/notifications/notification-manager'
-import { markSessionUnread, clearSessionUnread, getSessionIdsMarkedUnread, getSessionIdsMarkedUnreadByAgents } from '@shared/lib/services/session-unread-service'
+import { markSessionUnread, clearSessionUnread, getSessionIdsMarkedUnread, getSessionIdsMarkedUnreadByAgents, markThreadUnreadForOthers } from '@shared/lib/services/session-unread-service'
 import { deleteSessionAndRecords } from '@shared/lib/services/session-deletion'
 import { annotateMessageAuthors } from '@shared/lib/services/message-author-annotation-service'
-import { isHiddenAutomatedSession } from '@shared/lib/services/session-visibility'
+import { isHiddenAutomatedSession, isHiddenFromSessionLists } from '@shared/lib/services/session-visibility'
 import { withSessionStatus } from '@shared/lib/session-status'
 import { getInboundXAgentDetails } from '@shared/lib/services/inbound-x-agent-service'
 import { isValidApiScope } from '@shared/lib/proxy/scope-matcher'
@@ -643,8 +644,9 @@ function attentionSessionCountsOutsideLatest(
   // An ID absent from the visible snapshot is either confirmed-hidden or
   // unresolved (for example a just-created or stale attention source). Only a
   // metadata-confirmed hidden automation is safe to ignore. Unknown ordinary
-  // and promoted sessions conservatively count as outside.
-  return !isHiddenAutomatedSession(sessionMetadata[sessionId])
+  // and promoted sessions conservatively count as outside. A thread is
+  // hidden too: its attention shows on its parent's thread list.
+  return !isHiddenFromSessionLists(sessionMetadata[sessionId])
 }
 
 async function getAttentionOutsideLatest(
@@ -2998,6 +3000,14 @@ agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
       const sessionName = (await actor.sessions.metadata(sessionId))?.name
       await notifySessionMentions(c, mentions, { agentSlug, agentName: agent.name, sessionId, sessionName, messageUuid })
     }
+    // People talking in a thread start no turn and raise no notification: the
+    // thread is marked unread for the others in it, and its parent's list reads again.
+    if (wroteAt && delivery.status === 'sent' && shouldQuery === false) {
+      const thread = (await actor.sessions.metadata(sessionId))?.thread
+      if (thread && await markThreadUnreadForOthers(agentSlug, sessionId, thread, getCurrentUserId(c))) {
+        await actor.messages.broadcastEvent(thread.parentSessionId, { type: 'threads_updated' })
+      }
+    }
     return c.json({ success: true, uuid: messageUuid, queued, credentialSource: credentialSource(delivery.provider) }, 201)
   } catch (error) {
     if (deliveryFailure(error)?.code === 'provider-not-attached') return new LlmProviderNotFoundError().toHttpResponse()
@@ -3143,6 +3153,7 @@ agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
       widgetRepairSlug: metadata?.widgetRepairSlug,
       forkedFromSessionId: metadata?.forkedFromSessionId,
       forkedFromSessionName: forkSource?.name,
+      thread: metadata?.thread,
       effort: metadata?.effort,
       speed: metadata?.speed,
       model: effective?.model ?? metadata?.model,
@@ -8314,6 +8325,7 @@ agents.route('/', mcpReauth)
 agents.route('/', agentMemoryRoutes)
 agents.route('/', agentAutoModelRoutes)
 agents.route('/', agentBrowserAccountRoutes)
+agents.route('/', sessionThreadRoutes)
 
 // POST /api/agents/:id/reauth-request/:requestId/dismiss - Give up on a parked
 // re-authentication card.

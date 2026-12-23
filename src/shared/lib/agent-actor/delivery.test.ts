@@ -24,6 +24,7 @@ vi.mock('@shared/lib/services/session-activity', () => ({
 import * as sessionService from '@shared/lib/services/session-service'
 import { startWithCreationSetup } from '@shared/lib/services/session-creation-setup'
 import { MessageNotAcceptedError } from '@shared/lib/container/message-dispatch-error'
+import { backgroundSettled } from '@shared/lib/background'
 import { automatedSender, type ContainerClient, type StreamMessage } from '@shared/lib/container/types'
 import { createSessionDelivery } from './delivery'
 import { AgentLocks } from './agent-locks'
@@ -387,6 +388,69 @@ describe('deliver', () => {
     expect(read.mock.calls.length).toBeGreaterThan(readsWhileFirstRuns)
     expect(send().mock.calls[1][3]).toMatchObject({ preserveRuntime: true })
     expect(send().mock.calls[1][3]?.sessionMetadata).toMatchObject({ model: 'model-b' })
+  })
+
+  describe('to a thread', () => {
+    const PARENT = 'parent-1'
+    const thread = { parentSessionId: PARENT, anchorMessageUuid: 'anchor-1' }
+    const joined = async () => (await metadata())?.thread?.agentJoined
+    beforeEach(async () => {
+      await sessionService.registerSession(store(), PARENT, 'Parent', {})
+      await sessionService.updateSessionMetadata(store(), SESSION, { thread })
+    })
+
+    it('joins the agent with the first message that goes for a turn, and tells the parent\'s viewers', async () => {
+      const parentEvents = live.collect(SLUG, PARENT).events
+
+      await delivery().deliver({ context: FROM_APP, sessionId: SESSION, content: '@Scout what would this cost?', uuid: 'm1' })
+      await backgroundSettled()
+      expect(await metadata()).toMatchObject({ thread: { ...thread, agentJoined: true }, model: 'model-a' })
+      expect(parentEvents).toContainEqual({ type: 'threads_updated' })
+    })
+
+    it('leaves the agent out of a people-only reply, which starts no turn, and tells the parent\'s viewers of the reply', async () => {
+      const parentEvents = live.collect(SLUG, PARENT).events
+
+      await delivery().deliver({ context: FROM_APP, sessionId: SESSION, content: 'Maya, can you cover Tuesday?', uuid: 'm1', options: { shouldQuery: false } })
+      await backgroundSettled()
+      expect(await joined()).toBeUndefined()
+      // Their thread list orders threads by activity, and no turn's end will follow.
+      expect(parentEvents).toEqual([{ type: 'threads_updated' }])
+    })
+
+    it('tells nobody of a people-only message in an ordinary session', async () => {
+      await sessionService.updateSessionMetadata(store(), SESSION, { thread: undefined })
+      const parentEvents = live.collect(SLUG, PARENT).events
+
+      await delivery().deliver({ context: FROM_APP, sessionId: SESSION, content: 'Maya, can you cover Tuesday?', uuid: 'm1', options: { shouldQuery: false } })
+      expect(parentEvents).toEqual([])
+    })
+
+    it('joins nobody when the container refuses the message', async () => {
+      send().mockRejectedValueOnce(new MessageNotAcceptedError('rejected', 'Session is busy'))
+
+      await delivery().deliver({ context: FROM_APP, sessionId: SESSION, content: 'hi', uuid: 'm1' }).catch(() => {})
+      expect(await joined()).toBeUndefined()
+    })
+
+    it('stores the join once: a later message writes nothing for it', async () => {
+      await delivery().deliver({ context: FROM_APP, sessionId: SESSION, content: 'first', uuid: 'm1' })
+      // The spy outlives the test that first installed it: only the second send's writes count.
+      const write = vi.spyOn(service, 'updateSessionMetadata')
+      write.mockClear()
+
+      await delivery().deliver({ context: FROM_APP, sessionId: SESSION, content: 'second', uuid: 'm2' })
+      expect(write).not.toHaveBeenCalled()
+      expect(await joined()).toBe(true)
+    })
+
+    it('never marks an ordinary session', async () => {
+      await sessionService.updateSessionMetadata(store(), SESSION, { thread: undefined })
+      const write = vi.spyOn(service, 'updateSessionMetadata')
+
+      await delivery().deliver({ context: FROM_APP, sessionId: SESSION, content: 'hi', uuid: 'm1' })
+      expect(write).not.toHaveBeenCalled()
+    })
   })
 
   it('promotes a hidden automation before the message goes', async () => {

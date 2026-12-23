@@ -25,6 +25,7 @@ import { modelContextWindowsSchema, subagentModelCatalogSchema } from './subagen
 import { knownPreloadToolsets } from './preload-toolsets';
 import { restoreSourceTimestamps } from './fork-timestamps';
 import { writeFileAtomic } from './atomic-file';
+import { appendUserEntry } from './transcript-append';
 
 interface SessionData {
   session: Session;
@@ -992,9 +993,10 @@ export class SessionManager extends EventEmitter {
    * Copy a session's transcript into a new session (Fork Session). Pure file
    * operation: the SDK writes `{newId}.jsonl` next to the source and we record
    * the new id so the first sendMessage resumes it through resumeSession. No
-   * process is started. Returns null for an unknown source.
+   * process is started. Returns null for an unknown source. With
+   * `upToMessageId`, the copy ends with that message.
    */
-  async forkSession(sourceId: string): Promise<string | null> {
+  async forkSession(sourceId: string, upToMessageId?: string): Promise<string | null> {
     const source = this.persistence.getSession(sourceId);
     if (!source) return null;
 
@@ -1007,7 +1009,7 @@ export class SessionManager extends EventEmitter {
 
     let newId: string;
     try {
-      ({ sessionId: newId } = await sdkForkSession(source.claudeSessionId, { dir: source.workingDirectory }));
+      ({ sessionId: newId } = await sdkForkSession(source.claudeSessionId, { dir: source.workingDirectory, upToMessageId }));
     } catch (error) {
       if (isSdkSessionNotFound(error)) return null;
       throw error;
@@ -1140,6 +1142,17 @@ export class SessionManager extends EventEmitter {
       persisted.webFetchProvider = options.webProviders.webFetchProvider;
     }
     this.persistence.updateSession(sessionId, persisted);
+
+    // One rule for who writes a message that asks nothing of the agent: a
+    // running CLI holds the transcript and writes it; with none running it is
+    // written here, with nothing awaited between the look and the write.
+    // Starting a CLI to write one line would make people wait on the agent to
+    // talk to each other.
+    if (options?.shouldQuery === false && !sessionData.process.holdsTranscript()) {
+      const { workingDirectory, claudeSessionId } = this.persistence.getSession(sessionId)!;
+      appendUserEntry(`${this.projectDir(workingDirectory)}/${claudeSessionId}.jsonl`, claudeSessionId, content, uuid);
+      return;
+    }
 
     // Send to Claude Code process (messages are stored via handleMessage)
     await sessionData.process.sendMessage(content, uuid, options);

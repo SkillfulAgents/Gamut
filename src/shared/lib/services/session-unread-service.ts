@@ -23,8 +23,8 @@
 import { db } from '@shared/lib/db'
 import { inList } from '@shared/lib/db/bound-parameters'
 import { changesOf } from '@shared/lib/db/batch'
-import { sessionUnreadMarks } from '@shared/lib/db/schema'
-import { and, eq } from 'drizzle-orm'
+import { messageAuthor, sessionUnreadMarks } from '@shared/lib/db/schema'
+import { and, eq, sql } from 'drizzle-orm'
 
 /**
  * Raise this user's mark. Idempotent: re-marking keeps the original timestamp
@@ -69,6 +69,34 @@ export async function clearSessionUnread(
       eq(sessionUnreadMarks.sessionId, sessionId),
       eq(sessionUnreadMarks.userId, userId),
     ))
+
+  return changesOf(result) > 0
+}
+
+/**
+ * Raise the mark on a thread for everyone else in it: the people who have
+ * written in the thread, and whoever wrote the message it is on. A reply
+ * written for people only starts no turn and raises no notification, so
+ * nothing else tells them there is something new. Each of them clears their
+ * own mark by opening the thread.
+ *
+ * One statement, from the authors' rows. Returns whether anyone was newly
+ * marked, so the caller can skip telling the thread list.
+ */
+export async function markThreadUnreadForOthers(
+  agentSlug: string,
+  threadId: string,
+  thread: { parentSessionId: string; anchorMessageUuid: string },
+  writerUserId: string,
+): Promise<boolean> {
+  const result = await db.insert(sessionUnreadMarks).select(sql`
+    select distinct ${threadId}, ${messageAuthor.userId}, ${agentSlug}, ${Date.now()}
+    from ${messageAuthor}
+    where ${messageAuthor.agentSlug} = ${agentSlug}
+      and ${messageAuthor.userId} is not null and ${messageAuthor.userId} <> ${writerUserId}
+      and (${messageAuthor.sessionId} = ${threadId}
+        or (${messageAuthor.sessionId} = ${thread.parentSessionId} and ${messageAuthor.id} = ${thread.anchorMessageUuid}))
+  `).onConflictDoNothing()
 
   return changesOf(result) > 0
 }

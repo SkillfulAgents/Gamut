@@ -44,6 +44,7 @@ import {
 } from '@shared/lib/utils/message-transform'
 import { isSyntheticPlaceholderMessage } from '@shared/lib/utils/synthetic-message'
 import { ForkOwnRows } from '@shared/lib/utils/fork-subagent-transcript'
+import { isForkCopiedRow, ThreadOwnRows } from '@shared/lib/utils/thread-transcript'
 import { findDeltaWindowStart } from '@shared/lib/messages-delta'
 import { background } from '@shared/lib/background'
 import {
@@ -528,6 +529,10 @@ function sessionOfEntry(
  *
  * Visibility is filtered BEFORE ordering and limit: a newer hidden
  * automation must never consume a mobile client's limit.
+ *
+ * A thread is never listed, whatever the options: it is reached through its
+ * parent ({@link listThreadSessions}), and a caller that walks this list (the
+ * sidebar, another agent, auto-delete) must not come across it on its own.
  */
 export async function listSessions(
   store: SessionStore,
@@ -539,6 +544,7 @@ export async function listSessions(
   for (const entry of await store.index.entries()) {
     const session = sessionOfEntry(store.slug, entry, now)
     if (session === 'orphaned') orphaned.push(entry.sessionId)
+    else if (entry.meta?.thread) continue
     else if (session && !(options?.excludeAutomated && isHiddenAutomatedSession(entry.meta))) sessions.push(session)
   }
   pruneOrphanedSessions(store, orphaned)
@@ -552,7 +558,8 @@ export async function listSessions(
  * whole index — one entry read plus one stat per requested id. The
  * badge/toolbar consumers ("notable sessions") only ever need a handful of
  * live/unread ids, and the stat gives them the transcript's real mtime.
- * Unknown ids (no transcript, no registration) are skipped.
+ * Unknown ids (no transcript, no registration) are skipped, and so is a
+ * thread, as in {@link listSessions}.
  */
 export async function listSessionsByIds(
   store: SessionStore,
@@ -568,6 +575,7 @@ export async function listSessionsByIds(
         if (!isSessionIdWellFormed(sessionId)) return null
         const entry = await store.index.entry(sessionId)
         const meta = entry?.meta ?? undefined
+        if (meta?.thread) return null
         if (options?.excludeAutomated && isHiddenAutomatedSession(meta)) return null
         let stat: Awaited<ReturnType<typeof store.files.stat>>
         try {
@@ -864,7 +872,7 @@ async function readTransformedTail(
   /** True replaces inline base64 images with refs (see session-media); the
    * default keeps them inline, which is what pre-`media=ref` clients expect. */
   media?: boolean,
-  forkRows?: ForkOwnRows,
+  forkRows?: OwnRows,
   maxBytes?: number
 ): Promise<{
   transformed: TransformedItem[]
@@ -1024,6 +1032,16 @@ interface PageWindowFound {
 
 type PageWindowScan = PageWindowFound | PageWindowNotFound
 
+/** The bytes every fork-copied row holds: a line without them is not parsed to find out. */
+const FORK_STAMP_NEEDLE = Buffer.from('"forkedFrom"')
+
+/** The rows of a transcript that are its own, for a reader that sees them in file order (`ForkOwnRows`, `ThreadOwnRows`). */
+interface OwnRows {
+  classify(entry: JsonlEntry): 'keep' | 'skip' | 'restart'
+  /** The first own row was reached: nothing before it is the transcript's own. */
+  ownStart: boolean
+}
+
 /** Smallest recorded line-start offset at or past the grace distance, so the
  * window end lands on a line boundary: any row BEGINNING inside the grace
  * region is included whole. undefined = grace reaches past the newest scanned
@@ -1112,6 +1130,8 @@ async function scanMessagesPageWindow(
      * `isPhantomCursor`), where the copy nearest EOF is the row the client
      * saw. Default: the deepest occurrence, the transform's canonical one. */
     anchor?: 'deepest' | 'shallowest'
+    /** A thread's transcript: the scan ends at the newest row copied from the parent. */
+    thread?: boolean
   }
 ): Promise<PageWindowScan> {
   const { limit, cursor, cursorOffset, byteBudget, signal } = opts
@@ -1187,6 +1207,8 @@ async function scanMessagesPageWindow(
   let boundaryCountedSinceAnchor = false
   // End of the newest line: the file's end as this scan saw it.
   let scanEnd: number | undefined
+  // A thread: the window's first row is the first one said in the thread.
+  let reachedOwnStart = false
 
   for await (const { line, offset } of lines) {
     // A seek's first line must be the cursor row (checked below).
@@ -1199,6 +1221,17 @@ async function scanMessagesPageWindow(
       break
     }
     scanEnd ??= offset + line.length + 1
+    if (opts.thread && line.includes(FORK_STAMP_NEEDLE) && isForkCopiedRow(parseJsonlLine<JsonlEntry>(line))) {
+      // Everything from here down was copied from the parent, which may be
+      // the whole of a long session: the thread shows none of it, so the
+      // scan stops instead of walking it. A window still being placed ends
+      // just above this row, at the thread's own first row.
+      if (mode === 'counting' || mode === 'extending') {
+        startOffset = offset + line.length + 1
+        reachedOwnStart = true
+      }
+      break
+    }
     lineOffsets?.push(offset)
 
     if (cursorNeedle && line.includes(cursorNeedle)) {
@@ -1350,7 +1383,7 @@ async function scanMessagesPageWindow(
     found: true,
     startOffset,
     endOffset,
-    reachedStart: startOffset === 0,
+    reachedStart: startOffset === 0 || reachedOwnStart,
     dropHead: deepestCountedIsGroup,
     readBytes: Math.max(0, (readEnd ?? startOffset) - startOffset),
     anchorOffset,
@@ -1370,7 +1403,7 @@ async function readEntriesRange(
   signal?: AbortSignal,
   media?: boolean,
   chunkBytes?: number,
-  forkRows?: ForkOwnRows
+  forkRows?: OwnRows
 ): Promise<{
   entries: (JsonlMessageEntry | JsonlSystemEntry)[]
   /** Line-start offset per uuid, oldest occurrence (the transform's dedupe
@@ -1437,6 +1470,8 @@ export interface MessagesPageOptions {
   byteBudget?: number
   /** `'ref'` replaces inline base64 images with media refs (see session-media). */
   media?: 'ref'
+  /** The session is a thread (its metadata says so): see {@link TranscriptFile.thread}. */
+  thread?: boolean
 }
 
 /** A transcript the page and delta readers read: a session's own, or one inside it. */
@@ -1446,10 +1481,21 @@ export interface TranscriptFile {
   label: string
   /** A subagent's transcript: when the subagent is a fork, it opens with rows it inherited. */
   subagent?: boolean
+  /**
+   * A thread's transcript: it opens with the rows copied from its parent
+   * session, which it does not show, and paging ends at the first of them.
+   * An ordinary forked session is not one: it shows its copied history.
+   */
+  thread?: boolean
 }
 
-function sessionTranscriptFile(store: SessionStore, sessionId: string): TranscriptFile {
-  return { path: transcriptPath(store, sessionId), label: `session ${sessionId}` }
+function sessionTranscriptFile(store: SessionStore, sessionId: string, thread?: boolean): TranscriptFile {
+  return { path: transcriptPath(store, sessionId), label: `session ${sessionId}`, thread }
+}
+
+/** What tells a transcript's own rows from the ones it opens with, when it opens with any. */
+function ownRowsOf(file: TranscriptFile): OwnRows | undefined {
+  return file.subagent ? new ForkOwnRows() : file.thread ? new ThreadOwnRows() : undefined
 }
 
 export async function getSessionMessagesPage(
@@ -1457,7 +1503,7 @@ export async function getSessionMessagesPage(
   sessionId: string,
   opts: MessagesPageOptions
 ): Promise<SessionMessagesPage> {
-  return getTranscriptMessagesPage(store, sessionTranscriptFile(store, sessionId), opts)
+  return getTranscriptMessagesPage(store, sessionTranscriptFile(store, sessionId, opts.thread), opts)
 }
 
 export async function getTranscriptMessagesPage(
@@ -1466,7 +1512,8 @@ export async function getTranscriptMessagesPage(
   opts: MessagesPageOptions
 ): Promise<SessionMessagesPage> {
   const jsonlPath = file.path
-  const forkRows = () => (file.subagent ? new ForkOwnRows() : undefined)
+  const forkRows = () => ownRowsOf(file)
+  const { thread } = file
   const { limit, signal } = opts
   const byteBudget = opts.byteBudget ?? MESSAGES_PAGE_BYTE_BUDGET
   // `uuid:offset` seeks to the row; a bare uuid scans from EOF as before.
@@ -1482,9 +1529,9 @@ export async function getTranscriptMessagesPage(
   let scan: PageWindowScan
   let entries: (JsonlMessageEntry | JsonlSystemEntry)[]
   let rowOffsets: Map<string, number>
-  let windowRows: ForkOwnRows | undefined
+  let windowRows: OwnRows | undefined
   try {
-    scan = await scanMessagesPageWindow(store, jsonlPath, { limit, cursor, cursorOffset, byteBudget, signal })
+    scan = await scanMessagesPageWindow(store, jsonlPath, { limit, cursor, cursorOffset, byteBudget, signal, thread })
     signal?.throwIfAborted()
     if (!scan.found && scan.stale) {
       // Deletion, retention or resync rewrote the transcript since the cursor
@@ -1495,7 +1542,7 @@ export async function getTranscriptMessagesPage(
         `in ${file.label}; falling back to the id scan`
       )
       cursorOffset = undefined
-      scan = await scanMessagesPageWindow(store, jsonlPath, { limit, cursor, byteBudget, signal })
+      scan = await scanMessagesPageWindow(store, jsonlPath, { limit, cursor, byteBudget, signal, thread })
       signal?.throwIfAborted()
     }
     if (!scan.found) {
@@ -1565,7 +1612,7 @@ export async function getTranscriptMessagesPage(
         `response in ${file.label}; paging from its newest copy`
       )
       try {
-        scan = await scanMessagesPageWindow(store, jsonlPath, { limit, cursor, byteBudget, signal, anchor: 'shallowest' })
+        scan = await scanMessagesPageWindow(store, jsonlPath, { limit, cursor, byteBudget, signal, anchor: 'shallowest', thread })
         signal?.throwIfAborted()
         if (!scan.found) return { messages: [], nextCursor: null }
         windowRows = forkRows()
@@ -1684,6 +1731,8 @@ export interface MessagesDeltaOptions {
   after: string
   signal?: AbortSignal
   media?: 'ref'
+  /** The session is a thread (its metadata says so): see {@link TranscriptFile.thread}. */
+  thread?: boolean
 }
 
 export async function getSessionMessagesDelta(
@@ -1691,7 +1740,7 @@ export async function getSessionMessagesDelta(
   sessionId: string,
   opts: MessagesDeltaOptions
 ): Promise<SessionMessagesDelta> {
-  return getTranscriptMessagesDelta(store, sessionTranscriptFile(store, sessionId), opts)
+  return getTranscriptMessagesDelta(store, sessionTranscriptFile(store, sessionId, opts.thread), opts)
 }
 
 export async function getTranscriptMessagesDelta(
@@ -1716,7 +1765,7 @@ export async function getTranscriptMessagesDelta(
       maxLines,
       signal,
       opts.media === 'ref',
-      file.subagent ? new ForkOwnRows() : undefined,
+      ownRowsOf(file),
       maxBytes
     )
     // Only the limit that ended the read can let more of the file in: many
@@ -2373,4 +2422,30 @@ export async function getSessionsByWebhookTrigger(
   webhookTriggerId: string
 ): Promise<SessionInfo[]> {
   return getSessionsByMetadata(store, 'webhookTriggerId', webhookTriggerId)
+}
+
+/** A thread as its parent lists it: the session, and the message it is about. */
+export interface ThreadSessionInfo extends SessionInfo {
+  anchorMessageUuid: string
+  /** See `SessionThread.agentJoined`. */
+  agentJoined: boolean
+}
+
+/**
+ * The threads of a session: the only listing that holds them. From the index,
+ * like every listing: no other session's entry is read, no transcript statted.
+ */
+export async function listThreadSessions(
+  store: SessionStore,
+  parentSessionId: string
+): Promise<ThreadSessionInfo[]> {
+  const threads: ThreadSessionInfo[] = []
+  const now = Date.now()
+  for (const entry of await store.index.entriesByMeta('thread.parentSessionId', parentSessionId)) {
+    const session = sessionOfEntry(store.slug, entry, now)
+    if (session && session !== 'orphaned' && entry.meta?.thread) {
+      threads.push({ ...session, anchorMessageUuid: entry.meta.thread.anchorMessageUuid, agentJoined: !!entry.meta.thread.agentJoined })
+    }
+  }
+  return threads
 }

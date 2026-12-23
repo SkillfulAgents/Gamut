@@ -56,6 +56,7 @@ const NOTHING_LIVE: { [K in keyof Methods]: (...args: Parameters<Methods[K]>) =>
   follow: async () => () => {},
   grantComputerUse: () => {},
   emit: () => {},
+  notifyThreadParent: () => {},
   subscribe: async () => {},
   attachReplaying: async () => {},
   unsubscribe: () => {},

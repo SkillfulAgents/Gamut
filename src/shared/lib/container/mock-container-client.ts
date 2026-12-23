@@ -3144,6 +3144,14 @@ West</textarea></label>
         }
       }
 
+      // The CLI records how each assistant message stopped, and a thread is
+      // forked at a message that ended its turn.
+      const message = entry.message as { content?: unknown; stop_reason?: unknown } | undefined
+      if (entry.type === 'assistant' && message && message.stop_reason === undefined) {
+        const callsTool = Array.isArray(message.content) && message.content.some((block: { type?: unknown }) => block?.type === 'tool_use')
+        message.stop_reason = callsTool ? 'tool_use' : 'end_turn'
+      }
+
       // Ensure uuid/parentUuid/sessionId so entries conform to JsonlMessageEntry
       if (!entry.uuid) entry.uuid = randomUUID()
       if (!('parentUuid' in entry)) entry.parentUuid = null
@@ -3958,7 +3966,7 @@ West</textarea></label>
    * SDK does (fresh uuids, parent chain remapped, `forkedFrom` backlink on
    * every line) and register a cold session so the fork is sendable.
    */
-  async forkSession(sessionId: string): Promise<{ id: string } | null> {
+  async forkSession(sessionId: string, upToMessageId?: string): Promise<{ id: string } | null> {
     const source = this.sessions.get(sessionId)
     if (!source) throw new ContainerNotFoundError('Session not found')
 
@@ -3969,6 +3977,12 @@ West</textarea></label>
       const parsed = mockJsonlLineSchema.safeParse(raw)
       return parsed.success ? [parsed.data] : []
     })
+    if (upToMessageId) {
+      const last = entries.findIndex((entry) => entry.uuid === upToMessageId)
+      // As the real container answers it: the SDK's "not found" reads as a session that is gone.
+      if (last === -1) throw new ContainerNotFoundError(`Message ${upToMessageId} not found in session ${sessionId}`)
+      entries.length = last + 1
+    }
     // Two passes, like the SDK: assign fresh ids, then rewrite parent links.
     const idMap = new Map<string, string>()
     for (const entry of entries) idMap.set(entry.uuid, randomUUID())

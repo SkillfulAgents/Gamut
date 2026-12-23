@@ -77,6 +77,14 @@ describe('DraftsStore', () => {
     expect(store.get('k')).toBeUndefined()
   })
 
+  it('keeps that a thread reply\'s suggested agent was removed, with no text beside it', () => {
+    const store = renderStore()
+    store.update('session:thread:p:a', { text: undefined, threadMentionDismissed: true })
+    expect(store.get('session:thread:p:a')).toEqual({ threadMentionDismissed: true })
+    store.update('session:thread:p:a', { threadMentionDismissed: undefined })
+    expect(store.get('session:thread:p:a')).toBeUndefined()
+  })
+
   it('does not keep an object URL, which its composer revokes, but keeps a preview the server serves', () => {
     const store = renderStore()
     const image = new File(['x'], 'a.png', { type: 'image/png' })

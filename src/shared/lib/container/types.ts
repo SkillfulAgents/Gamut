@@ -351,11 +351,13 @@ export interface ContainerClient {
   releaseSession(sessionId: string): Promise<boolean>
   // true once the container holds no process for the session, including one it never had.
   deleteSession(sessionId: string): Promise<boolean>
-  // Copy a session's transcript into a new session (Fork Session).
-  // null = the container predates the fork endpoint (plain 404). Throws
+  // Copy a session's transcript into a new session (Fork Session); with
+  // `upToMessageId`, only through that transcript line.
+  // null = the container predates the endpoint asked for (plain 404): a
+  // copy through one message never falls back to a full copy. Throws
   // ContainerNotFoundError when the session is gone (JSON 404). A running
   // source forks too: the copy holds the transcript as saved so far.
-  forkSession(sessionId: string): Promise<{ id: string } | null>
+  forkSession(sessionId: string, upToMessageId?: string): Promise<{ id: string } | null>
   // Ask the container to resume this session's CLI ahead of its next message
   // (it may have been evicted while idle). Best-effort and never throws:
   // false when the container predates the endpoint (plain 404), does not know

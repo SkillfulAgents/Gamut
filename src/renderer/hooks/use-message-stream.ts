@@ -1395,6 +1395,10 @@ function getOrCreateEventSource(
         // Refresh this chat's detail; the global stream handles the lists.
         void invalidateSnapshot(queryClient, ['session', sessionId])
       }
+      else if (data.type === 'threads_updated') {
+        // A thread of this session was created, renamed or deleted, got a reply, or changed what it is doing.
+        void queryClient.invalidateQueries({ queryKey: ['session-threads', sessionId] })
+      }
       else if (data.type === 'webhook_trigger_created' || data.type === 'webhook_trigger_updated' || data.type === 'webhook_trigger_cancelled') {
         const triggerAgentSlug = (data as { agentSlug?: string }).agentSlug
         if (triggerAgentSlug) {

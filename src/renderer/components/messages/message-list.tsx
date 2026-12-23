@@ -10,7 +10,7 @@ import {
   consumeDiscardedCommand,
   consumeThinkingBlocks,
 } from '@renderer/hooks/use-message-stream'
-import { isTurnStartingUserMessage, type PendingMessage } from './pending-message'
+import { carriesSend, isSentText, isStreamedTextPersisted, isTurnStartingUserMessage, type PendingMessage } from './pending-message'
 import { classifyUserMessage, classifyUserText } from './user-message-kinds'
 import { MessageItem, hasWorkflowCall } from './message-item'
 import { GhostMessageItem } from './ghost-message-item'
@@ -52,7 +52,6 @@ import {
 import { formatElapsed } from '@renderer/hooks/use-elapsed-timer'
 import type { ApiMessage, ApiCompactBoundary, ApiMemoryRecall, ApiInformational, ApiMonitorEvent } from '@shared/lib/types/api'
 import { isBlockingUserInputToolName } from '@shared/lib/tools/user-input-tools'
-import { parseSenderPrefix } from '@shared/lib/utils/sender-prefix'
 import { useMessageListScroll } from './use-message-list-scroll'
 import { ScrollToBottomButton } from './scroll-to-bottom-button'
 import { HtmlFormTargetProvider } from './html-block'
@@ -157,17 +156,6 @@ function DeliveredFiles({ files, agentSlug }: { files: DeliveredFile[]; agentSlu
 /** A user message the app sent in the user's name (the sign-in form's request): part of the work, not a turn of its own. */
 function foldsIntoWork(item: { type: string }): boolean {
   return item.type === 'user' && !!classifyUserMessage(item as ApiMessage).foldsIntoWork
-}
-
-/** The transcript entry is this send, or a turn the runtime merged it into. */
-function carriesSend(item: { id: string; mergedSendUuids?: string[] }, uuid: string): boolean {
-  return item.id === uuid || !!item.mergedSendUuids?.includes(uuid)
-}
-
-/** A transcript entry carries `sent` (trimmed) as typed, or behind the sender prefix a shared agent receives. */
-function isSentText(transcriptText: string | undefined, sent: string): boolean {
-  const text = transcriptText?.trim() ?? ''
-  return text === sent || parseSenderPrefix(text).cleanText.trim() === sent
 }
 
 interface MessageListProps {
@@ -470,32 +458,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
   }, [messages])
 
   // Check if streaming message is already in persisted messages (prevents double-render)
-  const isStreamingMessagePersisted = useMemo(() => {
-    if (!streamingMessage || !messages?.length) return false
-
-    // Find the last assistant message (backward scan; avoids copying and
-    // reversing the whole array on every streaming delta).
-    let lastAssistantMessage: ApiMessage | undefined
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].type === 'assistant') {
-        lastAssistantMessage = messages[i] as ApiMessage
-        break
-      }
-    }
-    if (!lastAssistantMessage) return false
-
-    // Check if the persisted message text contains the streaming content
-    const content = lastAssistantMessage.content as { text?: string } | undefined
-    const persistedText = content?.text?.trim() || ''
-    const streamingText = streamingMessage.trim()
-
-    // Both texts must be non-empty for comparison
-    if (!persistedText || !streamingText) return false
-
-    // If streaming text is a prefix of (or equal to) persisted text, it's already persisted
-    // Also check if persisted text starts with streaming text (streaming may be slightly behind)
-    return persistedText.startsWith(streamingText) || streamingText.startsWith(persistedText)
-  }, [messages, streamingMessage])
+  const isStreamingMessagePersisted = useMemo(() => isStreamedTextPersisted(messages, streamingMessage), [messages, streamingMessage])
 
   // Filter live thinking blocks to only those NOT yet carried by a persisted
   // message (mirrors unpersistedStreamingToolUses). Once the refetched assistant
