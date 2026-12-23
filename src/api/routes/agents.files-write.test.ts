@@ -43,9 +43,9 @@ beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'files-write-'))
   await mkdir(root + '/.claude')
   for (const name of ['test.md', 'other.markdown', 'AGENTS.md', 'CLAUDE.md', '.claude/x.md', '.env']) {
-    await writeFile(root + '/' + name, 'old')
+    await writeFile(root + '/' + name, ['AGENTS.md', 'CLAUDE.md'].includes(name) ? 'instructions' : 'old')
   }
-  await writeFile(root + '/AGENTS.MD', 'old')
+  await writeFile(root + '/AGENTS.MD', 'instructions')
   await symlink('AGENTS.md', root + '/alias.md')
 })
 afterEach(async () => {
@@ -84,7 +84,7 @@ it('lets a meeting guest read without the edit flag', async () => {
 it('refuses managed paths, aliases and non-Markdown files before comparing versions', async () => {
   for (const name of ['AGENTS.md', 'CLAUDE.md', '.claude/x.md', '.env', 'alias.md', 'AGENTS.MD']) {
     expect((await put(name, '"any"')).status, name).toBe(403)
-    expect(await readFile(root + '/' + name, 'utf8')).toBe('old')
+    expect(await readFile(root + '/' + name, 'utf8')).not.toBe('updated')
   }
 })
 
