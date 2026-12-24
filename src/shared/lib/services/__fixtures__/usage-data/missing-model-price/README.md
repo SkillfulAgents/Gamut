@@ -8,3 +8,8 @@ It retains only the runtime model ID, token counters, message identity, and the
 absence of `requestId`/`costUSD`. Prompts, responses, tool data, filesystem
 paths, account data, original identifiers, and original timestamps have been
 removed or replaced with synthetic values.
+
+Synthetic `parentUuid` links identify the repeated content blocks of each
+response. Their timestamps and UUIDs were replaced during sanitization.
+Without those links, CCUsage 20.1.4 treats the distinct timestamps as
+independent requests from a gateway that reused a message ID.

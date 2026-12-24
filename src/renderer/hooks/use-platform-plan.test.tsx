@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { renderHook, waitFor } from '@testing-library/react'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, renderHook, waitFor } from '@testing-library/react'
+import { focusManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createElement, type ReactNode } from 'react'
 
 import { PlatformBillingInfoSchema } from '@shared/lib/types/skillset-schema'
@@ -22,6 +22,7 @@ vi.mock('@renderer/hooks/use-platform-auth', () => ({ usePlatformAuthStatus: () 
 vi.mock('@renderer/lib/api', () => ({ apiFetch: () => state.fetchBilling() }))
 
 import { usePlatformPlan } from './use-platform-plan'
+import { useBillingInfo } from './use-billing-info'
 
 const OLD_BILLING = PlatformBillingInfoSchema.parse({
   configured: true,
@@ -65,6 +66,40 @@ beforeEach(() => {
 })
 
 describe('a billing read', () => {
+  it('refreshes live balances on view and each minute, and stops after leaving Usage', async () => {
+    vi.useFakeTimers()
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    try {
+      state.fetchBilling.mockResolvedValue(response(OLD_BILLING))
+      const cached = renderHook(() => useBillingInfo(true), { wrapper: wrapper(client) })
+      await act(() => vi.advanceTimersByTimeAsync(10))
+      expect(state.fetchBilling).toHaveBeenCalledOnce()
+      const usage = renderHook(() => useBillingInfo(true, { live: true }), { wrapper: wrapper(client) })
+      await act(() => vi.advanceTimersByTimeAsync(10))
+      expect(state.fetchBilling).toHaveBeenCalledTimes(2)
+      await act(() => vi.advanceTimersByTimeAsync(60_000))
+      expect(state.fetchBilling).toHaveBeenCalledTimes(3)
+      focusManager.setFocused(false)
+      await act(() => vi.advanceTimersByTimeAsync(60_000))
+      expect(state.fetchBilling).toHaveBeenCalledTimes(3)
+      focusManager.setFocused(true)
+      await act(() => vi.advanceTimersByTimeAsync(10))
+      expect(state.fetchBilling).toHaveBeenCalledTimes(4)
+      window.dispatchEvent(new Event('focus'))
+      await act(() => vi.advanceTimersByTimeAsync(10))
+      expect(state.fetchBilling).toHaveBeenCalledTimes(5)
+      usage.unmount()
+      window.dispatchEvent(new Event('focus'))
+      await act(() => vi.advanceTimersByTimeAsync(60_000))
+      expect(state.fetchBilling).toHaveBeenCalledTimes(5)
+      cached.unmount()
+    } finally {
+      client.clear()
+      focusManager.setFocused(undefined)
+      vi.useRealTimers()
+    }
+  })
+
   it('has the pickers read model availability again, since the server replaced its cached policy', async () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const availabilityKey = ['provider-model-availability', 'connection_1', null]

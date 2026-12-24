@@ -1,5 +1,5 @@
 import { randomUUID, createHash } from 'node:crypto'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { WorkspaceFileError } from '@shared/lib/agent-actor/workspace-path'
 
 import type { DriveRequest } from './google-drive-client'
@@ -14,7 +14,7 @@ const { request, upload, requireAccount, TooLarge } = vi.hoisted(() => ({
 vi.mock('./google-drive-client', () => ({ driveRequest: request, driveUpload: upload, withGoogleDriveAccount: async (_id: string, run: (account: unknown) => unknown) => run(await requireAccount()), requireGoogleDriveAccount: requireAccount, DriveExportTooLargeError: TooLarge }))
 let exportCache: GoogleDriveExportCache
 vi.mock('./google-drive-export-cache', async importOriginal => ({ ...await importOriginal<object>(), get googleDriveExportCache() { return exportCache } }))
-import { GoogleDriveMountableVolume, googleDriveChangedDownloads, googleDriveHealthCache, googleDriveListingCache, googleDriveRecentListings, googleDriveRootChecks, prepareGoogleDriveVolume } from './google-drive-mountable-volume'
+import { GoogleDriveMountableVolume, googleDriveHealthCache, googleDriveListingCache, googleDriveRecentListings, googleDriveRootChecks, prepareGoogleDriveVolume } from './google-drive-mountable-volume'
 import { GoogleDriveExportCache } from './google-drive-export-cache'
 import { DRIVE_FILE_FIELDS } from './google-drive-schema'
 
@@ -71,7 +71,6 @@ beforeEach(() => {
   googleDriveListingCache.invalidate('account')
   googleDriveRootChecks.clear()
   googleDriveRecentListings.clear()
-  googleDriveChangedDownloads.clear()
   exportCache = new GoogleDriveExportCache()
   requireAccount.mockResolvedValue({})
   upload.mockImplementation(async (_account, session: { path: string; json: { name?: string; parents?: string[] } }, _body, options?: { publish?: (send: () => Promise<unknown>) => Promise<unknown> }) => {
@@ -101,11 +100,15 @@ describe('Google Drive filesystem', () => {
     expect(calls()).toContain('PATCH drive/v3/files/n')
   })
 
-  it('refuses at once a file the account proxy changed on download, at any length, and leaves a size changed in Drive to the retry', async () => {
+  it('refuses changed download bytes and retries the same file version after the cooldown', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    onTestFinished(() => { vi.useRealTimers() })
+    const rejectedAt = Date.now()
     const md5 = (text: string) => createHash('md5').update(text).digest('hex')
+    const originalIds = '{"id":12345678901234567891}'
     serve({ folders: { root1: [
       blob('j', 'package.json', 28, { mimeType: 'application/json' }),
-      blob('b', 'ids.json', 27, { mimeType: 'application/json', md5Checksum: md5('{"id":12345678901234567891}') }),
+      blob('b', 'ids.json', 27, { mimeType: 'application/json', md5Checksum: md5(originalIds) }),
       blob('t', 'notes.txt', 11, { md5Checksum: md5('hello world') }),
     ] } })
     const served = request.getMockImplementation()
@@ -127,7 +130,14 @@ describe('Google Drive filesystem', () => {
     const downloads = () => request.mock.calls.filter(([, req]) => req.query?.alt === 'media').length
     await expect(volume().read('package.json')).rejects.toMatchObject({ code: 'not-accessible' })
     expect(downloads()).toBe(3)
-    googleDriveChangedDownloads.clear()
+    bodies.b = originalIds
+    vi.setSystemTime(rejectedAt + 29_999)
+    await expect(volume().read('ids.json')).rejects.toMatchObject({ code: 'not-accessible' })
+    expect(downloads()).toBe(3)
+    vi.setSystemTime(rejectedAt + 30_000)
+    const recovered = await volume().read('ids.json')
+    expect(await new Response(await recovered.stream({ start: 0, end: 26 })).text()).toBe(originalIds)
+    // A file whose size changed in Drive instead reports a range mismatch.
     total = 7
     await expect((await volume().read('package.json')).stream({ start: 0, end: 27 })).rejects.toThrow('unexpected byte range')
   })

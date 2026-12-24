@@ -148,6 +148,31 @@ export const userVoiceSettingsWriteSchema = z.object({
 })
 export type UserVoiceSettingsWrite = NonNullable<z.infer<typeof userVoiceSettingsWriteSchema>['voice']>
 
+/**
+ * Whether `timezone` is a zone name this runtime can tell the time in. `Intl`
+ * throws a RangeError for a name it does not know. It also accepts a bare
+ * offset such as "+01:00", which is not a name: a container reads an offset in
+ * `TZ` as an unknown zone and falls back to UTC.
+ */
+function isTimezoneNameTheRuntimeAccepts(timezone: string): boolean {
+  if (timezone.startsWith('+') || timezone.startsWith('-')) return false
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: timezone })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * What a browser reports to `POST /api/user-settings/browser-timezone`: the
+ * zone it runs in. It becomes an agent container's `TZ`, so it has to be one
+ * this runtime knows.
+ */
+export const browserTimezoneReportSchema = z.object({
+  timezone: z.string().min(1).refine(isTimezoneNameTheRuntimeAccepts, 'Unknown time zone'),
+})
+
 export const userSettingsSchema = z.object({
   theme: z.enum(['system', 'light', 'dark']).default('system'),
   avatarAddonsEnabled: z.boolean().default(true),
@@ -163,6 +188,11 @@ export const userSettingsSchema = z.object({
   allowPrereleaseUpdates: z.boolean().default(false),
   autoCheckUpdates: z.boolean().default(true),
   timezone: z.string().optional(),
+  // Whether the zone above is settled: the person's browser has reported its
+  // zone once (`initializeTimezoneFromBrowser`), or the person chose one in
+  // Settings. False, and absent in a document stored before this flag, means
+  // the zone may still be this server's own, which nobody picked.
+  timezoneInitialized: z.boolean().default(false),
   agentOrder: z.array(z.string()).optional(),
   // Left-nav folders. A per-user projection over the shared agent list, like
   // agentOrder — filing a shared agent never moves it for anyone else. Array
@@ -227,6 +257,9 @@ export const userSettingsSchema = z.object({
   // slug or dashboard key). Unhidden from the home options menu beside New Agent.
   // Absent/empty = every card shown.
   hiddenHomeCards: z.array(z.string()).optional(),
+  // Connected accounts the user was already asked to set permissions for when
+  // handing them to an agent. Absent/empty = none asked yet.
+  accountSetupAsked: z.array(z.string()).optional(),
   defaultApiPolicy: z.enum(['allow', 'review', 'block']).default('review'),
   defaultMcpPolicy: z.enum(['allow', 'review', 'block']).default('review'),
   keepAwakeEnabled: z.boolean().default(false),
@@ -405,6 +438,9 @@ function mergeSettings(current: UserSettingsData, partial: UserSettingsWrite, vo
   return userSettingsSchema.parse({
     ...current,
     ...partial,
+    // A zone that is written is settled, so a browser's report that arrives
+    // after the person chose one in Settings cannot replace it.
+    ...(partial.timezone !== undefined ? { timezoneInitialized: true } : {}),
     notifications: partial.notifications
       ? { ...current.notifications, ...partial.notifications }
       : current.notifications,
@@ -416,6 +452,14 @@ function mergeSettings(current: UserSettingsData, partial: UserSettingsWrite, vo
 }
 
 const MAX_UPDATE_ATTEMPTS = 5
+
+/**
+ * A write to the stored document: the fields to merge in, or a function of the
+ * document as it is read that returns them, or null to leave it as it is. The
+ * function may run more than once, on each attempt's read, so it decides from
+ * the same document its write is checked against.
+ */
+type UserSettingsChange = UserSettingsWrite | ((current: UserSettingsData) => UserSettingsWrite | null)
 
 /**
  * Update user settings with a partial update: merge into the stored document,
@@ -431,6 +475,42 @@ export function updateUserSettings(
 }
 
 /**
+ * Settle a person's time zone from the zone their browser runs in, once, and
+ * answer their settings as they are afterwards.
+ *
+ * A first read saves this server's own zone ({@link getDefaultUserSettings}),
+ * which on Cloud is UTC and nobody's choice. `timezoneInitialized` records that
+ * this has been put right, so it happens once per person: the first report
+ * saves the browser's zone and sets the flag, also when the two zones are the
+ * same, and every later one (a reload, a second device, a trip) changes
+ * nothing. Choosing a zone in Settings sets the flag too
+ * ({@link mergeSettings}), so a report cannot replace a choice.
+ *
+ * A document stored before the flag existed does not say where its zone came
+ * from, so for it the zone's value has to: one that is absent or equal to this
+ * server's is taken as never chosen and replaced, and any other is kept. The
+ * flag is set either way, so that guess is made once. A document created since
+ * needs no guess and takes the same path: its zone is the server's.
+ *
+ * The decision is made on the document the write is checked against, so it
+ * cannot overwrite a zone the person picks at the same moment.
+ */
+export function initializeTimezoneFromBrowser(
+  userId: string,
+  browserTimezone: string
+): Promise<UserSettingsData> {
+  return serializeByKey(`user-settings:${userId}`, () =>
+    compareAndSetUserSettings(userId, (current) => {
+      if (current.timezoneInitialized) return null
+      const zoneWasNeverChosen = !current.timezone || current.timezone === detectSystemTimezone()
+      return zoneWasNeverChosen
+        ? { timezone: browserTimezone, timezoneInitialized: true }
+        : { timezoneInitialized: true }
+    })
+  )
+}
+
+/**
  * The read and the write are separate statements, so a second writer could
  * read the same document and overwrite the first writer's merge. The write
  * therefore replaces the document only if it is still the one that was read
@@ -439,9 +519,10 @@ export function updateUserSettings(
  */
 async function compareAndSetUserSettings(
   userId: string,
-  partial: UserSettingsWrite
+  change: UserSettingsChange
 ): Promise<UserSettingsData> {
-  const voice = partial.voice?.ttsVoice !== undefined ? (await getSettings()).voice : undefined
+  const voice =
+    typeof change !== 'function' && change.voice?.ttsVoice !== undefined ? (await getSettings()).voice : undefined
   for (let attempt = 0; attempt < MAX_UPDATE_ATTEMPTS; attempt++) {
     const row = await db
       .select({ settings: userSettings.settings })
@@ -449,6 +530,8 @@ async function compareAndSetUserSettings(
       .where(eq(userSettings.userId, userId))
       .get()
     const current = (row && parseStoredSettings(row.settings)) ?? (await initialUserSettings(userId))
+    const partial = typeof change === 'function' ? change(current) : change
+    if (partial === null) return current
     const validated = mergeSettings(current, partial, voice)
     const json = JSON.stringify(validated)
     const now = new Date()

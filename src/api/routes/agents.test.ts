@@ -1,5 +1,9 @@
 vi.mock('@shared/lib/agent-actor/db-session-index-storage', async () =>
   (await import('@shared/lib/agent-actor/testing/in-memory-session-index-storage')).inMemorySessionIndexModule())
+vi.mock('@shared/lib/analytics/server-analytics', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@shared/lib/analytics/server-analytics')>()),
+  trackServerEvent: vi.fn(),
+}))
 vi.mock('@shared/lib/services/agent-members-service', () => ({
   notifyAgentMembersChanged: (...args: unknown[]) => mockNotifyAgentMembersChanged(...args),
   listAgentMembers: vi.fn(() => []),
@@ -9,6 +13,7 @@ vi.mock('@shared/lib/services/agent-members-service', () => ({
   removeMember: (...args: unknown[]) => mockRemoveMember(...args),
 }))
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished, type MockInstance } from 'vitest'
+import { trackServerEvent } from '@shared/lib/analytics/server-analytics'
 
 // The last-owner guards live in agent-members-service (real-database tests
 // there); the routes only map its outcome to a status and a message.
@@ -898,10 +903,14 @@ vi.mock('@shared/lib/utils/file-storage', async (importOriginal) => ({
 }))
 
 const mockStoreUploadChunk = vi.fn()
-/** The coordinator's part once the last chunk is committed: hands `finish` the upload, here a file at `filePath`. */
-function assembleTo(filePath: string, size = 10, toFile = vi.fn(async () => filePath)) {
+/** An upload of `size` bytes, as the coordinator hands it to `finish`. */
+function assembledUpload(size = 10) {
+  return { size, stream: () => new Blob(['final chunk']).stream(), readRange: vi.fn() }
+}
+/** The coordinator's part once the last chunk is committed: hands `finish` the upload. */
+function assembleTo(assembled = assembledUpload()) {
   return async (_input: unknown, finish: (assembled: unknown) => Promise<unknown>) => (
-    { status: 'finished', result: await finish({ size, stream: () => new Blob(['final chunk']).stream(), toFile }) }
+    { status: 'finished', result: await finish(assembled) }
   )
 }
 vi.mock('@shared/lib/utils/chunked-upload', () => {
@@ -968,7 +977,7 @@ import type { ApiAgent } from '@shared/lib/types/api'
 import { getAgent, getAgentRecord, getAgentWithListing, getAgentWithStatus, listAgentsToList, listAgentsWithStatus, updateAgentAvatar } from '@shared/lib/services/agent-service'
 import { countMembersWithMinRole, countOtherMembers, listAgentMembers } from '@shared/lib/services/agent-members-service'
 import { loginFillAccountSchema } from '../../../agent-container/src/login-schema'
-import { attachMount, canRemoveMount, getMounts, removeMount, resolveMountPath } from '@shared/lib/services/mount-service'
+import { addMount, attachMount, canRemoveMount, getMounts, removeMount, resolveMountPath } from '@shared/lib/services/mount-service'
 import { notificationManager } from '@shared/lib/notifications/notification-manager'
 import { appendMentions } from '@shared/lib/utils/mentions'
 import { appendComputerUseNote } from '@shared/lib/utils/computer-use-note'
@@ -1025,6 +1034,9 @@ import { runtimeCapabilities } from '@shared/lib/facts/capabilities'
 import { osOf } from '@shared/lib/facts/facts-schema'
 import { declareServerCapabilities } from '@shared/lib/facts/server-facts'
 import { workspaceFilesGoByPath } from '@shared/lib/workspace-confinement/testing'
+import { IMPORT_ANSWER_WITHIN_MS } from './agent-import-job'
+import { appState } from '@shared/lib/app-state'
+import { runWithBackground } from '@shared/lib/background'
 
 // This file watches or replaces Node's `fs`, which the native workspace calls do not go through.
 workspaceFilesGoByPath()
@@ -1601,6 +1613,7 @@ describe('session usage — GET /:id/sessions/:sessionId/usage', () => {
     expect(mockLoadSessionUsageTotals).toHaveBeenCalledWith({
       files: expect.anything(),
       transcript: '.claude/projects/-workspace/session-1.jsonl',
+      loadForkMetadata: expect.any(Function),
     })
   })
 
@@ -2463,6 +2476,130 @@ describe('POST /api/agents/import-template', () => {
     }))
     expect(getAgentTemplatePrompt).toHaveBeenCalledWith('imported-agent')
   })
+
+  describe('with an import id', () => {
+    let importId: string
+
+    beforeEach(() => {
+      importId = crypto.randomUUID()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+    })
+    afterEach(() => { vi.useRealTimers() })
+
+    /** An import that runs until the test finishes it. */
+    function holdImport() {
+      let finish!: () => void
+      vi.mocked(importAgentFromTemplate).mockImplementation(() => new Promise((resolve) => {
+        finish = () => resolve({ slug: 'imported-agent', name: 'Imported Agent' } as any)
+      }))
+      return { finish: () => finish() }
+    }
+
+    /** Sends the import and lets time pass, up to `maxMs`, until it is answered. */
+    async function sendImport(maxMs = 10 * IMPORT_ANSWER_WITHIN_MS) {
+      const form = buildImportForm('full')
+      form.append('importId', importId)
+      let res: Response | undefined
+      const answer = postFormData(app, '/api/agents/import-template', form).then((r) => { res = r })
+      for (let passed = 0; passed < maxMs && !res; passed += 1_000) await vi.advanceTimersByTimeAsync(1_000)
+      await answer
+      return res!
+    }
+
+    const poll = async () => await app.request(`http://localhost/api/agents/import-template/${importId}`)
+
+    it('answers 202 for a long import, then serves the result', async () => {
+      const held = holdImport()
+      expect((await sendImport()).status).toBe(202)
+      expect((await poll()).status).toBe(202)
+
+      held.finish()
+      await vi.advanceTimersByTimeAsync(0)
+      const finished = await poll()
+      expect(finished.status).toBe(201)
+      await expect(finished.json()).resolves.toEqual(expect.objectContaining({ slug: 'imported-agent' }))
+    })
+
+    it('runs one import when the 202 is lost and the client sends the file again', async () => {
+      const held = holdImport()
+      await sendImport() // The client never sees this answer.
+
+      const whileRunning = await sendImport()
+      expect(whileRunning.status).toBe(202)
+      await expect(whileRunning.json()).resolves.toEqual({ status: 'importing', importId })
+
+      held.finish()
+      await vi.advanceTimersByTimeAsync(0)
+      const afterwards = await sendImport()
+      expect(afterwards.status).toBe(201)
+      await expect(afterwards.json()).resolves.toEqual(expect.objectContaining({ slug: 'imported-agent' }))
+      expect(importAgentFromTemplate).toHaveBeenCalledTimes(1)
+    })
+
+    it('runs one import when two requests claim the id at once', async () => {
+      const held = holdImport()
+      const answers = Promise.all([sendImport(), sendImport()])
+      await expect(answers.then((all) => all.map((res) => res.status))).resolves.toEqual([202, 202])
+      held.finish()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(importAgentFromTemplate).toHaveBeenCalledTimes(1)
+    })
+
+    it('waits for the import when the runtime cuts work off after the response', async () => {
+      vi.mocked(importAgentFromTemplate).mockImplementation(() => new Promise((resolve) => {
+        setTimeout(() => resolve({ slug: 'imported-agent', name: 'Imported Agent' } as any), 70_000)
+      }))
+      const res = await runWithBackground({ waitUntil: () => {} }, () => sendImport())
+      expect(res.status).toBe(201)
+    })
+
+    it('still counts as running after minutes', async () => {
+      const held = holdImport()
+      await sendImport()
+      await vi.advanceTimersByTimeAsync(10 * 60_000)
+      expect((await poll()).status).toBe(202)
+      held.finish()
+      await vi.advanceTimersByTimeAsync(0)
+      expect((await poll()).status).toBe(201)
+    })
+
+    it('stores the result again when a write fails', async () => {
+      const held = holdImport()
+      await sendImport()
+      const set = vi.spyOn(appState(), 'set').mockRejectedValueOnce(new Error('storage blip'))
+      onTestFinished(() => { set.mockRestore() })
+      held.finish()
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect((await poll()).status).toBe(201)
+      expect(importAgentFromTemplate).toHaveBeenCalledTimes(1)
+    })
+
+    it('says the outcome is unknown when the result cannot be stored', async () => {
+      const held = holdImport()
+      await sendImport()
+      const set = vi.spyOn(appState(), 'set')
+      onTestFinished(() => { set.mockRestore() })
+      for (let write = 0; write < 4; write++) set.mockRejectedValueOnce(new Error('storage down'))
+      held.finish()
+      await vi.advanceTimersByTimeAsync(5_000)
+      const res = await poll()
+      expect(res.status).toBe(500)
+      await expect(res.json()).resolves.toEqual({ error: expect.stringContaining('its result is unknown') })
+    })
+  })
+
+  it('refuses an import id that is not a UUID', async () => {
+    const form = buildImportForm('full')
+    form.append('importId', '../x')
+    expect((await postFormData(app, '/api/agents/import-template', form)).status).toBe(400)
+    expect(importAgentFromTemplate).not.toHaveBeenCalled()
+  })
+
+  it('answers an unknown import id with 404', async () => {
+    const res = await app.request('http://localhost/api/agents/import-template/22222222-2222-4222-8222-222222222222')
+
+    expect(res.status).toBe(404)
+  })
 })
 
 // ============================================================================
@@ -2543,8 +2680,8 @@ describe('POST /api/agents/import-template (chunked)', () => {
   })
 
   it('assembles and processes on final chunk', async () => {
-    const assembledPath = '/mock/tmp/uploads/22222222-2222-2222-2222-222222222222.assembled'
-    mockStoreUploadChunk.mockImplementation(assembleTo(assembledPath))
+    const assembled = assembledUpload()
+    mockStoreUploadChunk.mockImplementation(assembleTo(assembled))
 
     const form = buildChunkForm({
       chunk: 'data-part-1',
@@ -2559,17 +2696,31 @@ describe('POST /api/agents/import-template (chunked)', () => {
 
     const body = await res.json()
     expect(body.slug).toBe('imported-agent')
-    // The assembled upload is imported straight from disk, not read into memory.
+    // The ZIP is read by range from the stored chunks, never whole in memory or on disk.
     expect(importAgentFromTemplate).toHaveBeenCalledWith(
-      { filePath: assembledPath },
+      assembled,
       undefined,
       'full',
     )
   })
 
+  it('imports the stored chunks only once when a retry reuses the import id', async () => {
+    const importId = crypto.randomUUID()
+    const first = assembledUpload()
+    mockStoreUploadChunk.mockImplementationOnce(assembleTo(first)).mockImplementationOnce(assembleTo())
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const form = buildChunkForm({ chunk: 'last', uploadId: crypto.randomUUID(), chunkIndex: 1, totalChunks: 2, mode: 'full' })
+      form.append('importId', importId)
+      const res = await postFormData(app, '/api/agents/import-template', form)
+      expect(res.status).toBe(201)
+      expect(await res.json()).toMatchObject({ slug: 'imported-agent' })
+    }
+    expect(importAgentFromTemplate).toHaveBeenCalledExactlyOnceWith(first, undefined, 'full')
+  })
+
   it('passes name override on final chunk', async () => {
-    const assembledPath = '/mock/tmp/uploads/33333333-3333-3333-3333-333333333333.assembled'
-    mockStoreUploadChunk.mockImplementation(assembleTo(assembledPath))
+    const assembled = assembledUpload()
+    mockStoreUploadChunk.mockImplementation(assembleTo(assembled))
 
     const form = buildChunkForm({
       chunk: 'zipdata',
@@ -2583,7 +2734,7 @@ describe('POST /api/agents/import-template (chunked)', () => {
     const res = await postFormData(app, '/api/agents/import-template', form)
     expect(res.status).toBe(201)
     expect(importAgentFromTemplate).toHaveBeenCalledWith(
-      { filePath: assembledPath },
+      assembled,
       'My Agent',
       'template',
     )
@@ -2660,9 +2811,8 @@ describe('POST /api/agents/import-template (chunked)', () => {
 
   it('rejects when assembled compressed size exceeds limit', async () => {
     const uploadId = '77777777-7777-7777-7777-777777777777'
-    const assembledPath = `/mock/tmp/uploads/${uploadId}.assembled`
     const MAX = 500 * 1024 * 1024
-    mockStoreUploadChunk.mockImplementation(assembleTo(assembledPath, MAX + 1))
+    mockStoreUploadChunk.mockImplementation(assembleTo(assembledUpload(MAX + 1)))
 
     const form = buildChunkForm({
       chunk: 'data',
@@ -2689,7 +2839,7 @@ describe('POST /api/agents/import-template (chunked)', () => {
   })
 
   it('answers a failed import with its own message', async () => {
-    mockStoreUploadChunk.mockImplementation(assembleTo('/mock/tmp/uploads/x'))
+    mockStoreUploadChunk.mockImplementation(assembleTo())
     vi.mocked(importAgentFromTemplate).mockRejectedValueOnce(new Error('not a template'))
 
     const form = buildChunkForm({ chunk: 'data', uploadId: '99999999-9999-9999-9999-999999999999', chunkIndex: 0, totalChunks: 1 })
@@ -2700,7 +2850,7 @@ describe('POST /api/agents/import-template (chunked)', () => {
   })
 
   it('says the result is unknown when a step after the import fails', async () => {
-    mockStoreUploadChunk.mockImplementation(assembleTo('/mock/tmp/uploads/x'))
+    mockStoreUploadChunk.mockImplementation(assembleTo())
     vi.mocked(hasOnboardingSkill).mockRejectedValueOnce(new Error('workspace went away'))
 
     const form = buildChunkForm({ chunk: 'data', uploadId: '99999999-9999-9999-9999-999999999999', chunkIndex: 0, totalChunks: 1 })
@@ -4882,9 +5032,8 @@ describe('file upload with relativePath — POST /:id/upload-file', () => {
     }
   })
 
-  it('streams the chunked upload into the workspace, without asking for a file', async () => {
-    const toFile = vi.fn(async () => '/mock/never')
-    mockStoreUploadChunk.mockImplementation(assembleTo('/mock/never', 11, toFile))
+  it('streams the chunked upload into the workspace', async () => {
+    mockStoreUploadChunk.mockImplementation(assembleTo(assembledUpload(11)))
     mockFsStat.mockResolvedValue({ isFile: () => true, isDirectory: () => false, size: 11 })
 
     const form = new FormData()
@@ -4902,7 +5051,6 @@ describe('file upload with relativePath — POST /:id/upload-file', () => {
     expect(body.size).toBe(11)
     expect(body.path).toMatch(/^\/workspace\/uploads\/report/)
     expect(vi.mocked(writeFileAtomicStream)).toHaveBeenCalledWith(expect.stringContaining('/mock/workspace/uploads/report'), expect.anything(), expect.anything())
-    expect(toFile).not.toHaveBeenCalled()
     expect(mockFsRename).not.toHaveBeenCalled()
     expect(mockStoreUploadChunk).toHaveBeenCalledWith({
       ownerId: 'test-user-id',
@@ -4987,7 +5135,7 @@ describe('file upload with relativePath — POST /:id/upload-file', () => {
   it('puts a chunked file where a relativePath sent after the chunk says', async () => {
     mockStoreUploadChunk.mockImplementation(async (input: { chunk: { stream: ReadableStream<Uint8Array> } }, finish: (assembled: unknown) => Promise<unknown>) => {
       await new Response(input.chunk.stream).arrayBuffer()
-      return { status: 'finished', result: await finish({ size: 5, stream: () => new Blob(['final']).stream(), toFile: vi.fn() }) }
+      return { status: 'finished', result: await finish({ size: 5, stream: () => new Blob(['final']).stream(), readRange: vi.fn() }) }
     })
     mockFsStat.mockResolvedValue({ isFile: () => true, isDirectory: () => false, size: 5 })
     const form = new FormData()
@@ -5021,7 +5169,7 @@ describe('file upload with relativePath — POST /:id/upload-file', () => {
   })
 
   it('answers a plain failure when the write into the workspace fails', async () => {
-    mockStoreUploadChunk.mockImplementation(assembleTo('/mock/never', 11))
+    mockStoreUploadChunk.mockImplementation(assembleTo(assembledUpload(11)))
     vi.mocked(writeFileAtomicStream).mockRejectedValueOnce(new Error('disk full'))
 
     const res = await postFormData(app, '/api/agents/test-agent/upload-file', chunkForm())
@@ -5160,6 +5308,9 @@ describe('folder upload — POST /:id/upload-folder', () => {
 // Message Author Attribution Tests
 // ============================================================================
 
+/** The context an app message carries to the container. */
+const fromApp = expect.objectContaining({ channel: 'ui', session_trigger: 'user', sender: expect.objectContaining({ type: 'human' }) })
+
 describe('message author attribution — POST /:id/sessions/:sessionId/messages', () => {
   let app: ReturnType<typeof createApp>
   const URL = '/api/agents/test-agent/sessions/sess-1/messages'
@@ -5176,7 +5327,7 @@ describe('message author attribution — POST /:id/sessions/:sessionId/messages'
   // What the route hands the container client besides the runtime options:
   // the metadata it read (none here) and the fields it is about to store.
   const sent = (options: Record<string, unknown> = {}, metadataUpdates: Record<string, unknown> = {}) =>
-    ({ ...options, sessionMetadata: null, metadataUpdates })
+    ({ ...options, messageContext: fromApp, sessionMetadata: null, metadataUpdates })
 
   it('generates a server uuid, returns it, and skips messageAuthor in non-auth mode', async () => {
     mockIsAuthMode.mockReturnValue(false)
@@ -5230,7 +5381,11 @@ describe('message author attribution — POST /:id/sessions/:sessionId/messages'
     expect(typeof insertedValues.id).toBe('string')
 
     // sendMessage and the response both carry the same server uuid
-    expect(mockSendMessage).toHaveBeenCalledWith('sess-1', 'hello from user', insertedValues.id, sent({}, { alertDeviceId: null }))
+    // The container is told who sent it, with their role on the agent, and where.
+    expect(mockSendMessage).toHaveBeenCalledWith('sess-1', 'hello from user', insertedValues.id, {
+      ...sent({}, { alertDeviceId: null }),
+      messageContext: { channel: 'ui', session_trigger: 'user', sender: { type: 'human', id: 'test-user-id', name: 'Test User', role: 'owner' } },
+    })
     const body = await res.json()
     expect(body.uuid).toBe(insertedValues.id)
   })
@@ -5262,7 +5417,11 @@ describe('message author attribution — POST /:id/sessions/:sessionId/messages'
     try {
       const res = await postJson(app, URL, { content: 'what is the launch status' })
       expect(res.status).toBe(201)
-      expect(mockSendMessage).toHaveBeenLastCalledWith('sess-1', 'what is the launch status', (await res.json()).uuid, sent({}, { alertDeviceId: null }))
+      // A meeting bot relays whoever spoke: the context names no person and the meeting as the channel.
+      expect(mockSendMessage).toHaveBeenLastCalledWith('sess-1', 'what is the launch status', (await res.json()).uuid, {
+        ...sent({}, { alertDeviceId: null }),
+        messageContext: { channel: 'recall', session_trigger: 'user', sender: { type: 'human' } },
+      })
     } finally {
       mockAuthUser = SIGNED_IN_USER
       mockMeetingParticipant.value = null
@@ -5344,7 +5503,7 @@ describe('message author attribution — POST /:id/sessions/:sessionId/messages'
     expect(res.status).toBe(201)
     const body = await res.json()
     expect(body).toMatchObject({ success: true, queued: false })
-    expect(mockSendMessage).toHaveBeenCalledWith('sess-1', '[SYSTEM] note', body.uuid, { shouldQuery: false, preserveRuntime: true })
+    expect(mockSendMessage).toHaveBeenCalledWith('sess-1', '[SYSTEM] note', body.uuid, { shouldQuery: false, preserveRuntime: true, messageContext: fromApp })
     // No turn starts, so the session must not be left looking busy, and an
     // append is never "queued" behind one: the agent reads it with its next turn.
     expect(mockLiveSessions.isActive).not.toHaveBeenCalled()
@@ -5512,6 +5671,7 @@ describe('message author attribution — POST /:id/sessions/:sessionId/messages'
       expect(mockLiveSessions.promoteAutomated).toHaveBeenCalledWith('test-agent', 'sess-1', stored)
       expect(mockSendMessage).toHaveBeenCalledWith('sess-1', 'again', expect.any(String), {
         effort: 'low',
+        messageContext: fromApp,
         sessionMetadata: stored,
         metadataUpdates: { effort: 'low' },
       })
@@ -7131,6 +7291,22 @@ describe('decision routes settle their request immediately', () => {
     expect(JSON.parse(String(init?.body))).toEqual({ reason: 'Not now', unanswered: 'skipped' })
   })
 
+  it.each([
+    ['none', undefined],
+    ['a blank one', '  '],
+    ['the default an older client fills in', 'User declined to answer'],
+  ])('sends no reason with a skipped question when the person typed none (%s)', async (_label, declineReason) => {
+    parkOpen('tool-dec-14', 'question')
+    const res = await postJson(app, '/api/agents/test-agent/sessions/sess-1/answer-question', {
+      toolUseId: 'tool-dec-14',
+      decline: true,
+      declineReason,
+    })
+    expect(res.status).toBe(200)
+    const [, init] = mockContainerFetch.mock.calls.at(-1)!
+    expect(JSON.parse(String(init?.body))).toEqual({ unanswered: 'skipped' })
+  })
+
   it('answers 409 to a decision whose request another decision settled between its gate and its claim', async () => {
     parkOpen('tool-dec-11', 'browser_input')
     // The gate saw it open; the other decision lands before this one claims.
@@ -7284,6 +7460,24 @@ describe('decision routes refuse to re-run side effects — the already-settled 
     const json = (await res.json()) as Record<string, unknown>
     expect(json.alreadySettled).toBeUndefined()
     expect(mockContainerFetch).toHaveBeenCalled()
+  })
+
+  it.each([
+    [{ scope: 'session', alwaysForAgent: true }, 'agent'],
+    [{ scope: 'session' }, 'session'],
+    [{ scope: 'once', alwaysForAgent: true }, 'once'],
+    [{}, 'once'],
+  ])('counts a capability-review approval %j with scope %s', async (extra, scope) => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    vi.mocked(getSession).mockResolvedValue({ id: 'sess-1' } as any)
+    parkOpen('tool-gate-scope', 'capability_review')
+    const res = await postJson(app, '/api/agents/test-agent/sessions/sess-1/capability-review', {
+      toolUseId: 'tool-gate-scope',
+      capability: 'workflows',
+      ...extra,
+    })
+    expect(res.status).toBe(200)
+    expect(trackServerEvent).toHaveBeenCalledWith('capability_launch_approved', { capability: 'workflows', scope })
   })
 
   it('echoes the settled outcome when the resolution is still on record', async () => {
@@ -7888,6 +8082,7 @@ describe('user message SSE broadcast — POST /:id/sessions/:sessionId/messages'
     expect(mockLiveSessions.coalesceIfRecovering).toHaveBeenCalledWith('test-agent', 'sess-1', {
       uuid: expect.any(String),
       text: '\\[Test User]: keep going',
+      messageContext: fromApp,
     })
     expect(mockSendMessage).not.toHaveBeenCalled()
   })
@@ -7903,6 +8098,7 @@ describe('user message SSE broadcast — POST /:id/sessions/:sessionId/messages'
       uuid: expect.any(String),
       text: '\\[Test User]: note',
       shouldQuery: false,
+      messageContext: fromApp,
     })
     expect(mockSendMessage).not.toHaveBeenCalled()
   })
@@ -7913,7 +8109,7 @@ describe('user message SSE broadcast — POST /:id/sessions/:sessionId/messages'
 
     const res = await postJson(app, URL, { content: 'note', shouldQuery: false })
     expect(res.status).toBe(201)
-    expect(mockSendMessage).toHaveBeenCalledWith('sess-1', '\\[Test User]: note', (await res.json()).uuid, { shouldQuery: false, preserveRuntime: true })
+    expect(mockSendMessage).toHaveBeenCalledWith('sess-1', '\\[Test User]: note', (await res.json()).uuid, { shouldQuery: false, preserveRuntime: true, messageContext: fromApp })
   })
 
   it('does not broadcast user_message in non-auth mode', async () => {
@@ -7951,7 +8147,7 @@ describe('mentions — POST /:id/sessions/:sessionId/messages and POST /:id/sess
     expect(res.status).toBe(201)
     const { uuid } = await res.json()
 
-    expect(mockSendMessage).toHaveBeenCalledWith('sess-1', content, uuid, { shouldQuery: false, preserveRuntime: true })
+    expect(mockSendMessage).toHaveBeenCalledWith('sess-1', content, uuid, { shouldQuery: false, preserveRuntime: true, messageContext: fromApp })
     expect(mockLiveSessions.markActive).not.toHaveBeenCalled()
     expect(triggerSessionMention).toHaveBeenCalledWith({
       sessionId: 'sess-1',
@@ -9493,8 +9689,37 @@ describe('GET /api/agents (enriched summary)', () => {
 })
 
 // ============================================================================
-// Artifact proxy — container subPath construction
+// Container proxies — only the named target reaches the container
 // ============================================================================
+
+describe('container proxies — only the named target reaches the container', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockIsAuthMode.mockReturnValue(false)
+    mockAgentExists.mockResolvedValue(true)
+  })
+
+  it('answers a name that decodes to ../sessions with 404 and never reaches the container', async () => {
+    const res = await createApp().request('http://localhost/api/agents/abc1234567/artifacts/..%2Fsessions%23')
+
+    expect(res.status).toBe(404)
+    expect(mockContainerFetch).not.toHaveBeenCalled()
+  })
+
+  it('answers a browser action that decodes to ../env with 404 and never reaches the container', async () => {
+    const res = await createApp().request('http://localhost/api/agents/abc1234567/browser/..%2Fenv', { method: 'POST', body: '{}' })
+
+    expect(res.status).toBe(404)
+    expect(mockContainerFetch).not.toHaveBeenCalled()
+  })
+
+  it('forwards a hyphenated browser action to /browser/', async () => {
+    mockContainerFetch.mockResolvedValue(new Response('{}', { headers: { 'content-type': 'application/json' } }))
+    await createApp().request('http://localhost/api/agents/abc1234567/browser/capture-traffic', { method: 'POST', body: '{}' })
+
+    expect(mockContainerFetch).toHaveBeenCalledWith('/browser/capture-traffic', expect.anything())
+  })
+})
 
 describe('artifact proxy — subPath uses the raw display-slug URL', () => {
   let app: ReturnType<typeof createApp>
@@ -9520,14 +9745,14 @@ describe('artifact proxy — subPath uses the raw display-slug URL', () => {
     )
 
     const res = await app.request(
-      'http://localhost/api/agents/my-dash-abc1234567/artifacts/dash/static/app.js',
+      'http://localhost/api/agents/my-dash-abc1234567/artifacts/dash/static/app.js?v=1',
       { headers: { 'if-none-match': '"asset-v1"' } },
     )
 
     expect(res.status).toBe(200)
     expect(mockContainerFetch).toHaveBeenCalledTimes(1)
     // Bug repro: an id-based prefix yields indexOf(prefix) === -1, corrupting this path.
-    expect(mockContainerFetch.mock.calls[0]?.[0]).toBe('/artifacts/dash/static/app.js')
+    expect(mockContainerFetch.mock.calls[0]?.[0]).toBe('/artifacts/dash/static/app.js?v=1')
     expect(mockContainerFetch.mock.calls[0]?.[1]).toMatchObject({
       redirect: 'manual',
       headers: expect.objectContaining({
@@ -9538,6 +9763,18 @@ describe('artifact proxy — subPath uses the raw display-slug URL', () => {
         'if-none-match': '"asset-v1"',
       }),
     })
+  })
+
+  it('forwards the dashboard\'s own cookies but not the viewer\'s sign-in', async () => {
+    mockContainerFetch.mockResolvedValue(new Response('ok'))
+
+    await app.request('http://localhost/api/agents/abc1234567/artifacts/dash/api/data', {
+      headers: { cookie: 'better-auth.session_token=viewer; dash_own=keep', authorization: 'Bearer viewer' },
+    })
+
+    const forwarded = mockContainerFetch.mock.calls[0]?.[1]?.headers
+    expect(forwarded.cookie).toBe('dash_own=keep')
+    expect(forwarded).not.toHaveProperty('authorization')
   })
 
   it('removes upstream validators only for transformed HTML documents', async () => {
@@ -10561,10 +10798,10 @@ describe('POST /api/agents/:id/skills/import-zip', () => {
     expect(body.error).toBe('No file or chunk provided')
   })
 
-  it('imports the assembled upload from disk on the final chunk', async () => {
+  it('imports the assembled upload by range on the final chunk', async () => {
     vi.mocked(importSkillFromZip).mockResolvedValue({ skillDir: 'imported-skill', skillName: 'Imported Skill' })
-    const assembledPath = '/mock/tmp/uploads/44444444-4444-4444-4444-444444444444.assembled'
-    mockStoreUploadChunk.mockImplementation(assembleTo(assembledPath))
+    const assembled = assembledUpload()
+    mockStoreUploadChunk.mockImplementation(assembleTo(assembled))
 
     const form = new FormData()
     form.append('chunk', new File(['data-part-1'], 'chunk.bin', { type: 'application/octet-stream' }))
@@ -10580,7 +10817,7 @@ describe('POST /api/agents/:id/skills/import-zip', () => {
       totalChunks: 2,
       maxTotalBytes: 100 * 1024 * 1024,
     }), expect.any(Function))
-    expect(importSkillFromZip).toHaveBeenCalledWith('my-agent', { filePath: assembledPath })
+    expect(importSkillFromZip).toHaveBeenCalledWith('my-agent', assembled)
   })
 
   it('returns 409 with what to do when a chunk is refused', async () => {
@@ -13172,6 +13409,9 @@ describe('drive changes on a running agent', () => {
   it('adds a drive read-only when asked', async () => {
     expect((await postJson(createApp(), '/api/agents/drives-read-only/mounts', { volumeId: 'v1', readOnly: true })).ok).toBe(true)
     expect(attachMount).toHaveBeenLastCalledWith('drives-read-only', 'v1', expect.anything(), { readOnly: true })
+    vi.mocked(addMount).mockResolvedValueOnce({ id: 'm2', volumeId: 'v2', volumeName: 'notes' } as never)
+    expect((await postJson(createApp(), '/api/agents/drives-read-only/mounts', { type: 'local', config: { path: '/notes' }, readOnly: true })).ok).toBe(true)
+    expect(addMount).toHaveBeenLastCalledWith('drives-read-only', 'local', { path: '/notes' }, expect.anything(), expect.objectContaining({ readOnly: true }))
   })
 
   it('answers 404 to removing a drive the caller may not remove, and lets nothing go', async () => {

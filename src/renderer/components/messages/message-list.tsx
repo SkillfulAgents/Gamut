@@ -67,8 +67,10 @@ const TURN_WORK_REVEAL_CLASS = 'animate-in fade-in-0 slide-in-from-top-2 duratio
 
 interface CompletedTurn {
   id: string
-  /** Null when the turn started in older, unloaded history: its numbers cover only the loaded part. */
+  /** The user message that started this phase; null when the phase starts with the agent's work. */
   startMessageId: string | null
+  /** The turn started in older, unloaded history: its numbers cover only the loaded part. */
+  partial: boolean
   /** The final textual response for this visual work phase. */
   answerMessageIds: ReadonlySet<string>
   /** Tool cards on the answer message that appear only after expansion. */
@@ -88,7 +90,7 @@ function TurnSummaryRow({
   expanded: boolean
   onToggle: () => void
 }) {
-  const partial = turn.startMessageId === null
+  const partial = turn.partial
   const more = partial ? '+' : ''
   const pieces = [
     `Worked for ${formatElapsed(turn.elapsedMs)}${more}`,
@@ -157,6 +159,33 @@ function DeliveredFiles({ files, agentSlug }: { files: DeliveredFile[]; agentSlu
 /** A user message the app sent in the user's name (the sign-in form's request): part of the work, not a turn of its own. */
 function foldsIntoWork(item: { type: string }): boolean {
   return item.type === 'user' && !!classifyUserMessage(item as ApiMessage).foldsIntoWork
+}
+
+/** An agent message with text and no tool calls: the agent had finished answering. */
+function isFinishedAnswer(item: { type: string }): boolean {
+  if (item.type !== 'assistant') return false
+  const message = item as ApiMessage
+  return message.toolCalls.length === 0 && message.content.text.trim().length > 0
+}
+
+/**
+ * Where the work starts when a background task woke the agent after it had
+ * answered (the wake's monitor events included), or null. Earlier wakes are
+ * part of the work and leave the phase as it is.
+ */
+function backgroundWakePhaseStart(
+  items: ReadonlyArray<{ type: string }>,
+  index: number,
+  phaseStartIndex: number,
+): number | null {
+  const item = items[index]
+  if (item.type !== 'assistant' || !(item as ApiMessage).afterBackgroundWake) return null
+  let start = index
+  while (start - 1 > phaseStartIndex && items[start - 1].type === 'monitor_event') start--
+  for (let i = start - 1; i >= phaseStartIndex; i--) {
+    if (items[i].type === 'assistant') return isFinishedAnswer(items[i]) ? start : null
+  }
+  return null
 }
 
 /** The transcript entry is this send, or a turn the runtime merged it into. */
@@ -433,20 +462,22 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
 
   // Safety net: if isCompacting is true but a NEW compact boundary appears in fetched
   // messages, compaction is done and the SSE compact_complete event was missed.
-  // Track the boundary count baseline when not compacting, then detect increases.
-  const boundaryCountRef = useRef(0)
-  const boundaryCount = useMemo(
-    () => messages?.filter(m => m.type === 'compact_boundary').length ?? 0,
+  // The baseline is the newest boundary the page first loaded with (a fork's or an
+  // older compaction's must not end the one the snapshot reports), re-taken whenever
+  // not compacting.
+  const newestBoundaryRef = useRef<string | null | undefined>(undefined)
+  const newestBoundaryId = useMemo(
+    () => messages && (messages.findLast((message) => message.type === 'compact_boundary')?.id ?? null),
     [messages]
   )
   useEffect(() => {
-    if (isCompacting && boundaryCount > boundaryCountRef.current) {
+    if (newestBoundaryId === undefined) return
+    if (newestBoundaryRef.current === undefined || !isCompacting) {
+      newestBoundaryRef.current = newestBoundaryId
+    } else if (newestBoundaryId !== null && newestBoundaryId !== newestBoundaryRef.current) {
       clearCompacting(sessionId)
     }
-    if (!isCompacting) {
-      boundaryCountRef.current = boundaryCount
-    }
-  }, [isCompacting, boundaryCount, sessionId])
+  }, [isCompacting, newestBoundaryId, sessionId])
 
   // Read-only transcripts have no composer or banner to take over a provider error.
   const currentRoutedError = useMemo(
@@ -638,7 +669,8 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
   // turn into visual work phases at queued steering messages. The actual turn
   // remains fully expanded until it completes; afterward each steering message
   // floats between the summary for the work before it and the summary for the
-  // work it initiated.
+  // work it initiated. A background task that wakes the agent after it answered
+  // starts a phase too, so that answer stays visible.
   const { completedTurns, completedTurnByItemId, collapsedMessageById } = useMemo(() => {
     const turns: CompletedTurn[] = []
     const byItemId = new Map<string, CompletedTurn>()
@@ -650,6 +682,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
       startIndex: number,
       endIndex: number,
       isTerminalPhase: boolean,
+      startsAtWake: boolean,
     ) => {
       const items = visibleMessages.slice(startIndex, endIndex)
       const start = items[0]
@@ -730,6 +763,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
       const turn: CompletedTurn = {
         id: start.id,
         startMessageId: start.type !== 'user' || foldsIntoWork(start) ? null : start.id,
+        partial: !startsAtWake && (start.type !== 'user' || foldsIntoWork(start)),
         answerMessageIds,
         revealedToolCallIds,
         elapsedMs:
@@ -751,13 +785,19 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
       ) return
 
       let phaseStartIndex = actualTurnStartIndex
+      let phaseStartsAtWake = false
       for (let i = actualTurnStartIndex + 1; i < endIndex; i++) {
         const item = visibleMessages[i]
-        if (item.type !== 'user' || !item.queued || foldsIntoWork(item)) continue
-        finishWorkPhase(phaseStartIndex, i, false)
-        phaseStartIndex = i
+        const isSteering = item.type === 'user' && !!item.queued && !foldsIntoWork(item)
+        const splitIndex = isSteering
+          ? i
+          : backgroundWakePhaseStart(visibleMessages, i, phaseStartIndex)
+        if (splitIndex === null) continue
+        finishWorkPhase(phaseStartIndex, splitIndex, false, phaseStartsAtWake)
+        phaseStartIndex = splitIndex
+        phaseStartsAtWake = !isSteering
       }
-      finishWorkPhase(phaseStartIndex, endIndex, true)
+      finishWorkPhase(phaseStartIndex, endIndex, true, phaseStartsAtWake)
     }
 
     for (let i = 0; i < visibleMessages.length; i++) {

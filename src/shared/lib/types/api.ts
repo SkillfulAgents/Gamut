@@ -274,6 +274,8 @@ export interface ApiToolCall {
   taskDescription?: string
   /** An AskUserQuestion call's questions that ended without an answer, by question text. */
   unansweredQuestions?: Record<string, UnansweredReason>
+  /** What the person wrote about not answering those questions, by question text. */
+  unansweredNotes?: Record<string, string>
 }
 
 /**
@@ -328,6 +330,8 @@ export interface ApiMessage {
    * send whose id is here is delivered, the same as a match on `id`.
    */
   mergedSendUuids?: string[]
+  /** The first agent message after a background task's notification woke the agent. */
+  afterBackgroundWake?: boolean
   /**
    * Summarized extended-thinking blocks persisted in the session transcript,
    * in order. Absent when the turn had no thinking or the transcript predates

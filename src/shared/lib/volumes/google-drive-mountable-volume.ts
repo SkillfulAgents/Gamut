@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
 import path from 'node:path'
-import type { z } from 'zod'
+import { z } from 'zod'
 import { BaseMountableVolume, type VolumeEntry, type VolumeFile } from './base-mountable-volume'
 import { WorkspaceFileError } from '@shared/lib/agent-actor/workspace-path'
+import { appState, defineNamespace } from '@shared/lib/app-state'
 import { background } from '@shared/lib/background'
 import { DriveExportTooLargeError, driveRequest, driveUpload, requireGoogleDriveAccount, withGoogleDriveAccount, type DriveRequest } from './google-drive-client'
 import pLimit from 'p-limit'
@@ -33,10 +34,13 @@ async function exactDownload(response: Response, start: number, end: number, fil
   return new Response(bytes, { status: response.status, headers: response.headers })
 }
 
-/** File versions found changed on download, by account, ID and modification time. rclone's cache retries a failed
- * download ten times whatever the status, so each retry is refused without another download. */
-export const googleDriveChangedDownloads = new Set<string>()
-const MAX_CHANGED_DOWNLOADS = 1_000
+/** Suppress rclone's immediate retries while giving the same file version a chance to recover. */
+const changedDownloads = defineNamespace({
+  name: 'cache:google-drive-changed-download',
+  consistency: 'eventual',
+  schema: z.literal(true),
+  expiry: { ttlMs: 30_000, onUpdate: 'keep' },
+})
 const changedOnDownload = () => new WorkspaceFileError('not-accessible', 'The account connection changes this file on download (JSON, or text that is not UTF-8), so it cannot be read exactly')
 
 /** A listing this app read or changed this recently stands in for a re-read before mkdir.
@@ -459,14 +463,14 @@ export class GoogleDriveMountableVolume extends BaseMountableVolume<GoogleDriveV
       return rangedVolumeFile(exported.length, async () => new Response(exported))
     }
     const { size } = this.entryOf(entry)
-    const version = JSON.stringify([this.config.accountId, entry.file.id, entry.file.version ?? entry.file.modifiedTime])
-    if (googleDriveChangedDownloads.has(version)) throw changedOnDownload()
+    const version = changedDownloads.key(this.config.accountId, entry.file.id, entry.file.version ?? entry.file.modifiedTime)
+    // A cache outage still allows Drive to supply the file.
+    if (await appState().get(version).catch(() => null)) throw changedOnDownload()
     return rangedVolumeFile(size, async ({ start, end }) => {
       const response = await this.request({ method: 'GET', path: `drive/v3/files/${entry.file.id}`, query: { alt: 'media' }, headers: { Range: `bytes=${start}-${end}` } })
       const exact = await exactDownload(response, start, end, { size, md5Checksum: entry.file.md5Checksum })
       if (exact !== 'changed') return exact
-      if (googleDriveChangedDownloads.size >= MAX_CHANGED_DOWNLOADS) googleDriveChangedDownloads.clear()
-      googleDriveChangedDownloads.add(version)
+      await appState().set(version, true).catch(() => {})
       console.warn(`[volumes] Google Drive file ${entry.file.id}: the account connection changed it on download (${entry.file.mimeType}), so reads are refused`)
       throw changedOnDownload()
     })

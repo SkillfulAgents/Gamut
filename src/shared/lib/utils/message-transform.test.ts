@@ -644,6 +644,32 @@ describe('transformMessages', () => {
       expect(result.find((m) => m.id === 'uuid-3')).toBeUndefined()
     })
 
+    it('marks only the first agent message after a task notification as woken by it', () => {
+      const entries: JsonlMessageEntry[] = [
+        createUserMessage('uuid-1', 'Hello'),
+        createAssistantMessage('uuid-2', 'msg-1', [{ type: 'text', text: 'Here is the answer.' }]),
+        createUserMessage(
+          'uuid-3',
+          '<task-notification>\n<task-id>abc</task-id>\n</task-notification>',
+          undefined,
+          { origin: { kind: 'task-notification' } }
+        ),
+        createAssistantMessage('uuid-4', 'msg-2', [{ type: 'text', text: 'The search finished.' }]),
+        createAssistantMessage('uuid-5', 'msg-3', [{ type: 'text', text: 'Nothing changed.' }]),
+        createUserMessage('uuid-6', 'Thanks'),
+      ]
+
+      const result = transformMessages(entries).map((m) => asMessage(m))
+
+      expect(result.map((m) => [m.id, m.afterBackgroundWake])).toEqual([
+        ['uuid-1', undefined],
+        ['uuid-2', undefined],
+        ['uuid-4', true],
+        ['uuid-5', undefined],
+        ['uuid-6', undefined],
+      ])
+    })
+
     it('filters out task-notification user messages via XML fallback (legacy)', () => {
       const entries: JsonlMessageEntry[] = [
         createUserMessage('uuid-1', 'Hello'),
@@ -1210,6 +1236,12 @@ describe('transformMessages', () => {
     it('names the questions that ended unanswered, and how', () => {
       const toolCall = asMessage(transformMessages(askEntries({ 'Which color?': { unanswered: 'skipped' }, 'Which size?': { notes: 'x' } }))[0]).toolCalls[0]
       expect(toolCall.unansweredQuestions).toEqual({ 'Which color?': 'skipped' })
+      expect(toolCall).not.toHaveProperty('unansweredNotes')
+    })
+
+    it('carries what the person wrote about a skipped question, not notes on an answered one', () => {
+      const toolCall = asMessage(transformMessages(askEntries({ 'Which color?': { unanswered: 'skipped', notes: 'Not now' }, 'Which size?': { notes: 'x' } }))[0]).toolCalls[0]
+      expect(toolCall.unansweredNotes).toEqual({ 'Which color?': 'Not now' })
     })
 
     it('treats an unknown unanswered value as absent, and omits the field when nothing is left', () => {

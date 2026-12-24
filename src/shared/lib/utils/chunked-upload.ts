@@ -10,14 +10,12 @@
  * The commit of the last chunk moves the upload to `finalizing` in one
  * compare-and-set, and the request whose commit that was runs `finish`. Nobody
  * else ever does, so a crash during `finish` is not recovered. A new attempt
- * after an uncertain result may repeat an import that already succeeded.
+ * after an uncertain result runs `finish` again: a consumer that must not
+ * repeat its side effect guards it itself, as the agent import does.
  */
 import { randomUUID } from 'node:crypto'
 import * as fs from 'fs'
 import path from 'path'
-import { Readable } from 'stream'
-import { pipeline } from 'stream/promises'
-import type { ReadableStream as NodeReadableStream } from 'stream/web'
 import {
   appState,
   defineNamespace,
@@ -29,7 +27,14 @@ import {
 import { background } from '@shared/lib/background'
 import { PassTask, taskManager } from '@shared/lib/background-work'
 import { captureException } from '@shared/lib/error-reporting'
-import { LOCAL_CHUNKS_DIR, UPLOAD_BYTES_PREFIX, uploadByteStore, type UploadByteStore } from './chunked-upload-bytes'
+import {
+  LOCAL_CHUNKS_DIR,
+  UPLOAD_BYTES_PREFIX,
+  readPartsInOrder,
+  uploadByteStore,
+  type UploadByteStore,
+  type UploadBytesPart,
+} from './chunked-upload-bytes'
 import {
   MAX_UPLOAD_CHUNKS,
   uploadIdSchema,
@@ -37,7 +42,7 @@ import {
   type CommittedChunk,
   type UploadManifest,
 } from './chunked-upload-schema'
-import { ensureDirectory, getTempUploadsDir, removeDirectory } from './file-storage'
+import { getTempUploadsDir, removeDirectory } from './file-storage'
 
 // Workspace chat/file uploads. Streaming keeps RAM O(chunk); this caps disk.
 export const MAX_UPLOAD_TOTAL_SIZE = 2 * 1024 * 1024 * 1024
@@ -55,8 +60,6 @@ export const MAX_UPLOAD_REQUEST_SIZE = 64 * 1024 * 1024
  * is gone, a late commit is refused, and the sweep removes the bytes.
  */
 export const UPLOAD_IDLE_EXPIRY_MS = 60 * 60 * 1000
-/** Below the temp uploads dir: files `toFile` wrote for a caller. */
-const ASSEMBLED_DIR = 'assembled'
 /** How old bytes nothing refers to must be before the sweep removes them. */
 const STALE_UPLOAD_AGE_MS = 60 * 60 * 1000
 const STALE_UPLOAD_SWEEP_EVERY_MS = 30 * 60 * 1000
@@ -135,11 +138,12 @@ export interface AssembledUpload {
    */
   stream(): ReadableStream<Uint8Array>
   /**
-   * The whole upload as a file on this machine, for a consumer that needs a
-   * path. Written on the first call, and removed after `finish` unless the
-   * consumer moved it. Nothing is written unless someone asks.
+   * Bytes `start` (inclusive) to `end` (exclusive) of the upload, read from only
+   * the chunks that hold them, so a consumer that seeks, such as a ZIP reader,
+   * never needs the whole upload in one place. Each piece must prove its size,
+   * as in `stream`. Read it before `finish` returns.
    */
-  toFile(): Promise<string>
+  readRange(start: number, end: number): ReadableStream<Uint8Array>
 }
 
 /**
@@ -332,37 +336,36 @@ async function changeManifest<R>(
   }
 }
 
-/** What `finish` gets, and how to remove the file it may have asked for. */
-function openAssembled(store: UploadByteStore, attempt: ChunkAttempt, chunks: CommittedChunk[]) {
-  const filePath = path.join(getTempUploadsDir(), ASSEMBLED_DIR, `${attempt.ownerPart}.${attempt.uploadId}.${attempt.attemptId}`)
+/** One part's bytes from `offset`: the piece of it a range of the whole upload covers. */
+interface PartRange extends UploadBytesPart {
+  offset: number
+}
+
+/** The pieces of `parts` that hold bytes `start` to `end` of the whole they make, in order. */
+function partRanges(parts: readonly UploadBytesPart[], size: number, start: number, end: number): PartRange[] {
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start > end || end > size) {
+    throw new RangeError(`Bytes ${start} to ${end} are not within the upload's ${size} bytes`)
+  }
+  const ranges: PartRange[] = []
+  let partStart = 0
+  for (const part of parts) {
+    const from = Math.max(start, partStart)
+    const to = Math.min(end, partStart + part.size)
+    if (from < to) ranges.push({ key: part.key, offset: from - partStart, size: to - from })
+    partStart += part.size
+  }
+  return ranges
+}
+
+/** What `finish` gets. */
+function openAssembled(store: UploadByteStore, attempt: ChunkAttempt, chunks: CommittedChunk[]): AssembledUpload {
   const size = chunks.reduce((total, chunk) => total + chunk.size, 0)
-  const stream = () => store.streamInOrder(chunks.map((chunk) => ({ key: bytesKey(attempt.ownerPart, attempt.uploadId, chunk.attemptId), size: chunk.size })))
-  const spool = async (): Promise<string> => {
-    await ensureDirectory(path.dirname(filePath))
-    const handle = await fs.promises.open(filePath, 'w')
-    try {
-      // Sized up front: a file system that copies a file to grow it would copy it once per piece.
-      await handle.truncate(size)
-    } catch (error) {
-      await handle.close()
-      throw error
-    }
-    await pipeline(Readable.fromWeb(stream() as NodeReadableStream), handle.createWriteStream())
-    return filePath
-  }
-  let spooled: Promise<string> | null = null
-  const assembled: AssembledUpload = {
-    size,
-    stream,
-    toFile: () => (spooled ??= spool()),
-  }
+  const parts = chunks.map((chunk) => ({ key: bytesKey(attempt.ownerPart, attempt.uploadId, chunk.attemptId), size: chunk.size }))
   return {
-    assembled,
-    removeFile: async () => {
-      if (!spooled) return
-      await spooled.catch(() => undefined)
-      await fs.promises.unlink(filePath).catch((err: unknown) => ignoreCleanupError(err, 'unlink-assembled', { filePath }))
-    },
+    size,
+    stream: () => store.streamInOrder(parts),
+    readRange: (start, end) =>
+      readPartsInOrder((range: PartRange) => store.streamRange(range.key, range.offset, range.size), partRanges(parts, size, start, end)),
   }
 }
 
@@ -399,11 +402,9 @@ export async function storeUploadChunk<T>(input: StoreChunkInput, finish: Finish
   }
   if (committed.kind === 'received') return { status: 'received' }
 
-  const opened = openAssembled(store, attempt, committed.chunks)
   try {
-    return { status: 'finished', result: await finish(opened.assembled) }
+    return { status: 'finished', result: await finish(openAssembled(store, attempt, committed.chunks)) }
   } finally {
-    await opened.removeFile()
     await endAttempt(store, attempt, committed.chunks.map((chunk) => chunk.attemptId))
   }
 }
@@ -460,31 +461,11 @@ async function removeStaleBytes(maxAgeMs: number, nowMs: number): Promise<void> 
   }
 }
 
-/** Files `toFile` wrote that a crash left behind. While the upload is `finalizing` they stay, at any age. */
-async function removeStaleAssembledFiles(maxAgeMs: number, nowMs: number): Promise<void> {
-  const dir = path.join(getTempUploadsDir(), ASSEMBLED_DIR)
-  let names: string[]
-  try {
-    names = await fs.promises.readdir(dir)
-  } catch (err) {
-    ignoreCleanupError(err, 'readdir-assembled', { dir })
-    return
-  }
-  for (const name of names) {
-    const filePath = path.join(dir, name)
-    try {
-      if (nowMs - (await fs.promises.stat(filePath)).mtimeMs <= maxAgeMs) continue
-      const [ownerPart, uploadId] = name.split('.')
-      const manifest = ownerPart && uploadId ? (await appState().get(manifestKey(ownerPart, uploadId)))?.value : null
-      if (manifest?.state === 'finalizing') continue
-      await fs.promises.unlink(filePath)
-    } catch (err) {
-      ignoreCleanupError(err, 'remove-stale-assembled', { filePath })
-    }
-  }
-}
-
-/** The layout before manifests: `{uploadId}/chunk-{n}` and `{uploadId}.assembled`, judged by age alone. */
+/**
+ * Older layouts, judged by age alone: before manifests, `{uploadId}/chunk-{n}`
+ * and `{uploadId}.assembled`; before uploads were read by range, the files of
+ * `assembled/`.
+ */
 async function removeStaleLegacyEntries(maxAgeMs: number, nowMs: number): Promise<void> {
   const uploadsDir = getTempUploadsDir()
   let entries: fs.Dirent[]
@@ -495,7 +476,7 @@ async function removeStaleLegacyEntries(maxAgeMs: number, nowMs: number): Promis
     return
   }
   for (const entry of entries) {
-    if (entry.name === LOCAL_CHUNKS_DIR || entry.name === ASSEMBLED_DIR) continue
+    if (entry.name === LOCAL_CHUNKS_DIR) continue
     const entryPath = path.join(uploadsDir, entry.name)
     let stat: fs.Stats
     try {
@@ -525,7 +506,6 @@ async function removeStaleLegacyEntries(maxAgeMs: number, nowMs: number): Promis
 export async function cleanupStaleTempUploads(maxAgeMs: number, nowMs: number = Date.now()): Promise<void> {
   await removeStaleLegacyEntries(maxAgeMs, nowMs)
   await removeStaleBytes(maxAgeMs, nowMs)
-  await removeStaleAssembledFiles(maxAgeMs, nowMs)
 }
 
 let staleUploadSweeps = false

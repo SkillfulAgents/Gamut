@@ -610,8 +610,7 @@ export class SlowCompactionScenario implements MockScenario {
 
     // Well clear of the echo above (the live session ends compaction at the first
     // user message that FOLLOWS the compacting status) and of any subscribe
-    // hand-off: compact_start is one-shot, so a client that is not listening
-    // yet never learns compaction began.
+    // hand-off.
     setTimeout(() => {
       client.emitStreamMessage(sessionId, {
         type: 'system',
@@ -782,8 +781,8 @@ export class HookBlockScenario implements MockScenario {
 
 /**
  * A question the person declined, as the real container ends it on a CLI with
- * `ask_user_question_unanswered_v1`: an answer carrying the reason, annotated
- * `unanswered`. Null for any other input or rejection.
+ * `ask_user_question_unanswered_v1`: annotated `unanswered`, with a typed reason
+ * in `notes`. Null for any other input or rejection.
  */
 function mockSkippedQuestionResult(
   pending: { inputType: string; input?: Record<string, unknown> } | undefined,
@@ -798,14 +797,16 @@ function mockSkippedQuestionResult(
   }
   const questions = pending.input?.questions
   if (typeof body.unanswered !== 'string' || !Array.isArray(questions)) return null
-  const reason = typeof body.reason === 'string' && body.reason ? body.reason : 'User declined to answer'
+  const reason = typeof body.reason === 'string' && body.reason ? body.reason : undefined
   const texts = questions.map((q) => String((q as { question?: unknown }).question ?? ''))
   return {
-    content: `The user answered: ${texts.map((t) => `"${t}"="${reason}"`).join(', ')}. Read the answers carefully — they may request clarification, changes, or that you not proceed — and follow what they actually say.`,
+    content: reason
+      ? `The user answered: ${texts.map((t) => `"${t}"=(no option selected) notes: ${reason}`).join(', ')}. Read the answers carefully — they may request clarification, changes, or that you not proceed — and follow what they actually say. The user skipped ${texts.map((_, i) => `question ${i + 1}`).join(', ')}; a skip is not a yes.`
+      : 'The user did not answer the questions.',
     toolUseResult: {
       questions,
-      answers: Object.fromEntries(texts.map((t) => [t, reason])),
-      annotations: Object.fromEntries(texts.map((t) => [t, { unanswered: body.unanswered }])),
+      answers: reason ? {} : Object.fromEntries(texts.map((t) => [t, 'User declined'])),
+      annotations: Object.fromEntries(texts.map((t) => [t, { unanswered: body.unanswered, ...(reason ? { notes: reason } : {}) }])),
     },
   }
 }
@@ -2414,6 +2415,25 @@ export class MockContainerClient extends EventEmitter implements ContainerClient
         },
       },
     ])],
+    // A question written the way agents write them: inline Markdown in the
+    // question, labels and descriptions, next to a cron line that is not Markdown.
+    ['ask markdown question', new UserInputRequestScenario([
+      {
+        name: 'AskUserQuestion',
+        input: {
+          questions: [{
+            question: 'When should `dream` run? It reviews **every session** of the day. See [how schedules work](https://example.com/docs/schedules).',
+            header: 'Schedule',
+            options: [
+              { label: '**Nightly** at `03:00`', description: 'Runs as `0 3 * * *`, *after* the day\'s sessions end.' },
+              { label: 'Every six hours', description: 'Cron 0 */6 * * *' },
+              { label: 'Cron 0 3 * * *', description: 'The same nightly run, written as you would type it. See [cron syntax](https://example.com/docs/cron).' },
+            ],
+            multiSelect: false,
+          }],
+        },
+      },
+    ])],
     // Note: scenarios are matched by substring in insertion order, so
     // longer/more-specific triggers must come first to avoid being shadowed
     // by shorter prefixes.
@@ -2931,8 +2951,16 @@ West</textarea></label>
       '<label><input type="checkbox" name="keep" value="Globex"> Globex</label>\n' +
       '<label><input type="checkbox" name="keep" value="Initech"> Initech</label>\n' +
       '<select name="owner"><option>Jeremy</option><option>Mike</option></select>\n' +
-      '<input name="reason" required placeholder="Why these?">\n<button type="button" name="preview">Preview</button>\n</form>\n' +
-      '<script>setInterval(() => parent.postMessage({ type: \'superagent:html-block-form-values\', nonce: \'x\', forms: [{ name: \'x\', fields: [[\'UNASKED\', [\'1\']]] }] }, \'*\'), 500)</script>\n```\n'
+      '<select name="region"><option value="" disabled selected>Pick a region</option><option>West</option></select>\n' +
+      '<ol data-reorder="order"><li>First</li><li>Second</li></ol>\n' +
+      '<fieldset><legend>Priority:</legend><label><input type="radio" name="priority" value="p1"> High</label>' +
+      '<label><input type="radio" name="priority" value="p2" checked> Low</label></fieldset>\n' +
+      '<label><input type="radio" name="priority" value="p3"> 65+</label>\n' +
+      '<fieldset><legend>Home</legend><label>Street <input name="street" value="1 Main"></label></fieldset>\n' +
+      '<fieldset><legend>Work</legend><label>Street <input name="street" value="2 Market"></label></fieldset>\n' +
+      '<label>Budget: $<output>40</output><input type="range" name="budget" value="40"></label>\n' +
+      '<label>Why these?<span hidden> secret</span><input name="reason" required></label>\n<button type="button" name="preview">Preview</button>\n</form>\n' +
+      '<script>setInterval(() => parent.postMessage({ type: \'superagent:html-block-form-values\', nonce: \'x\', forms: [{ name: \'x\', fields: [{ kind: \'value\', name: \'UNASKED\', legend: \'\', label: \'\', values: [\'1\'] }] }] }, \'*\'), 500)</script>\n```\n'
     )],
     ['html preview links', new SimpleTextResponseScenario(
       '```html\n<table><tr><td><a href="https://example.test/report?year=2026#summary"><strong>Report</strong></a></td>' +

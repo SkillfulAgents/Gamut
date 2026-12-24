@@ -85,7 +85,7 @@ export async function checkUsageChart(context: UsageChartsContext) {
 
   const costChart = page.getByRole('application', { name: 'Daily estimated cost in USD by model' })
   await expect(costChart).toBeVisible()
-  const mutedLabel = page.getByText('Estimated spend', { exact: true })
+  const mutedLabel = page.getByText('Estimated model cost', { exact: true })
   const axisLabels = costChart.locator('text')
   await expect(axisLabels.first()).toBeVisible()
   const themeColors: string[] = []

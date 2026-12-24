@@ -41,6 +41,7 @@ import { getDashboardInspectorJs } from '../dashboard-inspector'
 import {
   dashboardMountPath,
   dashboardResponseHeaders,
+  dashboardUpstreamHeader,
   injectDashboardRuntime,
 } from '../dashboard-runtime'
 import { parsePagination } from '../pagination'
@@ -49,6 +50,7 @@ import { mediaResponse, messagesListRequest, pagedMessagesResponse } from '../me
 import { readLimitedJsonBody } from '../lib/read-limited-json-body'
 import { waitForClientGone } from '../lib/wait-for-client-gone'
 import { UploadFormError, readUploadForm, type UploadForm } from '../lib/upload-form'
+import { answerImport, importIdSchema, importOnce, readImport } from './agent-import-job'
 import { Authenticated, AgentRead, AgentUser, AgentAdmin, IsAdmin, ResolveAgent, getAgentId, getResolvedAgent, getAuthorizedAgentRole, getMeetingParticipant, getRequestDeviceId, canUseAgent, getReadableAgentIds } from '../middleware/auth'
 import {
   listAgentsToList,
@@ -224,6 +226,7 @@ import { isAuthMode } from '@shared/lib/auth/mode'
 import { resolveTimezoneForAgent } from '@shared/lib/services/timezone-resolver'
 import { validateCronExpression } from '@shared/lib/services/schedule-parser'
 import { getCurrentUserId } from '@shared/lib/auth/config'
+import type { MessageOrigin } from '@shared/lib/container/types'
 import { isOwnOrigin } from '@shared/lib/auth/own-origin'
 import { getViewerUserId, ownerScope } from '@shared/lib/auth/ownership'
 import { normalizeMcpRequestLog, normalizeProxyRequestLog } from '@shared/lib/types/request-log'
@@ -331,6 +334,7 @@ import { resolveSessionDefaults } from '@shared/lib/services/session-defaults'
 import { agentPreferencesUpdateSchema } from '@shared/lib/types/agent-preferences'
 import { cleanupAgentData } from '@shared/lib/services/agent-cleanup-service'
 import { stopInstanceOnAllProviders } from '../../main/host-browser'
+import { parseArtifactWebSocketRoute } from '../../main/artifact-stream-proxy'
 import { deleteBrowserProfile } from '../../main/host-browser/profile-maintenance'
 import { logAuditEvent, logAuditEventOrThrow } from '@shared/lib/services/audit-log-service'
 import { captureException } from '@shared/lib/error-reporting'
@@ -349,6 +353,7 @@ import {
 } from '@shared/lib/agent-connections/public'
 import { createSecretRequestSchema, updateSecretRequestSchema } from './secrets-schema'
 import type { Bookmark } from '@shared/lib/utils/bookmarks'
+import { runWithAgent } from '@shared/lib/platform-attribution/request-context'
 
 const WorkspaceBookmarkSchema = z.object({
   name: z.string().min(1),
@@ -1053,43 +1058,66 @@ agents.post('/import-template', uploadRequestBodyLimit, async (c) => {
   try {
     form = await readUploadForm(c.req.raw)
     const { fields: formData, chunk, file } = form
-
-    // Check if this is a chunked upload
-    if (chunk) {
-      return await handleChunkedImport(c, formData, chunk)
+    const importId = formData.get('importId') as string | null
+    if (importId !== null && !importIdSchema.safeParse(importId).success) {
+      return c.json({ error: 'Invalid import id' }, 400)
     }
-
-    // Legacy single-request upload
-    if (!file) {
-      return c.json({ error: 'No file or chunk provided' }, 400)
-    }
-
-    if (file.size > MAX_COMPRESSED_SIZE) {
-      return c.json({ error: formatUploadTooLargeMessage(file.size, MAX_COMPRESSED_SIZE) }, 413)
-    }
-
-    const arrayBuffer = await file.arrayBuffer()
-    const zipBuffer = Buffer.from(arrayBuffer)
-
-    return await processImport(c, zipBuffer, formData)
+    let markStarted!: () => void
+    const started = new Promise<void>((resolve) => { markStarted = resolve })
+    const work = chunk
+      ? handleChunkedImport(c, formData, chunk, markStarted)
+      : handleSingleImport(c, formData, file, markStarted)
+    return await answerImport(c, { work, started, importId })
   } catch (error) {
-    if (error instanceof UploadTooLargeError) {
-      return c.json({ error: error.message }, 413)
-    }
-    if (error instanceof UploadConflictError) {
-      return c.json({ error: error.message }, 409)
-    }
-    if (error instanceof UploadFormError) {
-      return c.json({ error: error.message }, 400)
-    }
-    const message = error instanceof Error ? error.message : 'Failed to import template'
-    console.error('Failed to import template:', error)
-    captureException(error, { tags: { component: 'agents', operation: 'import-template' } })
-    return c.json({ error: message }, 500)
+    return importFailureResponse(c, error)
   } finally {
     await form?.end()
   }
 })
+
+// GET /api/agents/import-template/:importId - The result of an import that answered 202
+agents.get('/import-template/:importId', async (c) => {
+  return await readImport(c, getCurrentUserId(c), c.req.param('importId'))
+})
+
+function importFailureResponse(c: Context, error: unknown): Response {
+  if (error instanceof UploadTooLargeError) {
+    return c.json({ error: error.message }, 413)
+  }
+  if (error instanceof UploadConflictError) {
+    return c.json({ error: error.message }, 409)
+  }
+  if (error instanceof UploadFormError) {
+    return c.json({ error: error.message }, 400)
+  }
+  const message = error instanceof Error ? error.message : 'Failed to import template'
+  console.error('Failed to import template:', error)
+  captureException(error, { tags: { component: 'agents', operation: 'import-template' } })
+  return c.json({ error: message }, 500)
+}
+
+// Legacy single-request upload
+async function handleSingleImport(c: Context, formData: FormData, file: File | null, markStarted: () => void) {
+  if (!file) {
+    return c.json({ error: 'No file or chunk provided' }, 400)
+  }
+  if (file.size > MAX_COMPRESSED_SIZE) {
+    return c.json({ error: formatUploadTooLargeMessage(file.size, MAX_COMPRESSED_SIZE) }, 413)
+  }
+  const zipBuffer = Buffer.from(await file.arrayBuffer())
+  markStarted()
+  return await runImport(c, formData, async () => zipBuffer)
+}
+
+/** Runs the import the form asks for, once for each import id. */
+async function runImport(c: Context, formData: FormData, openZip: () => Promise<ZipSource>): Promise<Response> {
+  return await importOnce(c, {
+    userId: getCurrentUserId(c),
+    importId: formData.get('importId') as string | null,
+    run: async () => await processImport(c, await openZip(), formData),
+    failure: (error) => importFailureResponse(c, error),
+  })
+}
 
 type ParsedChunkFields =
   | { ok: true; uploadId: string; chunkIndex: number; totalChunks: number }
@@ -1119,7 +1147,7 @@ function parseChunkFields(formData: FormData): ParsedChunkFields {
   return { ok: true, uploadId, chunkIndex, totalChunks }
 }
 
-async function handleChunkedImport(c: Context, formData: FormData, chunk: UploadChunkBytes) {
+async function handleChunkedImport(c: Context, formData: FormData, chunk: UploadChunkBytes, markStarted: () => void) {
   const parsed = parseChunkFields(formData)
   if (!parsed.ok) return c.json({ error: parsed.error }, 400)
 
@@ -1135,9 +1163,9 @@ async function handleChunkedImport(c: Context, formData: FormData, chunk: Upload
     if (assembled.size > MAX_COMPRESSED_SIZE) {
       return c.json({ error: formatUploadTooLargeMessage(assembled.size, MAX_COMPRESSED_SIZE) }, 413)
     }
-    // A ZIP reader seeks, so it needs a file: import from one instead of pinning
-    // the whole (up to 500MB) ZIP in memory.
-    return await processImport(c, { filePath: await assembled.toFile() }, formData)
+    markStarted()
+    // Only the request that claims the import reads ranges from the stored chunks.
+    return await runImport(c, formData, async () => assembled)
   })
 
   if (result.status === 'received') {
@@ -1426,7 +1454,7 @@ async function generateAndUpdateSessionNameAsync(
   if (!skipProviderNaming) {
     try {
       const { client: anthropic, model: summarizerModel } = await getConfiguredLlmClientAndModel()
-      sessionName = await createSummarizerText(anthropic, {
+      sessionName = await runWithAgent(agentSlug, () => createSummarizerText(anthropic, {
         model: summarizerModel,
         messages: [
           {
@@ -1438,7 +1466,7 @@ async function generateAndUpdateSessionNameAsync(
 Respond with ONLY the session name, nothing else. No quotes, no explanation.`,
           },
         ],
-      })
+      }))
     } catch (error) {
       console.error('Failed to generate session name after retries:', error)
     }
@@ -2410,6 +2438,7 @@ agents.post('/:id/sessions', AgentUser(), async (c) => {
         name: name || 'New Session',
         metadata: receipt ? { ...initialMetadata, creationSetup: receipt } : initialMetadata,
         ...(computerUse ? { grantComputerUse: true } : {}),
+        context: appOrigin(c),
       })
     })
     if (replayed) {
@@ -2855,6 +2884,18 @@ agents.get('/:id/sessions/:sessionId/usage', AgentRead(), async (c) => {
   }
 })
 
+/**
+ * Who sent an app request and where, as a message's context names them. A
+ * meeting bot relays whoever in the room spoke: its credential only names who
+ * started the meeting, so the speaker stays unnamed.
+ */
+function appOrigin(c: Context): MessageOrigin {
+  if (getMeetingParticipant(c)) return { sender: { type: 'human' }, channel: 'recall' }
+  const user = c.get('user' as never) as { name?: string } | undefined
+  const role = getAuthorizedAgentRole(c)
+  return { sender: { type: 'human', id: getCurrentUserId(c), ...(user?.name ? { name: user.name } : {}), ...(role ? { role } : {}) }, channel: 'ui' }
+}
+
 /** In an agent several people can message, name the sender for the agent, as chat integrations do. */
 async function attributedForAgent(c: Context, agentSlug: string, text: string): Promise<string> {
   // A slash command or system notice only keeps its meaning at the very start of the text.
@@ -2955,6 +2996,7 @@ agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
         // starts a fresh turn.
         cancelAwaiting: true,
         coalesce: true,
+        context: appOrigin(c),
         echo: wroteAt ? {
           content: text,
           wroteAt: wroteAt.toISOString(),
@@ -3830,11 +3872,14 @@ agents.post('/:id/sessions/:sessionId/answer-question', AgentUser(), async (c) =
     const actor = getResolvedAgent(c)
 
     if (decline) {
-      const reason = declineReason || 'User declined to answer'
+      // Older clients fill in this text when the person typed no reason.
+      const trimmed = typeof declineReason === 'string' ? declineReason.trim() : ''
+      const reason = trimmed && trimmed !== 'User declined to answer' ? trimmed : undefined
 
       // `skipped`: the person chose not to answer. The container ends the
-      // question as an annotated answer (the reason is what the agent reads)
-      // where the CLI supports it, and as a declined tool call otherwise.
+      // question as an annotated answer where the CLI supports it, and as a
+      // declined tool call otherwise. `reason` is there only when they typed
+      // one, and the agent reads it.
       const rejectResponse = await actor.container.fetch(
         `/inputs/${encodeURIComponent(toolUseId)}/reject`,
         {
@@ -3851,7 +3896,7 @@ agents.post('/:id/sessions/:sessionId/answer-question', AgentUser(), async (c) =
       }
 
       await getResolvedAgent(c).inputs.complete(c.req.param('sessionId'), toolUseId, 'declined')
-      trackServerEvent('request_declined', { type: 'question', withReason: !!declineReason })
+      trackServerEvent('request_declined', { type: 'question', withReason: !!reason })
       return c.json({ success: true, declined: true })
     }
 
@@ -3894,7 +3939,9 @@ agents.post('/:id/sessions/:sessionId/answer-question', AgentUser(), async (c) =
 // POST /api/agents/:id/sessions/:sessionId/capability-review - Approve or block a
 // subagent/workflow launch paused by a 'review' policy. Approve resolves the
 // container's pending input ({ scope: 'once' | 'session' }); block rejects it
-// (the reason becomes the deny message the model adapts to).
+// (the reason becomes the deny message the model adapts to). `alwaysForAgent`
+// marks a session approval that followed saving the agent's policy to allow:
+// it changes only the analytics event's scope ('agent').
 agents.post('/:id/sessions/:sessionId/capability-review', AgentUser(), async (c) => {
   try {
     const sessionId = c.req.param('sessionId')
@@ -3965,7 +4012,12 @@ agents.post('/:id/sessions/:sessionId/capability-review', AgentUser(), async (c)
     }
     await getResolvedAgent(c).inputs.completeCapabilityReview(sessionId, toolUseId, 'answered')
 
-    trackServerEvent('capability_launch_approved', { capability, scope })
+    // 'agent': the card's "Always allow for this agent". After it the agent
+    // stops producing review cards, so approvals fall without a policy change.
+    trackServerEvent('capability_launch_approved', {
+      capability,
+      scope: scope === 'session' && body.alwaysForAgent === true ? 'agent' : scope,
+    })
     return c.json({ success: true })
   } catch (error) {
     console.error('Failed to handle capability review:', error)
@@ -6532,7 +6584,7 @@ agents.post('/:id/skills/import-zip', AgentAdmin(), uploadRequestBodyLimit, asyn
         if (assembled.size > SKILL_MAX_COMPRESSED_SIZE) {
           return c.json({ error: formatUploadTooLargeMessage(assembled.size, SKILL_MAX_COMPRESSED_SIZE) }, 413)
         }
-        return await respondSkillImport(c, agentSlug, { filePath: await assembled.toFile() })
+        return await respondSkillImport(c, agentSlug, assembled)
       })
       if (stored.status === 'received') {
         return c.json({ status: 'chunk_received', chunkIndex: parsed.chunkIndex })
@@ -6984,7 +7036,7 @@ agents.post('/:id/mounts', AgentUser(), async (c) => {
       const input = addMountSchema.parse(await c.req.json())
       mount = 'volumeId' in input
         ? await attachMount(agentSlug, input.volumeId, volumeViewer(c), { readOnly: input.readOnly })
-        : await addMount(agentSlug, input.type, input.config, volumeViewer(c), { name: input.name, visibility: input.visibility, onlyNew: input.onlyNew })
+        : await addMount(agentSlug, input.type, input.config, volumeViewer(c), { name: input.name, visibility: input.visibility, onlyNew: input.onlyNew, readOnly: input.readOnly })
     } catch (err) {
       if (err instanceof VolumeError) return c.json({ error: err.message }, err.status)
       if (err instanceof z.ZodError || err instanceof SyntaxError) return c.json({ error: 'Invalid drive configuration' }, 400)
@@ -8084,8 +8136,13 @@ const skipProxyRequestHeaders = new Set([
 const conditionalRequestHeaders = new Set(['if-modified-since', 'if-none-match'])
 
 async function proxyArtifactRequest(c: any) {
+  // eslint-disable-next-line local-rules/no-unhandled-throwing-builtins -- c.req.url is always a valid URL
+  const url = new URL(c.req.url)
+  // A path whose dashboard segment is not a dashboard name gets 404.
+  const route = parseArtifactWebSocketRoute(url.pathname)
+  if (!route) return c.json({ error: 'Dashboard not found' }, 404)
   const agentSlug = getAgentId(c)
-  const artifactSlug = c.req.param('artifactSlug')
+  const artifactSlug = route.artifactSlug
 
   const actor = getResolvedAgent(c)
   // Use cached status to avoid spawning docker process
@@ -8095,18 +8152,10 @@ async function proxyArtifactRequest(c: any) {
     return c.json({ error: 'Agent is not running. Start the agent to view this dashboard.' }, 503)
   }
 
-  // Build the container path. The prefix must use the RAW :id route param (the
-  // display slug as it appears in the URL), NOT the resolved canonical agentSlug:
-  // url.pathname still carries the display slug, so an id-based prefix would not be
-  // found (indexOf → -1) and corrupt subPath. The resolved id is only for the
-  // container lookup above.
-  // eslint-disable-next-line local-rules/no-unhandled-throwing-builtins -- c.req.url is always a valid URL
-  const url = new URL(c.req.url)
   const routeSlug = c.req.param('id')
-  const prefix = `/api/agents/${routeSlug}/artifacts/${artifactSlug}`
   const publicBasePath = dashboardMountPath(routeSlug, artifactSlug)
-  const subPath = url.pathname.slice(url.pathname.indexOf(prefix) + prefix.length) || '/'
-  const containerPath = `/artifacts/${artifactSlug}${subPath}${url.search}`
+  const subPath = route.containerPath.slice(`/artifacts/${artifactSlug}`.length)
+  const containerPath = `${route.containerPath}${url.search}`
 
   // Framework router bases are compiled from the canonical id passed to the
   // dashboard process. A display-slug document URL would therefore disagree
@@ -8135,7 +8184,8 @@ async function proxyArtifactRequest(c: any) {
       !skipProxyRequestHeaders.has(normalizedKey)
       && !(isDocumentRequest && conditionalRequestHeaders.has(normalizedKey))
     ) {
-      headers[key] = reqHeaders[key]
+      const value = dashboardUpstreamHeader(key, reqHeaders[key])
+      if (value !== undefined) headers[key] = value
     }
   }
   headers['accept-encoding'] = 'identity'
@@ -8232,7 +8282,7 @@ agents.get('/:id/browser/status', AgentRead(), async (c) => {
 agents.post('/:id/browser/:action', AgentUser(), async (c) => {
   try {
     const action = c.req.param('action')
-
+    if (!/^[a-z-]+$/.test(action)) return c.json({ error: 'Unknown browser action' }, 404)
 
     const actor = getResolvedAgent(c)
     // Use cached status to avoid spawning docker process

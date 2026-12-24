@@ -158,7 +158,7 @@ The GitHub and Linear clients use it, each with a 30 s lease:
 
 ## Presence
 
-Where each signed-in person is in the app now (`src/shared/lib/presence/presence-store.ts`; [docs/presence.md](presence.md) has the rules). The strong namespace `presence:user`, key part the user id, holds one record per person with an entry per visible tab: a random tab id, the location (any route), the page's details, when the tab came there (`since`) and `expiresAt`. Only that person's tabs write it, through `reduceRecord`, and each write drops their tabs that have run out. A tab counts for 75 s from its last renewal by the reading process's clock; the record itself expires 75 s after its last write (`reset`), so a person with no visible tab holds nothing. A read of an agent takes the agent's people from the database and reads their records with one `getMany`. A change is announced as `agent_presence_changed` on the channel of each agent whose readers would see it.
+Where each signed-in person is in the app now (`src/shared/lib/presence/presence-store.ts`; [docs/presence.md](presence.md) has the rules). The strong namespace `presence:user`, key part the user id, holds one record per person with an entry per visible tab: a random tab id, the location (any route), the page's details, when the tab came there (`since`) and `expiresAt`. Only that person's tabs write it, through `reduceRecord`, and each write drops their tabs that have run out. A tab counts for 75 s from its last renewal by the reading process's clock; the record itself expires 75 s after its last write (`reset`), so a person with no visible tab holds nothing. A read of an agent takes the agent's people from the database and reads their records with one `getMany`. A change is announced as `agent_presence_changed` on the channel of each agent whose readers would see it. A change to one person's visible places on one agent can also travel with its generation and sequence on that agent's `events:feed:presence:state` channel. Upgraded streams use a private, best-effort `events:presence:interest` signal per user, login and tab to decide whether to check access for a move. Only a fresh authorization check permits sending a location. See [the move protocol](presence.md#when-a-move-can-update-the-cache).
 
 ## Voice session admission
 
@@ -226,7 +226,7 @@ A remote MCP sign-in is stored from its start until its callback is answered (`s
 - `claimed` means one callback is exchanging the code. The claim is a compare-and-set from `pending`, so of any number of callbacks on any processes, one gets it. The claim keeps the issuer check and delivery context but drops the secrets. It sets the record to expire 60 s later. A holder that dies therefore ends the flow at that point, and does not hold it for the rest of the 15 minutes. Until then, a duplicate callback is told the sign-in is already being completed. After that, it is told the sign-in has expired or was already used.
 - `finished` is a tombstone with no secrets. It is kept 15 minutes from the finish, so a late duplicate is told the link was already used.
 
-A callback is checked against the stored record, its state and then its issuer, before anything is written. A callback with the wrong issuer changes nothing, so the legitimate callback still completes.
+A callback is checked against the stored record, its state, then its user and then its issuer, before anything is written. In auth mode the record names the user who started the flow, and only that user can finish it. A callback with the wrong user or issuer changes nothing, so the legitimate callback still completes.
 
 Around the token exchange:
 
@@ -257,15 +257,15 @@ A manifest moves one way through three states:
 
 **The claim.** The commit of the last chunk moves the upload to `finalizing` in the same compare-and-set, and that request runs `finish`. Nobody else ever does: a request that finds `finalizing` or `ended` gets 409. Nothing lists bytes to decide completion.
 
-**`finish`** gets the upload's `size`, a `stream()` and a `toFile()`, and the upload ends with it, whatever happens.
+**`finish`** gets the upload's `size`, a `stream()` and a `readRange()`, and the upload ends with it, whatever happens.
 
 - `stream()` reads the committed chunks in order through the byte store, opening each only when the one before it has been read through. It closes only after the last chunk proved the size in the manifest. A chunk that is missing, unreadable, shorter or longer errors it, so a consumer cannot take part of an upload for the whole.
-- `toFile()` writes that stream to a file under `assembled/`, for a consumer that needs a path, and the file is removed after `finish`. Nothing is written unless someone asks.
-- The workspace route streams into `FileOps.write`, which leaves nothing behind when its stream errors. Template import asks for a file, because a ZIP reader seeks.
+- `readRange(start, end)` reads only the chunks that hold those bytes, each piece proved to be its size the same way. Nothing holds the whole upload, in memory or on disk.
+- The workspace route streams into `FileOps.write`, which leaves nothing behind when its stream errors. Template and skill imports read by range, because a ZIP reader seeks.
 
 **Any failure ends the attempt.** A failed write, a failed read or a `finish` that throws moves the upload to `ended` and removes its bytes. Nothing is retried, and no answer is kept. A compare-and-set whose answer is lost fails the request with no retry and no read-back: it may have landed, even as the claim, and a request that does not know it won does not run `finish`. It ends the attempt if it can.
 
-**An unknown outcome.** A request that finds `finalizing` or `ended` is told to check the result before starting a new upload, because that upload may have succeeded. `finish` throws `UploadOutcomeUnknownError` when its side effect may have happened and something after it failed, as an import does once the agent exists, and the error says so. A crash during `finish` leaves `finalizing` until the manifest expires, and nobody takes over. **A new attempt after an uncertain result may repeat an import that already succeeded.** That is accepted rather than recovered.
+**An unknown outcome.** A request that finds `finalizing` or `ended` is told to check the result before starting a new upload, because that upload may have succeeded. `finish` throws `UploadOutcomeUnknownError` when its side effect may have happened and something after it failed, as an import does once the agent exists, and the error says so. A crash during `finish` leaves `finalizing` until the manifest expires, and nobody takes over. **A new attempt after an uncertain result runs `finish` again.** That is accepted rather than recovered here. An agent import guards itself: the client sends the same import id when it tries again, and the namespace `agent-import` lets one request claim that id (`src/api/routes/agent-import-job.ts`).
 
 **Expiry.** A manifest expires an hour after its last write (`reset`), judged by the backend. That is also the deadline of the write slot, so no process compares clocks: a writer that stalls holds the slot until then, and every other chunk is refused, and a commit after it is refused. There is no lease and nothing renews the manifest while `finish` runs, so a `finish` that runs past the hour is not protected. Once the sweep has been, its stream errors on the next chunk it opens, and the request fails. A `finish` that outlives its manifest also brings nothing back, and an upload that started again under the same id is another upload it cannot touch.
 
@@ -274,7 +274,7 @@ A manifest moves one way through three states:
 - A chunk, or the attempt in the write slot, stays at any age while its manifest is live.
 - Bytes the manifest does not name stay dead whatever happens after the read, since a commit needs the slot and an attempt takes it before it writes.
 - Age comes from the key, by the writer's clock, because another store's listing need not give one. It only decides when unreferenced bytes go, so no clock can cost a live upload its bytes.
-- Files `toFile` wrote that are older than an hour go too, unless the upload is `finalizing`. So does anything left in the layout from before manifests, by age alone.
+- Anything left in an older layout goes by age alone: the layout from before manifests, and the `assembled/` files from before uploads were read by range.
 
 With `LocalAppState` the manifests live in memory, so a restart forgets uploads in progress, and their bytes are swept later. A client that goes on sending gets 409 for its next chunk and sends the file again.
 ## Agent creation

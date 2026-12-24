@@ -1,4 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
+import { randomBytes } from 'crypto'
 import * as fs from 'fs'
 import * as path from 'path'
 import * as os from 'os'
@@ -7,6 +8,7 @@ import yazl from 'yazl'
 import {
   openZipFromBuffer,
   openZipFromFile,
+  openZipSource,
   createZipBuffer,
   writeZipFile,
   detectZipPrefix,
@@ -112,6 +114,91 @@ describe('openZipFromBuffer — errors', () => {
 
   it('rejects with empty buffer', async () => {
     await expect(openZipFromBuffer(Buffer.alloc(0))).rejects.toThrow()
+  })
+})
+
+describe('Info-ZIP Unicode path metadata', () => {
+  // Some ZIP producers put the real UTF-8 name in field 0x7075, guarded by
+  // the CRC of the legacy name. Yauzl 3.3.2 changed that CRC implementation.
+  async function withUnicodePath(name: string, validCrc = true) {
+    const original = await createZipBuffer({ 'fallback.txt': 'unicode entry contents' })
+    const end = original.length - 22
+    const central = original.readUInt32LE(end + 16)
+    const extraLength = original.readUInt16LE(central + 30)
+    const extraEnd = central + 46 + original.readUInt16LE(central + 28) + extraLength
+    const nameBytes = Buffer.from(name, 'utf8')
+    const field = Buffer.alloc(9 + nameBytes.length)
+    field.writeUInt16LE(0x7075, 0)
+    field.writeUInt16LE(5 + nameBytes.length, 2)
+    field[4] = 1
+    // Fixed fixture: CRC32 of the ASCII bytes "fallback.txt".
+    field.writeUInt32LE(validCrc ? 0x207a5554 : 0, 5)
+    nameBytes.copy(field, 9)
+    const result = Buffer.concat([original.subarray(0, extraEnd), field, original.subarray(extraEnd)])
+    result.writeUInt16LE(extraLength + field.length, central + 30)
+    result.writeUInt32LE(original.readUInt32LE(end + 12) + field.length, end + field.length + 12)
+    return result
+  }
+
+  it.each([true, false])('honors a Unicode filename only when its legacy-name CRC matches (%s)', async (validCrc) => {
+    const reader = await openZipFromBuffer(await withUnicodePath('資料/café.txt', validCrc))
+    try {
+      const expectedName = validCrc ? '資料/café.txt' : 'fallback.txt'
+      expect(reader.entries.map(entry => entry.fileName)).toEqual([expectedName])
+      expect((await reader.readEntry(expectedName)).toString()).toBe('unicode entry contents')
+    } finally {
+      reader.close()
+    }
+  })
+
+  it('validates traversal after decoding Unicode path metadata', async () => {
+    await expect(openZipFromBuffer(await withUnicodePath('../escape.txt'))).rejects.toThrow('invalid relative path')
+  })
+})
+
+// ============================================================================
+// openZipSource over byte ranges
+// ============================================================================
+
+describe('openZipSource over byte ranges', () => {
+  /** `zip` read by range, refusing a range past its end as an upload does, and the ranges asked for. */
+  function ranged(zip: Buffer) {
+    const reads: [number, number][] = []
+    const source = {
+      size: zip.length,
+      readRange(start: number, end: number): ReadableStream<Uint8Array> {
+        if (start < 0 || start > end || end > zip.length) throw new RangeError(`Bytes ${start} to ${end} are not within ${zip.length}`)
+        reads.push([start, end])
+        return new Blob([new Uint8Array(zip.subarray(start, end))]).stream() as ReadableStream<Uint8Array>
+      },
+    }
+    return { source, reads }
+  }
+
+  it('reads every entry of a ZIP of many 65 KiB files in a few range reads', async () => {
+    const files: Record<string, Buffer> = {}
+    for (let i = 0; i < 40; i++) files[`photos/photo-${i}.jpg`] = randomBytes(65 * 1024)
+    const { source, reads } = ranged(await createZipBuffer(files))
+
+    const reader = await openZipSource(source)
+    try {
+      for (const [name, bytes] of Object.entries(files)) {
+        expect((await reader.readEntry(name)).equals(bytes)).toBe(true)
+      }
+    } finally {
+      reader.close()
+    }
+    expect(reads.length).toBeLessThanOrEqual(8)
+  })
+
+  it('rejects a central directory record that claims more bytes than the ZIP has', async () => {
+    const zip = await createZipBuffer({ 'notes.txt': 'Call the three leads on Monday.' })
+    const record = zip.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]))
+    // The record's extra field and comment lengths, at their largest.
+    zip.writeUInt16LE(0xffff, record + 30)
+    zip.writeUInt16LE(0xffff, record + 32)
+
+    await expect(openZipSource(ranged(zip).source)).rejects.toThrow('not enough bytes')
   })
 })
 

@@ -81,6 +81,7 @@ export async function bootPerfApp(profileName: keyof typeof PROFILES): Promise<P
 
   const app = new HonoCtor()
   app.route('/api/agents', agentsRouter)
+  app.route('/api/usage', (await import('@/api/routes/usage')).default)
 
   // What a session index knows of its transcripts directory is the actor's:
   // dropping the actor drops it, and the next request builds a fresh handle

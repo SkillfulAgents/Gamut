@@ -46,8 +46,11 @@ import {
 import { getProvider } from '@shared/lib/account-providers/service-catalog'
 import { useOAuthReconnect } from '@renderer/hooks/use-oauth-reconnect'
 import { useLoginWindow } from '@renderer/hooks/use-login-window'
+import { useAccountSetupPrompt } from '@renderer/hooks/use-account-setup-prompt'
 import { LoginButton, RowReconnectButton, type RowReconnect } from '@renderer/components/connections/login-button'
 import { useAnalyticsTracking } from '@renderer/context/analytics-context'
+import { AgentRuntimeErrorView } from '@shared/lib/agent-runtime-errors/agent-runtime-error-view'
+import { resolveAgentRuntimeErrorPreview } from '@shared/lib/agent-runtime-errors/previews'
 
 interface ConnectedAccountRequestItemProps {
   toolUseId: string
@@ -104,6 +107,7 @@ export function ConnectedAccountRequestItem({
 
   const { track } = useAnalyticsTracking()
   const { reconnect: oauthReconnect, pendingAccountId, canCancelPendingReconnect, cancelReconnect } = useOAuthReconnect()
+  const accountSetup = useAccountSetupPrompt()
   const { open: openLoginWindow, close: closeLoginWindow, pending: connecting, canCancel: canCancelConnect, isLoginWindow } = useLoginWindow()
   // Every control the card gates waits for the whole sign-in, not only the request for its URL.
   const busy = status !== 'pending' || connecting || pendingAccountId !== null
@@ -294,6 +298,7 @@ export function ConnectedAccountRequestItem({
     setError(null)
 
     try {
+      await accountSetup.askOnce(Array.from(selectedAccountIds))
       const response = await apiFetch(
         replacement
           ? `/api/agents/${agentSlug}/reauth-request/${replacement.requestId}/replace-account`
@@ -475,6 +480,7 @@ export function ConnectedAccountRequestItem({
                 }}
                 onDelete={() => {
                   setDeleteError(null)
+                  deleteAccount.reset()
                   setDeletingAccountId(account.id)
                 }}
                 reconnect={account.status !== 'active'
@@ -611,7 +617,9 @@ export function ConnectedAccountRequestItem({
               every agent using it. This action cannot be undone.
             </AlertDialogDescription>
           </AlertDialogHeader>
-          {deleteError && (
+          {resolveAgentRuntimeErrorPreview(deleteAccount.error) ? (
+            <div role="alert"><AgentRuntimeErrorView error={deleteAccount.error} /></div>
+          ) : deleteError && (
             <p className="text-xs text-destructive" role="alert">{deleteError}</p>
           )}
           <AlertDialogFooter>
@@ -638,6 +646,7 @@ export function ConnectedAccountRequestItem({
           open={!!policyEditorAccountId}
           onOpenChange={(open) => {
             if (!open) {
+              accountSetup.markAsked(policyEditorAccountId)
               setPolicyEditorAccountId(null)
               setPolicyEditorIsNewAccount(false)
             }
@@ -651,6 +660,7 @@ export function ConnectedAccountRequestItem({
           ) : undefined}
         />
       )}
+      {accountSetup.dialog}
     </RequestItemShell>
   )
 }
