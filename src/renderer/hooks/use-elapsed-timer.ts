@@ -28,12 +28,13 @@ function toTimestamp(d: Date | string): number {
 
 export function useElapsedTimer(startTime: Date | string | null, endTime?: Date | string | null): string | null {
   const [now, setNow] = useState(Date.now())
+  const isRunning = Boolean(startTime) && !endTime
 
   useEffect(() => {
-    if (!startTime || endTime) return
+    if (!isRunning) return
     const interval = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(interval)
-  }, [startTime, endTime])
+  }, [isRunning])
 
   if (!startTime) return null
 
