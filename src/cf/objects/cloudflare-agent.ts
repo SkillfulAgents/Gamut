@@ -29,7 +29,7 @@ import { checkedCall, restartIfOlder, type Checked, type Restarting } from '../l
 import { needsLiveConnections, serveInTaskManager } from './cloudflare-task-manager'
 import { captureException } from '@shared/lib/error-reporting'
 import { containerSnapshotFrom, snapshotStartCommand, type ContainerSnapshot } from '../lib/container-snapshot'
-import { SavedWorkspace, inPool, isSavedKey, type ListedObject, type WorkspaceFile, type WorkspaceJob, type WorkspaceMove } from '../lib/saved-workspace'
+import { SavedWorkspace, inPool, isSavedKey, isWorkspacePath, type ListedObject, type WorkspaceFile, type WorkspaceJob, type WorkspaceMove } from '../lib/saved-workspace'
 import { workspaceMoveSchema, workspacePackManifestSchema, workspacePackPlanSchema, workspacePackSealSchema, workspaceRemovalSchema } from '../lib/saved-workspace-schema'
 import type { Env } from '../index'
 import type { CloudflareAgentActorDO } from './cloudflare-agent-actor-do'
@@ -115,7 +115,8 @@ const PACK_PENDING_KEY = 'workspace-pack-pending'
 const PACK_CHANGED_MAX = 500
 // The container's requests for a pack and its manifest, by generation.
 const PACK = /^\/pack\/([0-9a-f-]{36}\.(?:tar\.zst|json))$/
-type PackRecord = { generation: string; changed: string[] }
+// `mounted`: a pack of the files a mounted workspace read, which only a container that mounts can use.
+type PackRecord = { generation: string; changed: string[]; mounted?: boolean }
 // The first idle check after a launch; from then on the agent's idle alarm sets each next one.
 const FIRST_IDLE_CHECK_MS = 60_000
 // A failed idle check is tried again after a wait that doubles up to this.
@@ -139,6 +140,12 @@ export async function serveWorkspaceRequest(request: Request, env: Env, objectId
   if (pathname === '/warm' && request.method === 'GET') return new Response(null, { status: 204 })
   const workspace = new SavedWorkspace(env.WORKSPACES, objectId)
   const agentObject = () => env.AGENT.get(env.AGENT.idFromString(objectId))
+  if (pathname === '/stat' && request.method === 'GET') {
+    const path = searchParams.get('path')
+    if (!isWorkspacePath(path)) return new Response('malformed path', { status: 400 })
+    const entry = await workspace.stat(path)
+    return entry ? Response.json(entry) : new Response(null, { status: 404 })
+  }
   if (pathname === '/list' && request.method === 'GET') {
     const folder = searchParams.get('folder')
     if (folder && !(folder.endsWith('/') && isSavedKey(folder))) return new Response('malformed folder', { status: 400 })
@@ -175,7 +182,7 @@ export async function serveWorkspaceRequest(request: Request, env: Env, objectId
   if (pathname === '/pack/seal' && request.method === 'POST') {
     const seal = workspacePackSealSchema.safeParse(await request.json().catch(() => null))
     if (!seal.success) return new Response('malformed seal', { status: 400 })
-    await agentObject().sealPack(seal.data.generation, seal.data.stale)
+    await agentObject().sealPack(seal.data.generation, seal.data.stale, seal.data.mounted === true)
     return new Response(null, { status: 204 })
   }
   if (pathname === '/move' && request.method === 'POST') {
@@ -194,12 +201,14 @@ export async function serveWorkspaceRequest(request: Request, env: Env, objectId
     // A file left in R2 is read in pieces, each a range with both ends.
     const range = BYTE_RANGE.exec(request.headers.get('range') ?? '')
     const object = await workspace.bytes(key, range ? { offset: Number(range[1]), length: Number(range[2]) - Number(range[1]) + 1 } : undefined)
-    return object ? new Response(object.body, { status: range ? 206 : 200 }) : new Response(null, { status: 404 })
+    return object ? new Response(object.body, { status: range ? 206 : 200, headers: { 'x-version': object.version } }) : new Response(null, { status: 404 })
   }
   if (request.method !== 'PUT') return new Response(null, { status: 404 })
   if (!workspace.fits(key)) return new Response('the path is too long to save', { status: 400 })
   const header = (name: string) => request.headers.get(name) ?? ''
   if (held && header('x-removed')) {
+    // Only remove the hidden versions: the replacement folder may already have staged new children.
+    for await (const hidden of workspace.hiddenUnder(key)) await agentObject().removeSaved(hidden, true)
     await agentObject().holdChange({ key, version: null, staged: null })
     return new Response(null, { status: 204 })
   }
@@ -232,6 +241,16 @@ export async function serveWorkspaceRequest(request: Request, env: Env, objectId
   const mtimeMs = Number(header('x-mtime')) || undefined
   if (folder) return answer(await store({ path, size: 0, mode, mtimeMs, kind: 'dir' }, null))
   if (!/^\d+$/.test(header('x-content-length'))) return new Response('x-content-length required', { status: 400 })
+  if (held && header('x-copy-from')) {
+    const from = decodedPath(header('x-copy-from'))
+    if (!isWorkspacePath(from) || !header('x-copy-version') || request.body) return new Response(null, { status: 400 })
+    const source = await workspace.bytes(from)
+    if (!source || source.version !== header('x-copy-version') || source.size !== Number(header('x-content-length'))) {
+      await source?.body.cancel()
+      return new Response(null, { status: 412 })
+    }
+    return answer(await workspace.stage({ path, size: source.size, mode, mtimeMs, kind: 'file' }, source.body))
+  }
   let stored: string
   try {
     // R2 keeps the bytes only if they are as many as the container found: the file can change
@@ -307,6 +326,7 @@ export class AgentDurableObject extends DurableObject<Env> {
   private stopping: Promise<void> | undefined
   // Cached once the container reports a launched agent; cleared when it stops.
   private launched = false
+  private mountsWorkspace = false
   private saving: Promise<boolean> | undefined
   // A save asked for while one runs: the running one may have scanned before the newer writes.
   private saveQueued = false
@@ -799,6 +819,7 @@ export class AgentDurableObject extends DurableObject<Env> {
       if (!this.container.running) throw new Error(`The container of agent ${this.agentName()} exited while starting`)
       try {
         const response = await this.container.getTcpPort(port).fetch(new Request('http://container/'))
+        if (port === WORKSPACE_SERVER_PORT) this.mountsWorkspace = response.headers.get('x-workspace') === 'fuse'
         await response.body?.cancel()
         return
       } catch (error) {
@@ -865,8 +886,16 @@ export class AgentDurableObject extends DurableObject<Env> {
     this.ctx.storage.kv.delete(PACK_PENDING_KEY)
     // A pack is taken once: from here this container may change the saved files, which the pack would not show.
     const pack = this.ctx.storage.kv.get<PackRecord>(PACK_KEY)
-    if (pack) {
-      this.ctx.storage.kv.delete(PACK_KEY)
+    this.ctx.storage.kv.delete(PACK_KEY)
+    if (this.mountsWorkspace) {
+      const read = pack?.mounted ? { generation: pack.generation, changed: pack.changed } : null
+      const response = await this.containerFetch(new Request('http://container/mount', { method: 'POST', body: JSON.stringify({ pack: read }) }), WORKSPACE_SERVER_PORT)
+      if (response.status !== 204) throw new Error(`Workspace mount failed: ${await response.text()}`)
+      // The container unpacks its pack after the launch: that pack is removed when the container exits (settlePack).
+      if (!read) this.dropOldPacks()
+      return true
+    }
+    if (pack && !pack.mounted) {
       try {
         const files = (await inPool(pack.changed, (rel) => this.workspace.entriesAt(rel), 6)).flat()
         const cold = await this.coldAfterPack(pack, files)
@@ -952,9 +981,9 @@ export class AgentDurableObject extends DurableObject<Env> {
    * current one only once the container has exited cleanly (settlePack). `stale`: files whose
    * version the store gives only after the exit, which the next start reads from the store.
    */
-  async sealPack(generation: string, stale: string[]): Promise<void> {
+  async sealPack(generation: string, stale: string[], mounted = false): Promise<void> {
     this.refuseWithoutContainer()
-    this.ctx.storage.kv.put(PACK_PENDING_KEY, { generation, changed: stale } satisfies PackRecord)
+    this.ctx.storage.kv.put(PACK_PENDING_KEY, { generation, changed: stale, ...(mounted ? { mounted } : {}) } satisfies PackRecord)
   }
 
   /**
@@ -1104,29 +1133,27 @@ export class AgentDurableObject extends DurableObject<Env> {
     if (this.jobAt(rel)) await this.settlePendingJobs()
   }
 
-  /**
-   * Runs the pending jobs in the order they were made, each removed once done. For when no container
-   * reads the saved files. Removals made one after another go to R2 together: a stop that removed
-   * thousands of files takes seconds, not one R2 round trip per file.
-   */
   private async runJobs(): Promise<void> {
     const sql = this.jobs()
-    let removals: JobRow[] = []
-    for (const row of sql.exec<JobRow>(`SELECT id, key, version, staged, target, target_version FROM ${JOBS_TABLE} ORDER BY id`).toArray()) {
-      if (row.staged === null && row.target === null) {
-        removals.push(row)
-        if (removals.length === REMOVAL_JOBS_AT_ONCE) {
-          await this.runRemovalJobs(sql, removals)
-          removals = []
-        }
-        continue
-      }
-      await this.runRemovalJobs(sql, removals)
-      removals = []
+    const rows = sql.exec<JobRow>(`SELECT id, key, version, staged, target, target_version FROM ${JOBS_TABLE} ORDER BY id`).toArray()
+    const run = async (row: JobRow) => {
       await this.workspace.runJob({ key: row.key, version: row.version, staged: row.staged, target: row.target, targetVersion: row.target_version })
       sql.exec(`DELETE FROM ${JOBS_TABLE} WHERE id = ?`, row.id)
     }
-    await this.runRemovalJobs(sql, removals)
+    // Staged writes are unique per key. Finish each group before the next removal or move.
+    for (let i = 0; i < rows.length;) {
+      const start = i
+      const row = rows[i++]
+      if (row.staged !== null) {
+        while (i < rows.length && rows[i].staged !== null) i++
+        await inPool(rows.slice(start, i), run, 6)
+      } else if (row.target === null) {
+        while (i < rows.length && i - start < REMOVAL_JOBS_AT_ONCE && rows[i].staged === null && rows[i].target === null) i++
+        await this.runRemovalJobs(sql, rows.slice(start, i))
+      } else {
+        await run(row)
+      }
+    }
   }
 
   /** Removal jobs made one after another, in one removal (removeEntries); then cleared. */
@@ -1147,8 +1174,11 @@ export class AgentDurableObject extends DurableObject<Env> {
 
   private jobs(): SqlStorage {
     const sql = this.ctx.storage.sql
-    if (!this.jobsTable) sql.exec(JOBS_SCHEMA)
-    this.jobsTable = true
+    if (!this.jobsTable) {
+      sql.exec(JOBS_SCHEMA)
+      sql.exec(`CREATE INDEX IF NOT EXISTS workspace_jobs_key ON ${JOBS_TABLE} (key)`)
+      this.jobsTable = true
+    }
     return sql
   }
 

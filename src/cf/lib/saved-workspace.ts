@@ -108,6 +108,17 @@ export class SavedWorkspace {
     for (let i = 0; i < keys.length; i += DELETE_BATCH) await this.bucket.delete(keys.slice(i, i + DELETE_BATCH))
   }
 
+  /** Look up just this path, without following a link or listing its children. */
+  async stat(rel: string): Promise<WorkspaceFile | null> {
+    if (!this.fits(rel)) return null
+    const leaf = await this.bucket.head(this.files + rel)
+    if (leaf) return savedFile(rel, leaf)
+    if (!this.fits(`${rel}/`)) return null
+    const folder = await this.bucket.head(`${this.files}${rel}/`)
+    if (folder) return savedFile(`${rel}/`, folder)
+    return await this.isFolder(rel) ? { path: rel, kind: 'dir', mode: NEW_FOLDER_MODE, size: 0 } : null
+  }
+
   /** The saved entries at `rel` and under it, as a restore sends them to the container. */
   async entriesAt(rel: string): Promise<WorkspaceFile[]> {
     const objects: ListedObject[] = []
@@ -241,6 +252,14 @@ export class SavedWorkspace {
     if (!taken) await this.bucket.put(`${this.files}${rel}/`, new Uint8Array(), { customMetadata: metadataOf({ mode: NEW_FOLDER_MODE, mtimeMs: Date.now() }) })
   }
 
+  // A file left over a folder by an interrupted save hides every key under it until it is removed.
+  async *hiddenUnder(rel: string) {
+    if (rel.endsWith('/') || !(await this.versionAt(rel))) return
+    for await (const page of this.pages(`${this.files}${rel}/`)) {
+      if (page.objects.length) yield page.objects.map(({ key, version }) => ({ key: key.slice(this.files.length), version }))
+    }
+  }
+
   /** The key and version of the object at `rel`, and of each one under it: what removing `rel` removes. */
   async objectsAt(rel: string): Promise<Array<{ key: string; version: string }>> {
     const at = await this.bucket.head(this.files + rel)
@@ -283,7 +302,7 @@ export class SavedWorkspace {
   }
 
   /** The bytes of the object at `key`, as the container reads a file it restores or left in R2. */
-  bytes(key: string, range?: { offset: number; length: number }): Promise<{ body: ReadableStream<Uint8Array> } | null> {
+  bytes(key: string, range?: { offset: number; length: number }): Promise<{ body: ReadableStream<Uint8Array>; version: string; size: number } | null> {
     return this.bucket.get(this.files + key, range ? { range } : undefined)
   }
 
