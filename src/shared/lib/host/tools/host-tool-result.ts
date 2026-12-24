@@ -1,5 +1,7 @@
 import { agents } from '@shared/lib/agent-actor'
 import type { HostToolResult } from '@shared/lib/agent-actor/host-port'
+import { getSettings } from '@shared/lib/config/settings'
+import { runOutsideAttribution, runWithOptionalUser } from '@shared/lib/platform-attribution'
 import { bindAgentModelChoice } from '@shared/lib/llm-provider/connection-runtime'
 import { readAgentPreferences } from '@shared/lib/services/agent-preferences-service'
 
@@ -20,9 +22,14 @@ export async function sessionOwnerOf(agentSlug: string, sessionId: string): Prom
   return (await (await agents.require(agentSlug)).sessions.metadata(sessionId))?.createdByUserId ?? undefined
 }
 
-/** The model an automation tool names, bound to the agent's connection; throws on an unknown model. */
-export async function agentModelChoice(agentSlug: string, model: string | undefined): Promise<{ model?: string; llmProviderId?: string }> {
-  return model ? bindAgentModelChoice(model, await readAgentPreferences(agentSlug)) : {}
+// Host tools can run under a collaborator's attribution. Check the plan as
+// the scheduler or trigger manager will run the automation.
+export async function agentModelChoice(agentSlug: string, model: string | undefined, runAs: string | null | undefined) {
+  if (model === undefined) return {}
+  return runOutsideAttribution(() => runWithOptionalUser(runAs, async () => {
+    const settings = await getSettings()
+    return bindAgentModelChoice(model, await readAgentPreferences(agentSlug, settings), settings)
+  }))
 }
 
 /** The tool input as JSON, or undefined when it does not parse. */

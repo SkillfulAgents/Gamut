@@ -1,4 +1,5 @@
-import { getModelContextWindowMap } from './model-catalog'
+import { effectiveCatalogFrom, getModelContextWindowMap } from './model-catalog'
+import { activeLlmProviderFrom } from './index'
 import { LlmProviderNotFoundError } from '../agent-runtime-errors/llm-provider-not-found/llm-provider-not-found-error'
 import { getContainerModelPromptHints } from '../container/resolve-model'
 import { parseConnectionJson } from './connection-schema'
@@ -47,24 +48,49 @@ export async function resolveConnectionRuntimeInherit(
     connection: { provider: resolved.connection.provider, modelOverrides: resolved.connection.modelOverrides } }
 }
 
+async function agentModelSelection(agent: Partial<AgentPreferences> | null | undefined, settings: AppSettings) {
+  return resolveSelectionHierarchyFrom(
+    settings,
+    await storedSelection(agent?.defaultModel, agent?.defaultLlmProviderId, settings)
+  )
+}
+
 /**
  * The connection an agent's named models bind to: its saved default's, or the
  * app default's when the saved default model cannot run.
  */
 export async function agentModelConnection(agent: Partial<AgentPreferences> | null | undefined, settings: AppSettings) {
-  const { connection } = await resolveSelectionHierarchyFrom(
-    settings,
-    await storedSelection(agent?.defaultModel, agent?.defaultLlmProviderId, settings)
-  )
-  return connection
+  return (await agentModelSelection(agent, settings)).connection
+}
+
+/** The account and plan used for an explicit model, with suggestions for a rejected pick. */
+export async function agentModelOptions(agent: Partial<AgentPreferences> | null | undefined, settings: AppSettings) {
+  // Before connections are configured, names still resolve against the active provider.
+  const selection = settings.llmDefault ? await agentModelSelection(agent, settings) : undefined
+  const provider = selection?.provider ?? activeLlmProviderFrom(settings)
+  const catalog = selection ? connectionCatalogFrom(selection.connection, settings) : effectiveCatalogFrom(provider.id, settings)
+  const id = selection?.llmProviderId ?? provider.id
+  // Resolve against the full catalog first. A locked id must not turn into a different model's alias.
+  const resolve = (model: string) => resolveSelection({ llmProviderId: id, model }, [{ id, catalog }])?.wireModel
+  const availability = await provider.getModelAvailability(catalog, { settings })
+  const unavailable = new Set(availability?.unavailable.map(entry => entry.modelId))
+
+  function retryHint() {
+    const choices = catalog.filter(m => !unavailable.has(m.id)).map(m => {
+      const alias = m.isLatest && m.family
+      return alias && alias !== m.id && resolve(alias) === m.id ? `${m.id} (alias "${alias}")` : m.id
+    })
+    if (!choices.length) return 'No models are available on this account. Check the model account and plan in Settings.'
+    return `Available models are ${choices.join(', ')}. Leave out model to use the agent's default.`
+  }
+
+  return { llmProviderId: selection?.llmProviderId, resolve, unavailable, retryHint }
 }
 
 /**
- * Bind a model an agent names for an automation (a catalog id or a family
- * alias such as `sonnet`) to the connection the agent runs on. The name is
- * saved as given, so a family alias keeps following the family's latest model.
- * Throws with the valid ids when the connection has no such model, so the
- * agent can retry instead of the automation silently running on a default.
+ * Bind a model an agent names for an automation or new session. Save the
+ * original name so a family alias keeps following the family's latest model.
+ * Reject unknown or plan-blocked picks before a run can fall back to a default.
  */
 export async function bindAgentModelChoice(
   model: string | undefined,
@@ -72,17 +98,12 @@ export async function bindAgentModelChoice(
   /** The operation's settings, when the caller already read them. */
   settings?: AppSettings,
 ): Promise<{ model?: string; llmProviderId?: string }> {
-  if (!model) return { model }
-  const current = settings ?? await getSettings()
-  if (!current.llmDefault) return { model }
-  const connection = await agentModelConnection(agent, current)
-  const catalog = connectionCatalogFrom(connection, current)
-  const picked = resolveSelection({ llmProviderId: connection.id, model }, [{ id: connection.id, catalog }])
-  if (!picked) {
-    const ids = catalog.map((m) => m.id)
-    throw new Error(`Unknown model "${model}". Models available to this agent: ${ids.join(', ')}. Leave out model to use the agent's default.`)
-  }
-  return { model, llmProviderId: connection.id }
+  if (model === undefined) return {}
+  const { llmProviderId, resolve, unavailable, retryHint } = await agentModelOptions(agent, settings ?? await getSettings())
+  const wireModel = resolve(model)
+  if (!wireModel) throw new Error(`Unknown model "${model}". ${retryHint()}`)
+  if (unavailable.has(wireModel)) throw new Error(`Model "${model}" is unavailable on this plan. ${retryHint()}`)
+  return llmProviderId ? { model, llmProviderId } : { model }
 }
 
 /** Enforce selection access only for an explicit new binding. An attached

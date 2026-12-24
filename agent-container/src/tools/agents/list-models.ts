@@ -6,7 +6,7 @@ export const makeListModelsTool = (getCallerSessionId: () => string) => tool(
   'list_models',
   `List the model accounts and their models that the person this session runs for can use, as they see them in the composer.
 
-The account marked agentDefault is this agent's saved account. \`model\` is checked against the account marked checksModel: the saved account, or the app's default account when the saved default model can't run on the person's plan (for invoke_agent, the target agent's own accounts apply). A model marked unavailable cannot run on that person's plan. A model can be named by its id or its family alias.`,
+The account marked agentDefault is this agent's saved account. For this agent, choose an id or family alias from the account marked checksModel. This can be the app's default account if the saved default model cannot run. Skip models marked unavailable. Another agent or an automation owner may have different choices. If a tool rejects the model, use the alternatives in its error message.`,
   {},
   async () => {
     try {

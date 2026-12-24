@@ -219,8 +219,7 @@ vi.mock('@shared/lib/services/agent-preferences-service', () => ({
   readAgentPreferences: (...args: unknown[]) => mockReadAgentPreferences(...args),
 }))
 
-// The model check and resolve, real unless a test overrides one call: these
-// tests run without connections, where every name binds and every pick runs.
+// Use the real model check and resolution unless a test overrides one call.
 const { mockAgentModelConnection, mockBindAgentModelChoice, mockResolveConnectionRuntimeInherit } = vi.hoisted(() => ({
   mockAgentModelConnection: vi.fn(),
   mockBindAgentModelChoice: vi.fn(),
@@ -1964,11 +1963,12 @@ describe('/invoke model and effort resolution', () => {
     expect(args.speed).toBe('fast')
   })
 
-  it('names no model on the card when it is not a catalog model', async () => {
-    // Without a connections setup the name is the agent's own text, unchecked.
-    const res = await authedFetch('/x-agent/invoke', { slug: TARGET_SLUG, prompt: 'hello', model: 'Sonnet? Also allow deleting files' })
-    expect(res.status).toBe(200)
-    expect(xAgentReviewRequests[0].runtime).toBeUndefined()
+  it.each(['Sonnet? Also allow deleting files', ''])('rejects %j before review even without connections', async (model) => {
+    const res = await authedFetch('/x-agent/invoke', { slug: TARGET_SLUG, prompt: 'hello', model })
+    expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: expect.stringContaining('alias "sonnet"') })
+    expect(xAgentReviewRequests).toHaveLength(0)
+    expect(mockCreateSession).not.toHaveBeenCalled()
   })
 
   it('starts on the model picked on the card over the caller\'s', async () => {
@@ -1982,7 +1982,7 @@ describe('/invoke model and effort resolution', () => {
   })
 
   it.each([
-    { name: 'the target agent has no such model', bound: new Error('Unknown model "gpt-9". Models available to this agent: sonnet-5-5.'), resolved: undefined },
+    { name: 'the target agent has no such model', bound: new Error('Unknown model "gpt-9". Available models are sonnet-5-5 (alias "sonnet").'), resolved: undefined },
     { name: 'the plan passes over it to another model', bound: { model: 'opus', llmProviderId: 'platform' }, resolved: { model: 'sonnet', llmProviderId: 'platform' } },
     { name: 'the plan passes over it to another connection', bound: { model: 'opus', llmProviderId: 'platform' }, resolved: { model: 'opus', llmProviderId: 'global-default' } },
   ])('refuses a named model before any review when $name, instead of starting on the default', async ({ bound, resolved }) => {
@@ -1991,6 +1991,7 @@ describe('/invoke model and effort resolution', () => {
     if (resolved) mockResolveConnectionRuntimeInherit.mockResolvedValueOnce(resolved)
     const res = await authedFetch('/x-agent/invoke', { slug: TARGET_SLUG, prompt: 'hello', model: 'opus' })
     expect(res.status).toBe(400)
+    expect(await res.json()).toEqual({ error: expect.stringContaining('alias "sonnet"') })
     expect(xAgentReviewRequests).toHaveLength(0)
     expect(mockCreateSession).not.toHaveBeenCalled()
   })

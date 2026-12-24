@@ -21,7 +21,7 @@ import type { FileOps } from '@shared/lib/agent-actor/types'
 import type { ContainerSession, EffortLevel, MessageSender, SpeedLevel } from '@shared/lib/container/types'
 import type { SessionMetadata } from '@shared/lib/types/agent'
 import { clampEffortForDisplay, clampSpeedForDisplay } from '@shared/lib/container/runtime-options'
-import { bindAgentModelChoice } from '@shared/lib/llm-provider/connection-runtime'
+import { agentModelOptions, bindAgentModelChoice } from '@shared/lib/llm-provider/connection-runtime'
 import { connectionCatalogFrom } from '@shared/lib/llm-provider/connections'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { getSettings } from '@shared/lib/config/settings'
@@ -204,11 +204,12 @@ async function invokeRuntime(
   }
   const pick = { ...bound, effort, speed }
   const resolved = await resolve(pick)
-  // The resolve passes over a pick the member's plan cannot run.
+  // The connection or plan can change between binding and resolving the pick.
   if (bound.model && (resolved.model !== bound.model || resolved.llmProviderId !== bound.llmProviderId)) {
-    return { error: `Model "${model}" is not available on this plan. Leave out model to use the agent's default.` }
+    const options = await agentModelOptions(agentPrefs, settings)
+    return { error: `Model "${model}" is no longer available. ${options.retryHint()}` }
   }
-  // Only a catalog model is named to the person: without a connections setup the name is the agent's own text.
+  // The review card needs a connection to offer its model picker.
   if (!('connection' in resolved)) return { pick }
   const catalogModel = connectionCatalogFrom(resolved.connection, settings).find((m) => m.id === resolved.wireModel)
   // A legacy-pinned default can run a wire id its connection's catalog does not list.
@@ -319,7 +320,7 @@ export async function invokeAgent(caller: XAgentCaller, input: InvokeInput): Pro
     : undefined
   const savedDecision = decideAgain ? startRead(decideAgain()) : undefined
   const access = decideAgain ? undefined : startRead(callerHasRoleOnTarget(caller, targetSlug, 'user'))
-  if (existingSessionId && (model || effort || speed)) {
+  if (existingSessionId && (model !== undefined || effort || speed)) {
     return fail(400, 'model, effort and speed apply to new sessions only. Leave them out to continue session_id on its own model.')
   }
   // Attachments are read from the calling agent's workspace; a user has none.

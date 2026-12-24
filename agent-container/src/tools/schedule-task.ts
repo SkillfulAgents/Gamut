@@ -9,6 +9,7 @@
 import { tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
 import { inputManager } from '../input-manager'
+import { automationModel } from './model-choice'
 
 /**
  * How long to wait for the host to confirm the schedule before giving up.
@@ -86,12 +87,7 @@ Avoid recurring intervals shorter than 15 minutes unless truly necessary: freque
       .describe(
         'Optional IANA timezone for interpreting the schedule (e.g., "America/New_York", "Europe/London"). If not specified, uses the creating user\'s timezone.'
       ),
-    model: z
-      .string()
-      .optional()
-      .describe(
-        'Optional model for this task: a model id or a family name such as "sonnet". An unknown model is rejected with the list of valid ids. If not specified, uses the agent default.'
-      ),
+    model: automationModel,
     effort: z
       .enum(['low', 'medium', 'high', 'xhigh', 'max'])
       .optional()

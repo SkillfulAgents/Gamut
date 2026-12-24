@@ -15,6 +15,7 @@
 import { tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
 import { inputManager } from '../input-manager'
+import { automationModel } from './model-choice'
 
 /**
  * Generic HMAC verification profile for custom webhook endpoints. Covers ~80%
@@ -205,10 +206,7 @@ Use get_available_triggers first to discover what triggers are available for an 
       .record(z.string(), z.unknown())
       .optional()
       .describe('Optional configuration for the trigger (depends on trigger type)'),
-    model: z
-      .string()
-      .optional()
-      .describe('Optional model to use when this trigger fires: a model id or a family name such as "sonnet". An unknown model is rejected with the list of valid ids. If not specified, uses the agent default.'),
+    model: automationModel,
     effort: z
       .enum(['low', 'medium', 'high', 'xhigh', 'max'])
       .optional()
@@ -283,10 +281,7 @@ If the service reveals a signing secret only AFTER registration, attach it after
       .optional()
       .describe('Optional HMAC signature verification profile, if you already know the signing secret'),
     filter_exp: z.string().optional().describe(FILTER_EXP_DESCRIPTION),
-    model: z
-      .string()
-      .optional()
-      .describe('Optional model to use when this endpoint fires: a model id or a family name such as "sonnet". An unknown model is rejected with the list of valid ids. If not specified, uses the agent default.'),
+    model: automationModel,
     effort: z
       .enum(['low', 'medium', 'high', 'xhigh', 'max'])
       .optional()

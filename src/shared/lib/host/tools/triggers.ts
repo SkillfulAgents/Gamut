@@ -17,12 +17,13 @@ import {
   createWebhookTrigger,
   getWebhookTrigger,
   listActiveWebhookTriggers,
+  resolvePlatformMemberForCandidates,
   updateWebhookTriggerPrompt,
 } from '@shared/lib/services/webhook-trigger-service'
 import { updateWebhookTriggerInputSchema, type WebhookTriggerUpdateInput } from '@shared/lib/services/automation-update-schema'
 import { extractEndpointUrl } from '@shared/lib/services/webhook-endpoint-schema'
 import { agentModelChoice, errorMessage, parseToolInput, rejected, resolved, sessionOwnerOf } from './host-tool-result'
-import { resolvePlatformMemberForSession } from './platform-member'
+import { resolvePlatformMemberForOwner } from './platform-member'
 
 /** Composio triggers need platform Composio, and their events arrive through the webhook relay. */
 async function composioTriggersUnavailable(): Promise<string | null> {
@@ -104,9 +105,14 @@ export async function setupTrigger({ agentSlug, sessionId, toolUseId, input: raw
       return rejected(`Invalid trigger type "${input.trigger_type}" for this account.${suggestion}`)
     }
 
+    const createdByUserId = await sessionOwnerOf(agentSlug, sessionId)
     let modelChoice: { model?: string; llmProviderId?: string }
     try {
-      modelChoice = await agentModelChoice(agentSlug, input.model)
+      // Match resolveTriggerPrincipal at delivery, including its connected-account fallback.
+      const principal = input.model !== undefined && account.userId
+        ? await resolvePlatformMemberForCandidates([createdByUserId, account.userId])
+        : null
+      modelChoice = await agentModelChoice(agentSlug, input.model, principal?.userId ?? createdByUserId ?? account.userId)
     } catch (error) {
       return rejected(errorMessage(error))
     }
@@ -116,7 +122,7 @@ export async function setupTrigger({ agentSlug, sessionId, toolUseId, input: raw
     // (SUP-765). Host tools run off the stream loop with no guaranteed ALS
     // scope, so when none is active mint explicitly under the session's
     // member instead of letting the call go out as a bare org token.
-    const sessionMemberId = await resolvePlatformMemberForSession(agentSlug, sessionId)
+    const sessionMemberId = await resolvePlatformMemberForOwner(createdByUserId)
     const mintAttribution =
       (await attribution.current()) ??
       // Never mint as the opaque-key 'local' placeholder — that would send `token::local`.
@@ -140,7 +146,7 @@ export async function setupTrigger({ agentSlug, sessionId, toolUseId, input: raw
         prompt: input.prompt,
         name: input.name,
         createdBySessionId: sessionId,
-        createdByUserId: await sessionOwnerOf(agentSlug, sessionId),
+        createdByUserId,
         mintedByMemberId,
         ...modelChoice,
         effort: input.effort,
