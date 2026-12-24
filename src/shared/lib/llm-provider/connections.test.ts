@@ -70,11 +70,12 @@ import {
   resolveGlobalSelection,
   connectionCatalog,
   connectionAutoGuidance,
+  selectableConnectionRows,
 } from './connections'
 import { importLlmConnections } from '../db/data-migrations/0003-import-llm-connections'
 import { runDataMigrations } from '../db/data-migrations'
 import { syncProviderSettings, ensureManagedPlatformConnection } from './connection-settings'
-import { bindAgentModelChoice, connectionNeedsAttachment, connectionRuntime, resolveConnectionRuntimeInherit } from './connection-runtime'
+import { agentModelConnection, bindAgentModelChoice, connectionNeedsAttachment, connectionRuntime, resolveConnectionRuntimeInherit } from './connection-runtime'
 import { runWithRequestUser } from '../platform-attribution/request-context'
 import { LlmProviderNotFoundError } from '../agent-runtime-errors/llm-provider-not-found/llm-provider-not-found-error'
 
@@ -243,6 +244,19 @@ describe('LLM connections', () => {
     await expect(compareAndSetGlobalDefault(changed.after, changed.before)).resolves.toBe(true)
     expect(state.settings.llmDefault).toEqual({ llmProviderId: first, model: 'a' })
     expect(state.settings.llmSummarizer).toEqual(summarizer)
+  })
+
+  it('selects the rows a person may pick, plus the current one', async () => {
+    await state.db!.insert(user).values({ id: 'alice', name: 'Alice', email: 'alice@example.com' }).run()
+    const shared = await add()
+    const personal = await add('Personal', 'alice')
+    expect((await selectableConnectionRows('bob')).map((row) => row.id)).toEqual([shared])
+    expect((await selectableConnectionRows(undefined)).map((row) => row.id)).toEqual([shared])
+    expect((await selectableConnectionRows('alice')).map((row) => row.id).sort()).toEqual([shared, personal].sort())
+    expect((await selectableConnectionRows('bob', personal)).map((row) => row.id).sort()).toEqual([shared, personal].sort())
+    const other = await add('Other', 'alice')
+    expect((await selectableConnectionRows(undefined, undefined, personal)).map((row) => row.id).sort()).toEqual([shared, personal].sort())
+    expect((await selectableConnectionRows(undefined, personal, other)).map((row) => row.id).sort()).toEqual([shared, personal, other].sort())
   })
 
   it('rejects personal defaults and only exposes another owner through the attached session', async () => {
@@ -1029,6 +1043,18 @@ describe('a model the provider says cannot run counts as unset (SUP-1124)', () =
     await setGlobalSelection('default', { llmProviderId: id, model: 'a' })
     for (const model of three) locked.add(model.id)
     expect(await resolveSelectionHierarchy()).toMatchObject({ wireModel: 'model-a' })
+  })
+
+  it('binds an agent model to the app default account while the saved default model is locked', async () => {
+    const fallback = await add()
+    const saved = await addThree()
+    await setGlobalSelection('default', { llmProviderId: fallback, model: 'model-a' })
+    const agent = { defaultModel: 'b', defaultLlmProviderId: saved }
+    locked.add('model-b')
+    expect((await agentModelConnection(agent, state.settings)).id).toBe(fallback)
+    await expect(bindAgentModelChoice('model-c', agent)).rejects.toThrow('Unknown model "model-c". Models available to this agent: model-a.')
+    locked.clear()
+    expect((await agentModelConnection(agent, state.settings)).id).toBe(saved)
   })
 
   it('leaves saved settings as saved', async () => {

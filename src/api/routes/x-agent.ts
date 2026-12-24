@@ -20,6 +20,12 @@ import { isAuthMode } from '@shared/lib/auth/mode'
 import { requireAgentCaller } from '../middleware/agent-caller'
 import { createAgent } from '@shared/lib/services/agent-service'
 import { EFFORT_LEVELS, SPEED_LEVELS } from '@shared/lib/container/types'
+import { agents } from '@shared/lib/agent-actor'
+import { runWithOptionalUser } from '@shared/lib/platform-attribution'
+import { connectionCatalogFrom, providerForConnection, resolveGlobalSelection, selectableConnectionRows } from '@shared/lib/llm-provider/connections'
+import { effectiveModelsFrom, getSettings } from '@shared/lib/config/settings'
+import { agentModelConnection, resolveConnectionRuntimeInherit } from '@shared/lib/llm-provider/connection-runtime'
+import { readAgentPreferences } from '@shared/lib/services/agent-preferences-service'
 import { announceAgentCreated } from '@shared/lib/services/collaboration-events'
 import { listAgentMembers } from '@shared/lib/services/agent-members-service'
 import {
@@ -37,7 +43,7 @@ import {
   listVisibleAgents,
   openDeliveredFile,
 } from '@shared/lib/services/x-agent/operations'
-import { invokeAgent } from '@shared/lib/services/x-agent/invoke'
+import { invokeAgent, listingUsers } from '@shared/lib/services/x-agent/invoke'
 
 // Typed context variables for the x-agent router. Using Hono's generic instead
 // of `as never` casts gives us type safety on c.get/c.set.
@@ -83,6 +89,54 @@ xAgent.post('/members', async (c) => {
     truncated: members.length > MAX_LISTED_MEMBERS,
     members: members.slice(0, MAX_LISTED_MEMBERS).map(({ id, name, email, role, invited }) => ({ id, name, email, role, invited })),
   })
+})
+
+// ----------------------------------------------------------------------------
+// POST /api/x-agent/models - the accounts and models the caller's person
+// could pick in the composer, plus the agent's own. Not reviewed: it reads
+// what that person's composer already shows them.
+// ----------------------------------------------------------------------------
+
+xAgent.post('/models', zValidator('json', z.object({ _callerSessionId: z.string().optional() })), async (c) => {
+  const callerSlug = getCallerSlug(c)
+  const { _callerSessionId: sessionId } = c.req.valid('json')
+  const settings = await getSettings()
+  const meta = sessionId ? await (await agents.require(callerSlug)).sessions.metadata(sessionId) : null
+  const { runsAs, viewer } = await listingUsers(callerSlug, sessionId, meta?.createdByUserId)
+  // Plans are read as an invoke from this session runs; personal accounts are the viewer's.
+  const accounts = await runWithOptionalUser(runsAs, async () => {
+    const prefs = await readAgentPreferences(callerSlug, settings)
+    // The agent's own account, listed even when it is another member's, as the composer lists it.
+    // Read from the stored preference, so no plan lookup can fail the listing.
+    const own = prefs.defaultLlmProviderId ?? (await resolveGlobalSelection(undefined, settings))?.llmProviderId
+    // The plan lookups below are hints: one that fails leaves its account unlisted or unmarked.
+    // `checksModel` only marks a listed account; it makes none visible.
+    const [checksModel, session] = await Promise.all([
+      settings.llmDefault ? agentModelConnection(prefs, settings).then((row) => row.id, () => undefined) : undefined,
+      // The session's own account, as its composer lists it to a viewer, without the session owner's other accounts.
+      meta && (viewer || !isAuthMode()) ? resolveConnectionRuntimeInherit(meta, prefs, effectiveModelsFrom(settings), settings).then((runtime) => runtime.llmProviderId ?? undefined, () => undefined) : undefined,
+    ])
+    return Promise.all((await selectableConnectionRows(viewer, own ?? undefined, session)).map(async (row) => {
+      const catalog = connectionCatalogFrom(row, settings)
+      // The plan mark is a hint: an account whose plan cannot be read is listed without it.
+      const availability = await providerForConnection(row).getModelAvailability(catalog, { settings }).catch(() => null)
+      const unavailable = new Set(availability?.unavailable.map((entry) => entry.modelId))
+      return {
+        id: row.id,
+        name: row.name,
+        provider: row.provider,
+        ...(row.id === own ? { agentDefault: true } : {}),
+        ...(row.id === checksModel ? { checksModel: true } : {}),
+        models: catalog.map((m) => ({
+          id: m.id,
+          label: m.label,
+          ...(m.isLatest && m.family ? { alias: m.family } : {}),
+          ...(unavailable.has(m.id) ? { unavailable: true } : {}),
+        })),
+      }
+    }))
+  })
+  return c.json({ accounts })
 })
 
 // ----------------------------------------------------------------------------

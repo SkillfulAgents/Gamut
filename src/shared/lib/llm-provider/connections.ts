@@ -131,7 +131,7 @@ export function mutateConnections<T>(work: () => Promise<T>): Promise<T> {
 
 type VisibleConnectionRow = { connection: ConnectionRow; ownerName: string | null }
 
-async function readVisibleConnections(viewer: ConnectionViewer, currentId?: string): Promise<VisibleConnectionRow[]> {
+async function readVisibleConnections(viewer: ConnectionViewer, ...currentIds: (string | undefined)[]): Promise<VisibleConnectionRow[]> {
   return db
     .select({ connection: llmConnections, ownerName: user.name })
     .from(llmConnections)
@@ -140,10 +140,15 @@ async function readVisibleConnections(viewer: ConnectionViewer, currentId?: stri
       or(
         isNull(llmConnections.userId),
         ...(viewer.userId ? [eq(llmConnections.userId, viewer.userId)] : []),
-        ...(currentId ? [eq(llmConnections.id, currentId)] : [])
+        ...currentIds.flatMap((id) => (id ? [eq(llmConnections.id, id)] : []))
       )
     )
     .all()
+}
+
+/** The connection rows a user (or no one) may pick, plus `currentIds`. */
+export async function selectableConnectionRows(userId: string | undefined, ...currentIds: (string | undefined)[]): Promise<ConnectionRow[]> {
+  return (await readVisibleConnections({ userId: userId ?? null, admin: false }, ...currentIds)).map(({ connection }) => connection)
 }
 
 const readById = (rows: VisibleConnectionRow[]): ReadConnections => new Map(rows.map(({ connection }) => [connection.id, connection]))
