@@ -2454,14 +2454,14 @@ describe('POST /api/agents/import-template', () => {
     const res = await postFormData(app, '/api/agents/import-template', buildImportForm('full'))
 
     expect(res.status).toBe(201)
-    expect(importAgentFromTemplate).toHaveBeenCalledWith(expect.any(Buffer), undefined, 'full')
+    expect(importAgentFromTemplate).toHaveBeenCalledWith(expect.any(Buffer), undefined, 'full', undefined)
   })
 
   it('forwards mode=template to importAgentFromTemplate', async () => {
     const res = await postFormData(app, '/api/agents/import-template', buildImportForm('template'))
 
     expect(res.status).toBe(201)
-    expect(importAgentFromTemplate).toHaveBeenCalledWith(expect.any(Buffer), undefined, 'template')
+    expect(importAgentFromTemplate).toHaveBeenCalledWith(expect.any(Buffer), undefined, 'template', undefined)
   })
 
   it('returns the optional template prompt for the post-install composer handoff', async () => {
@@ -2701,6 +2701,7 @@ describe('POST /api/agents/import-template (chunked)', () => {
       assembled,
       undefined,
       'full',
+      undefined,
     )
   })
 
@@ -2715,7 +2716,7 @@ describe('POST /api/agents/import-template (chunked)', () => {
       expect(res.status).toBe(201)
       expect(await res.json()).toMatchObject({ slug: 'imported-agent' })
     }
-    expect(importAgentFromTemplate).toHaveBeenCalledExactlyOnceWith(first, undefined, 'full')
+    expect(importAgentFromTemplate).toHaveBeenCalledExactlyOnceWith(first, undefined, 'full', undefined)
   })
 
   it('passes name override on final chunk', async () => {
@@ -2737,6 +2738,7 @@ describe('POST /api/agents/import-template (chunked)', () => {
       assembled,
       'My Agent',
       'template',
+      undefined,
     )
   })
 

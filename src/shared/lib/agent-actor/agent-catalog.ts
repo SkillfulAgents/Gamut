@@ -197,11 +197,11 @@ export function createAgentCatalog(): AgentCatalog {
       if (request) {
         const { receiptKey, ownerId } = request
         await batch([
-          db.insert(appRecords).values({
+          ...(receiptKey ? [db.insert(appRecords).values({
             key: receiptKey,
             value: serializeRecordValue(receiptKey, { slug, ready: false }, agentCreationReceiptSchema),
             revision: 1, updatedAt: createdAt,
-          }),
+          })] : []),
           insertAgent,
           ...(ownerId ? [db.insert(agentAcl).values({ id: randomUUID(), userId: ownerId, agentSlug: slug, role: 'owner', createdAt })] : []),
         ])
@@ -247,7 +247,10 @@ export function createAgentCatalog(): AgentCatalog {
       return row === undefined ? null : toReference(row)
     },
     remove: async (slug) => {
-      await db.delete(agentRows).where(eq(agentRows.slug, slug)).run()
+      await batch([
+        db.delete(agentAcl).where(eq(agentAcl.agentSlug, slug)),
+        db.delete(agentRows).where(eq(agentRows.slug, slug)),
+      ])
       await releaseAgentHandle(slug)
     },
   }

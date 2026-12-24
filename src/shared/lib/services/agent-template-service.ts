@@ -934,6 +934,7 @@ export async function importAgentFromTemplate(
   zip: ZipSource,
   nameOverride?: string,
   mode: 'template' | 'full' = 'template',
+  ownerId?: string,
 ): Promise<ApiAgent> {
   const reader = await openZipSource(zip)
   let createdAgentSlug: string | undefined
@@ -951,7 +952,7 @@ export async function importAgentFromTemplate(
 
     const effectiveName = nameOverride?.trim() || agentName
 
-    const agent = await createAgentFromExistingWorkspace(effectiveName || 'Imported Agent')
+    const agent = await createAgentFromExistingWorkspace(effectiveName || 'Imported Agent', ownerId)
     createdAgentSlug = agent.slug
     const actor = await catalog.require(agent.slug)
 
@@ -1002,23 +1003,27 @@ export async function importAgentFromTemplate(
     const result = await getAgentWithStatus(agent.slug)
     return result || agent
   } catch (error) {
-    if (createdAgentSlug) {
-      // Creation is provisional until extraction and post-processing succeed.
-      // Use normal deletion so a concurrently started container is stopped
-      // before removing the partial workspace and evicting its actor.
-      try {
-        await deleteAgent(createdAgentSlug)
-      } catch (cleanupError) {
-        throw new AggregateError(
-          [error, cleanupError],
-          `Import failed and cleanup of agent "${createdAgentSlug}" failed`,
-          { cause: error },
-        )
-      }
-    }
+    if (createdAgentSlug) await deletePartialAgent(createdAgentSlug, error)
     throw error
   } finally {
     reader.close()
+  }
+}
+
+/**
+ * Creation is provisional until extraction and post-processing succeed.
+ * Use normal deletion so a concurrently started container is stopped
+ * before removing the partial workspace and evicting its actor.
+ */
+async function deletePartialAgent(slug: string, error: unknown): Promise<void> {
+  try {
+    await deleteAgent(slug)
+  } catch (cleanupError) {
+    throw new AggregateError(
+      [error, cleanupError],
+      `Import failed and cleanup of agent "${slug}" failed`,
+      { cause: error },
+    )
   }
 }
 
@@ -1035,6 +1040,7 @@ export async function installAgentFromSkillset(
   agentPath: string,
   agentName: string,
   agentVersion: string,
+  ownerId?: string,
 ): Promise<ApiAgent> {
   const repoDir = getSkillsetRepoDirForRef(skillsetRef)
   if (!(await isCacheReady(repoDir, skillsetRef.provider))) {
@@ -1049,7 +1055,28 @@ export async function installAgentFromSkillset(
   }
 
   // Create a new agent
-  const agent = await createAgentFromExistingWorkspace(agentName)
+  const agent = await createAgentFromExistingWorkspace(agentName, ownerId)
+  try {
+    await fillAgentFromSkillset(agent, skillsetRef, repoDir, agentDirInRepo, agentPath, agentName, agentVersion)
+  } catch (error) {
+    await deletePartialAgent(agent.slug, error)
+    throw error
+  }
+
+  // Re-read the agent
+  const result = await getAgentWithStatus(agent.slug)
+  return result || agent
+}
+
+async function fillAgentFromSkillset(
+  agent: ApiAgent,
+  skillsetRef: SkillsetRef,
+  repoDir: string,
+  agentDirInRepo: string,
+  agentPath: string,
+  agentName: string,
+  agentVersion: string,
+): Promise<void> {
   const actor = await catalog.require(agent.slug)
 
   // Start with the avatar the library showed for this template, when the
@@ -1090,10 +1117,6 @@ export async function installAgentFromSkillset(
   }
 
   await putInstalledAgentMetadata(actor, metadata)
-
-  // Re-read the agent
-  const result = await getAgentWithStatus(agent.slug)
-  return result || agent
 }
 
 // ============================================================================

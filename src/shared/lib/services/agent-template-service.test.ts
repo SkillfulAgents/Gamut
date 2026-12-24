@@ -2972,7 +2972,9 @@ describe('installAgentFromSkillset', () => {
         indexPath === 'directory' ? agentPath : `${agentPath}/${indexPath}`,
         'My Agent',
         '1.0.0',
+        'owner-1',
       )
+      expect(mockCreateAgent).toHaveBeenCalledWith('My Agent', 'owner-1')
 
       // The template instructions are in place as AGENTS.md; the identity (the chosen name,
       // the template's description, the install-time createdAt) is adopted

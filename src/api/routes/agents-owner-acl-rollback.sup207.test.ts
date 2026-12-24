@@ -4,18 +4,10 @@ import { Hono } from 'hono'
 // ---------------------------------------------------------------------------
 // SUP-207 — Auth mode: failed owner ACL insert leaves orphaned agent workspace.
 //
-// In AUTH_MODE, the three agent-creation routes create the agent's on-disk
-// workspace BEFORE inserting the owner ACL row:
-//   - POST /api/agents              (createAgent + createOwnerAcl)
-//   - POST /api/agents/import-template      (importAgentFromTemplate + createOwnerAcl)
-//   - POST /api/agents/install-from-skillset (installAgentFromSkillset + createOwnerAcl)
-// If the ACL insert throws, the route returns 500 but never deletes the
-// just-created workspace, orphaning an agent dir with no owner ACL.
-//
-// These tests drive the owner ACL insert to fail and assert the route both
-// returns 500 AND rolls back the workspace via deleteAgent(slug). Regression
-// cases assert the happy path still 201s without any rollback, and that
-// non-auth mode neither inserts an ACL nor rolls back.
+// In AUTH_MODE, POST /api/agents writes the workspace before it inserts the
+// owner ACL row. When that insert throws, the route returns 500 AND rolls the
+// workspace back via deleteAgent(slug). Import and install save the owner
+// together with the agent, so for them only the owner handed over is checked.
 //
 // The mock preamble mirrors security-repro.test.ts: it satisfies the union of
 // everything agents.ts imports at module load. The db mock is driven by
@@ -286,31 +278,26 @@ describe('SUP-207: owner ACL insert failure rolls back the created workspace (AU
     )
   })
 
-  it('POST /api/agents/import-template — rolls back the imported workspace when the owner ACL insert fails', async () => {
-    mockImportAgentFromTemplate.mockResolvedValue({ slug: 'orphan-import', name: 'Imported', status: 'stopped', containerPort: null })
-    mockDbInsertValues.mockImplementation(() => { throw new Error('ACL insert failed') })
+  it('hands the creator to the import and the install, which save the owner with the agent', async () => {
+    const created = { name: 'New', status: 'stopped', containerPort: null }
+    mockImportAgentFromTemplate.mockResolvedValue({ ...created, slug: 'imported' })
+    mockInstallAgentFromSkillset.mockResolvedValue({ ...created, slug: 'installed' })
+    const announced: unknown[] = []
+    const publish = vi.spyOn(globalFeed, 'publishToUsers').mockImplementation((userIds, event) => { announced.push([[...userIds], event]) })
 
-    const res = await appWithAgents().request('http://localhost/api/agents/import-template', {
-      method: 'POST',
-      body: importTemplateFormData(),
-    })
-
-    expect(res.status).toBe(500)
-    expect(mockDeleteAgent).toHaveBeenCalledWith('orphan-import')
-  })
-
-  it('POST /api/agents/install-from-skillset — rolls back the installed workspace when the owner ACL insert fails', async () => {
-    mockInstallAgentFromSkillset.mockResolvedValue({ slug: 'orphan-skillset', name: 'Installed', status: 'stopped', containerPort: null })
-    mockDbInsertValues.mockImplementation(() => { throw new Error('ACL insert failed') })
-
-    const res = await appWithAgents().request('http://localhost/api/agents/install-from-skillset', {
+    await appWithAgents().request('http://localhost/api/agents/import-template', { method: 'POST', body: importTemplateFormData() })
+    await appWithAgents().request('http://localhost/api/agents/install-from-skillset', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ skillsetId: 'test-skillset', agentPath: 'agents/demo' }),
     })
 
-    expect(res.status).toBe(500)
-    expect(mockDeleteAgent).toHaveBeenCalledWith('orphan-skillset')
+    publish.mockRestore()
+
+    expect(mockImportAgentFromTemplate.mock.calls[0].at(-1)).toBe(ACTING_USER_ID)
+    expect(mockInstallAgentFromSkillset.mock.calls[0].at(-1)).toBe(ACTING_USER_ID)
+    expect(announced).toEqual(['imported', 'installed'].map((agentSlug) => [[ACTING_USER_ID], { type: 'agent_created', agentSlug }]))
+    expect(mockDbInsertValues).not.toHaveBeenCalled()
   })
 
   it('does not mask the original error if the rollback itself fails', async () => {

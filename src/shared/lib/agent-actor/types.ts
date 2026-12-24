@@ -279,7 +279,7 @@ export interface AgentCatalog {
    * Record a new local agent. The caller has written its workspace already.
    * Without an avatar it is given a random one.
    */
-  insert(record: { slug: AgentSlug; name: string; description?: string; avatar?: AgentAvatar; createdAt: Date }, request?: { receiptKey: string; ownerId?: string }): Promise<AgentReference>
+  insert(record: { slug: AgentSlug; name: string; description?: string; avatar?: AgentAvatar; createdAt: Date }, request?: { receiptKey?: string; ownerId?: string }): Promise<AgentReference>
   /** Change an agent's identity or appearance; null when there is no such agent. */
   update(slug: AgentSlug, changes: AgentIdentityChanges): Promise<AgentReference | null>
   /**

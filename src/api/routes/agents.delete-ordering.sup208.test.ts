@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { Hono } from 'hono'
 import { readyTeamBrain, type TeamBrainStored } from '@shared/lib/config/team-brain-schema'
+import { globalFeed } from '@shared/lib/notifications/global-feed'
 
 // ---------------------------------------------------------------------------
 // SUP-208: agent delete must run peripheral cleanup BEFORE the irreversible
@@ -311,6 +312,19 @@ describe('SUP-208: DELETE /api/agents/:id — peripheral cleanup precedes worksp
 
     expect(cleanupOrder).toBeLessThan(deleteOrder)
     expect(policyOrder).toBeLessThan(deleteOrder)
+  })
+
+  it('tells every client to recheck its agents only once the agent and its owner are gone', async () => {
+    const publish = vi.spyOn(globalFeed, 'publish')
+    mockDeleteAgent.mockRejectedValueOnce(new Error('folder is busy'))
+
+    expect((await deleteAgentReq()).status).toBe(500)
+    expect(publish).not.toHaveBeenCalled()
+
+    expect((await deleteAgentReq()).status).toBe(204)
+    expect(publish).toHaveBeenCalledWith({ type: 'notifications_changed' })
+    expect(mockDeleteAgent.mock.invocationCallOrder.at(-1)!).toBeLessThan(publish.mock.invocationCallOrder[0])
+    publish.mockRestore()
   })
 
   it('returns 404 and never touches the workspace when the agent does not exist', async () => {

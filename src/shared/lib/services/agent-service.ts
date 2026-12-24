@@ -326,12 +326,13 @@ export async function createAgent(input: CreateAgentInput): Promise<ApiAgent> {
 async function writeNewAgent(
   identity: { name: string; description?: string; avatar?: AgentAvatar },
   body: string,
+  ownerId?: string,
 ): Promise<AgentReference> {
   // Mint an opaque id — the name no longer feeds the folder, so the "Untitled"
   // promptless-create flow can't poison it.
   const slug = await agents.mint()
   const createdAt = new Date()
-  const record = await agents.insert({ slug, name: identity.name, description: identity.description, avatar: identity.avatar, createdAt })
+  const record = await agents.insert({ slug, name: identity.name, description: identity.description, avatar: identity.avatar, createdAt }, { ownerId })
 
   try {
     await writeAgentWorkspace(record, body)
@@ -548,10 +549,10 @@ export async function stopAgentsAndRemoveWorkspaces(): Promise<void> {
  * Used by template import/install which populates the workspace after creation
  * and then adopts the identity the template carries.
  */
-export async function createAgentFromExistingWorkspace(rawName: string): Promise<ApiAgent> {
+export async function createAgentFromExistingWorkspace(rawName: string, ownerId?: string): Promise<ApiAgent> {
   const name = String(rawName)
   // A basic AGENTS.md (may be overwritten by template)
-  const record = await writeNewAgent({ name }, DEFAULT_AGENT_INSTRUCTIONS)
+  const record = await writeNewAgent({ name }, DEFAULT_AGENT_INSTRUCTIONS, ownerId)
   return newAgentResponse(record, await teamBrainOf())
 }
 

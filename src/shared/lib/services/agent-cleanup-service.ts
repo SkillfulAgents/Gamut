@@ -1,4 +1,3 @@
-import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { db } from '@shared/lib/db'
 import { batch } from '@shared/lib/db/batch'
 import {
@@ -11,7 +10,6 @@ import {
   agentRemoteMcps,
   proxyAuditLog,
   mcpAuditLog,
-  agentAcl,
   messageAuthor,
   proxyRules,
 } from '@shared/lib/db/schema'
@@ -45,7 +43,6 @@ export async function cleanupAgentData(agentSlug: string): Promise<void> {
     // Agent-scoped proxy rules (versions cascade); a later agent reusing the
     // slug must not inherit them. Account-wide rules stay.
     db.delete(proxyRules).where(eq(proxyRules.agentSlug, agentSlug)),
-    db.delete(agentAcl).where(eq(agentAcl.agentSlug, agentSlug)),
     db.delete(messageAuthor).where(eq(messageAuthor.agentSlug, agentSlug)),
     // Todo board items outlive the agent: they let go of it instead.
     ...unlinkAgentStatements(agentSlug),
@@ -58,9 +55,6 @@ export async function cleanupAgentData(agentSlug: string): Promise<void> {
   })
   // A later agent that gets the same slug must not inherit its "always" grants.
   await (await agents.require(agentSlug)).inputs.computerUse.revokeAll()
-  // ACL rows are gone too, so an agent-scoped hint could be filtered out.
-  // This content-free hint makes every connected cache recheck its own scope.
-  globalFeed.publish({ type: 'notifications_changed' })
   invalidateRuleCache()
   for (const rule of scopedRules) await auditRuleChange('deleted', rule, { by: 'system', reason: 'agent_deleted' })
 }

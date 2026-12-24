@@ -1187,8 +1187,9 @@ async function processImport(c: Context, zip: ZipSource, formData: FormData) {
   const mode = formData.get('mode') as string | null
   const importMode = mode === 'full' ? 'full' : 'template'
 
-  const agent = await importAgentFromTemplate(zip, nameOverride || undefined, importMode)
-  await createOwnerAclOrRollback(c, agent.slug)
+  const ownerId = getViewerUserId(c) ?? undefined
+  const agent = await importAgentFromTemplate(zip, nameOverride || undefined, importMode, ownerId)
+  if (ownerId) announceAgentCreated(agent.slug, [ownerId])
   try {
     const [onboarding, templatePrompt] = await Promise.all([
       hasOnboardingSkill(agent.slug),
@@ -1248,14 +1249,16 @@ agents.post('/install-from-skillset', async (c) => {
       return c.json({ error: 'Skillset not found' }, 404)
     }
 
+    const ownerId = getViewerUserId(c) ?? undefined
     const agent = await installAgentFromSkillset(
       toSkillsetRef(config),
       agentPath,
       agentName || agentPath,
       agentVersion || '0.0.0',
+      ownerId,
     )
 
-    await createOwnerAclOrRollback(c, agent.slug)
+    if (ownerId) announceAgentCreated(agent.slug, [ownerId])
     const [onboarding, templatePrompt] = await Promise.all([
       hasOnboardingSkill(agent.slug),
       getAgentTemplatePrompt(agent.slug),
@@ -1678,7 +1681,7 @@ agents.delete('/:id', ResolveAgent(), AgentAdmin(), async (c) => {
     const teamBrain = await getTeamBrain()
     if (teamBrain?.agentSlug === slug) await changeDrives(() => releaseVolume(teamBrain.volumeId, slug), { removes: (row, agent) => row.volumeId === teamBrain.volumeId && agent !== slug })
 
-    // Clean up all peripheral data (triggers, integrations, tasks, ACLs, etc.).
+    // Clean up all peripheral data (triggers, integrations, tasks, etc.).
     // This runs BEFORE the irreversible workspace removal: if any peripheral
     // cleanup throws, the route returns 500 with the workspace still intact, so
     // the delete is safely retryable instead of leaving orphaned rows pointing
@@ -1691,6 +1694,9 @@ agents.delete('/:id', ResolveAgent(), AgentAdmin(), async (c) => {
     if (!deleted) {
       return c.json({ error: 'Agent not found' }, 404)
     }
+    // ACL rows are gone too, so an agent-scoped hint could be filtered out.
+    // This content-free hint makes every connected cache recheck its own scope.
+    globalFeed.publish({ type: 'notifications_changed' })
 
     // The Team Brain record names its agent; with the agent gone there is no Team Brain. Its drive stays. A set-up
     // keeps its claim: it resumes at where Team Brain lives, or Discard removes it.

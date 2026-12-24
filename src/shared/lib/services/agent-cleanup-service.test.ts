@@ -1,5 +1,4 @@
 import { seedAgents } from '@shared/lib/db/testing/seed-agents'
-import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { backgroundSettled } from '@shared/lib/background'
 import * as fs from 'fs'
@@ -397,8 +396,7 @@ describe('agent-cleanup-service', () => {
       expect(countRows(schema.scheduledTasks, OTHER_AGENT_SLUG)).toBe(1)
     })
 
-    it('deletes notifications and refreshes caches after the ACL is removed', async () => {
-      const publish = vi.spyOn(globalFeed, 'publish')
+    it('deletes notifications', async () => {
       insertNotification('n-1', AGENT_SLUG)
       insertNotification('n-other', OTHER_AGENT_SLUG)
 
@@ -406,8 +404,6 @@ describe('agent-cleanup-service', () => {
 
       expect(countRows(schema.notifications, AGENT_SLUG)).toBe(0)
       expect(countRows(schema.notifications, OTHER_AGENT_SLUG)).toBe(1)
-      expect(publish).toHaveBeenCalledWith({ type: 'notifications_changed' })
-      publish.mockRestore()
     })
 
     it('deletes agent remote MCP mappings but not the MCP server', async () => {
@@ -445,15 +441,13 @@ describe('agent-cleanup-service', () => {
       expect(countRows(schema.mcpAuditLog, OTHER_AGENT_SLUG)).toBe(1)
     })
 
-    it('deletes ACL entries', async () => {
+    it('keeps the owner until the agent itself is removed, so a failed delete can be retried', async () => {
       insertUser('user-1')
       insertAgentAcl(AGENT_SLUG, 'user-1', 'owner')
-      insertAgentAcl(OTHER_AGENT_SLUG, 'user-1', 'user')
 
       await cleanupAgentData(AGENT_SLUG)
 
-      expect(countRows(schema.agentAcl, AGENT_SLUG)).toBe(0)
-      expect(countRows(schema.agentAcl, OTHER_AGENT_SLUG)).toBe(1)
+      expect(countRows(schema.agentAcl, AGENT_SLUG)).toBe(1)
     })
 
     it('deletes message author records', async () => {
@@ -510,7 +504,6 @@ describe('agent-cleanup-service', () => {
       insertAgentRemoteMcp(AGENT_SLUG, 'mcp-1')
       insertProxyAuditLog(AGENT_SLUG)
       insertMcpAuditLog(AGENT_SLUG, 'mcp-1')
-      insertAgentAcl(AGENT_SLUG, 'user-1', 'owner')
       insertMessageAuthor(AGENT_SLUG, 'user-1')
 
       await cleanupAgentData(AGENT_SLUG)
@@ -522,7 +515,6 @@ describe('agent-cleanup-service', () => {
       expect(countRows(schema.agentRemoteMcps, AGENT_SLUG)).toBe(0)
       expect(countRows(schema.proxyAuditLog, AGENT_SLUG)).toBe(0)
       expect(countRows(schema.mcpAuditLog, AGENT_SLUG)).toBe(0)
-      expect(countRows(schema.agentAcl, AGENT_SLUG)).toBe(0)
       expect(countRows(schema.messageAuthor, AGENT_SLUG)).toBe(0)
       const triggers = testDb.select().from(schema.webhookTriggers)
         .where(eq(schema.webhookTriggers.agentSlug, AGENT_SLUG))
