@@ -1423,6 +1423,19 @@ export const COMMON_MCP_SERVERS: CommonMcpServer[] = [
     },
   },
   {
+    slug: 'mint',
+    displayName: 'Mint',
+    description: 'AI 3D model, image, video, and audio generation',
+    url: 'https://mcp.mint.gg/mcp',
+    authType: 'oauth',
+    category: 'Documents & Content',
+    setup: {
+      steps: [
+        'Generations consume paid Mint Credits, and a new account starts with none. See [Mint MCP setup](https://docs.mint.gg/integrations/mcp).',
+      ],
+    },
+  },
+  {
     slug: 'pandadoc',
     displayName: 'PandaDoc',
     description: 'eSignature & documents — proposals, contracts, quotes, signing workflows',
