@@ -1,6 +1,7 @@
 export type LocateOutcome = 'landed' | 'stopped'
 
 export interface MessageTarget {
+  excerpt?: boolean
   id: string
   onSettled: (outcome: LocateOutcome) => void
 }
