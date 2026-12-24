@@ -2,7 +2,9 @@ import { parseAttachedFiles, parseMountedFolders } from './attached-files'
 import { parseComputerUseNote } from './computer-use-note'
 import { parseDashboardCommentContext } from './dashboard-comment'
 import { parseDictationNote } from './dictation-note'
-import { parseMentions, type Mention } from './mentions'
+import type { Mention } from './mentions'
+import type { References } from '../user-message/chip-kind'
+import { chipFormats } from '../user-message/registry'
 import { parseSenderPrefix } from './sender-prefix'
 
 export interface UserMessageParts {
@@ -20,20 +22,23 @@ export interface UserMessageParts {
   text: string
 }
 
-/**
- * Peel the structured blocks the app appends to a user message out of its
- * text: the sender prefix, then the computer-use and dictation notes (which
- * are only for the agent), then the mentions block, then the attached-files
- * block, then the mounted-folders block, then a dashboard comment's context.
- * Both the bubble and the notification summary render the leftover text.
- */
-export function parseUserMessageParts(rawText: string): UserMessageParts {
-  const { sender, cleanText: afterSender } = parseSenderPrefix(rawText)
-  const { cleanText: afterComputerUse } = parseComputerUseNote(afterSender)
+// Draft recovery needs the original attachment blocks, including older spellings.
+// A later send in a merged bubble keeps its sender attribution inline.
+export function parseUserSend(rawText: string, liftSender: boolean) {
+  const { sender, cleanText: body } = liftSender ? parseSenderPrefix(rawText) : { sender: null, cleanText: rawText }
+  const prefix = rawText.slice(0, rawText.length - body.length)
+  const { cleanText: afterComputerUse } = parseComputerUseNote(body)
   const { cleanText: afterNote } = parseDictationNote(afterComputerUse)
-  const { cleanText: afterMentions, mentions, silent } = parseMentions(afterNote)
-  const { cleanText: afterFiles, attachedFiles } = parseAttachedFiles(afterMentions)
+  const refs: References = { tokens: new Map(), mentions: [], silent: false }
+  const authored = chipFormats.reduce((text, format) => format.read(text, refs), afterNote)
+  const { tokens, mentions, silent } = refs
+  const { cleanText: afterFiles, attachedFiles } = parseAttachedFiles(authored)
   const { cleanText: afterFolders, mountedFolders } = parseMountedFolders(afterFiles)
   const { cleanText: text, context: dashboardContext } = parseDashboardCommentContext(afterFolders)
-  return { sender, mentions, silent, attachedFiles, mountedFolders, dashboardContext, text }
+  const parts: UserMessageParts = { sender, mentions, silent, attachedFiles, mountedFolders, dashboardContext, text }
+  return { parts, tokens, editable: prefix + authored, title: prefix + (text === afterFolders ? authored : text) }
+}
+
+export function parseUserMessageParts(rawText: string): UserMessageParts {
+  return parseUserSend(rawText, true).parts
 }

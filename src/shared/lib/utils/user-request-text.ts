@@ -5,10 +5,10 @@
  * command's output). Shared by the session-complete summary and the actor's
  * transcript query (`{ kind: 'user-request' }`).
  */
-import type { ContentBlock, JsonlMessageEntry, JsonlSystemEntry } from '@shared/lib/types/agent'
-import { isTaskNotificationMessage, isToolResultOnlyMessage, parseCommandMessage } from './message-transform'
+import type { JsonlMessageEntry, JsonlSystemEntry } from '@shared/lib/types/agent'
+import { isTaskNotificationMessage, isToolResultOnlyMessage, messageTextContent, parseCommandMessage } from './message-transform'
 import { isSystemMessageText } from './system-message'
-import { parseUserMessageParts } from './user-message-parts'
+import { UserMessage } from '../user-message'
 
 export function userRequestText(
   entry: JsonlMessageEntry | JsonlSystemEntry,
@@ -22,31 +22,17 @@ export function userRequestText(
     return null
   }
 
-  const content = entry.message.content
-  let text = ''
-  if (typeof content === 'string') {
-    text = content
-  } else if (Array.isArray(content)) {
-    text = (content as ContentBlock[])
-      .filter((block): block is ContentBlock & { type: 'text'; text: string } =>
-        block.type === 'text' &&
-        typeof (block as { text?: unknown }).text === 'string',
-      )
-      .map((block) => block.text)
-      .join('')
-  }
-
+  const content = messageTextContent(entry)
+  const { text } = content
   if (!text.trim() || isSystemMessageText(text)) {
     return null
   }
 
-  const command = parseCommandMessage(text)
+  const command = content.sendOffsets ? null : parseCommandMessage(text)
   if (command?.type === 'command-output') return null
   if (command?.type === 'slash-command') {
-    text = command.args ? `/${command.name} ${command.args}` : `/${command.name}`
+    content.text = command.args ? `/${command.name} ${command.args}` : `/${command.name}`
   }
 
-  // Same peel as the transcript bubble.
-  text = parseUserMessageParts(text).text
-  return text.trim() || null
+  return UserMessage.fromContent(content).presentationString.trim() || null
 }

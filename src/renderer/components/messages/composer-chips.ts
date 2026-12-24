@@ -1,42 +1,15 @@
 import type { ComponentType, ForwardRefExoticComponent, ReactNode, RefAttributes } from 'react'
 import type { DOMOutputSpec } from 'prosemirror-model'
 import type { QueryClient } from '@tanstack/react-query'
-import type { AgentAvatar } from '@shared/lib/types/agent-avatar'
-import { appendMentions, parseMentions, type Mention } from '@shared/lib/utils/mentions'
-import { parseComputerUseNote } from '@shared/lib/utils/computer-use-note'
-import { parseDictationNote } from '@shared/lib/utils/dictation-note'
-import { CHIP_MARKER, CHIP_MARKER_STICKY, chipFromMatch, formatChipMarker, type Chip } from '@renderer/lib/chip-marker'
-import { secretChip } from './secret-chip'
-import { agentChip, mentionTrigger, userChip } from './mention-chips'
+import { CHIP_MARKER, CHIP_MARKER_STICKY, type Chip, type ChipContext } from '@renderer/lib/chip-marker'
+import { UserMessage } from '@shared/lib/user-message'
+import { draftPart, type DraftOptions } from '@shared/lib/user-message/draft'
+import { chipKinds } from '@shared/lib/user-message/registry'
+import { findPotentialSecrets } from '@renderer/lib/secret-detection'
+import { chipViews } from './chip-views'
+import { mentionTrigger } from './mention-chips'
 
-/** Someone who can open the agent. */
-export interface ChipPerson {
-  id: string
-  name: string
-  email?: string
-  image?: string | null
-  avatarColor?: string | null
-}
-
-/** Another agent, as the agents tools know it. */
-export interface ChipAgent {
-  slug: string
-  displaySlug: string
-  name: string
-  avatar?: AgentAvatar | null
-}
-
-/** What the composer knows about its agent, for kinds whose referent can go away. */
-export interface ChipContext {
-  /** The agent the draft is for. */
-  agentSlug?: string
-  /** Env vars of the agent's saved secrets; undefined until they load. */
-  secretEnvVars?: ReadonlySet<string>
-  /** The people who can open the agent, by user id; undefined outside auth mode or until they load. */
-  members?: ReadonlyMap<string, ChipPerson>
-  /** The agents the viewer can see, by slug; undefined until they load. */
-  agents?: ReadonlyMap<string, ChipAgent>
-}
+export type { ChipAgent, ChipContext, ChipPerson } from '@renderer/lib/chip-marker'
 
 /** What a kind's right-click menu receives. It stays mounted until it calls `onClose`. */
 export interface ChipMenuProps {
@@ -66,31 +39,16 @@ export interface ChipSend {
   ask: (dialog: (done: (ok: boolean) => void) => ReactNode) => Promise<boolean>
 }
 
-/**
- * One kind of inline chip in the composer. The editor paints it as an atom, the
- * draft stores it as its marker, and send swaps the marker for `toAgentText`.
- * A new kind is a file plus a line in `COMPOSER_CHIP_KINDS`.
- */
+// Editor behavior lives here. The shared draft kind owns its message format.
 export interface ComposerChipKind {
-  kind: string
-  /** The referents this kind accepts. Any other marker of this kind stays text. */
-  referent: RegExp
-  /**
-   * The chip's contents in the composer. An element carrying `data-chip-icon`
-   * is where the editor draws the kind's `Icon`.
-   */
+  Sent: ComponentType<{ chip: Chip; agentSlug?: string }>
+  /** Most chips become plain text in code and link labels. */
+  renderInCodeAndLinks?: boolean
+  /** The editor draws Content into the data-chip-content element. */
   render: (chip: Chip) => DOMOutputSpec
-  /** Drawn into the chip's `data-chip-icon` element: React, so it can be an avatar. */
-  Icon?: ComponentType<{ chip: Chip; context: ChipContext }>
-  /** What the agent receives in place of the marker. Omitted, the marker itself. */
-  toAgentText?: (chip: Chip) => string
-  /** Who the chip names, listed for the agent after the message (see `appendMentions`). */
-  mention?: (chip: Chip, context: ChipContext) => Mention
-  /**
-   * False once the referent is gone (a deleted key). The composer flags the chip
-   * and send keeps its marker rather than claim something that is not there.
-   */
-  isBacked?: (chip: Chip, context: ChipContext) => boolean
+  Content?: ComponentType<{ chip: Chip; context: ChipContext }>
+  /** Opt into keyboard selection and activation with Enter. */
+  activate?: (element: HTMLElement) => void
   /** The chip's right-click menu, built on `ChipMenuAt`. Omitted, the browser's own. */
   Menu?: ComponentType<ChipMenuProps>
   /**
@@ -99,14 +57,7 @@ export interface ComposerChipKind {
    * the context to send with, or null to keep the draft.
    */
   beforeSend?: (chips: Chip[], send: ChipSend) => Promise<ChipContext | null>
-  /**
-   * A draft that opens on this kind's chip only notifies who it names: it joins
-   * the transcript and the agent does not run, where the composer allows that.
-   */
-  opensSilently?: boolean
 }
-
-export const COMPOSER_CHIP_KINDS: readonly ComposerChipKind[] = [secretChip, userChip, agentChip]
 
 /** What a trigger's picker receives. It shows at the caret while the query is typed. */
 export interface ChipPickerProps {
@@ -141,12 +92,9 @@ export interface ComposerChipTrigger {
 
 export const COMPOSER_CHIP_TRIGGERS: readonly ComposerChipTrigger[] = [mentionTrigger]
 
-const kindsByName = new Map(COMPOSER_CHIP_KINDS.map((kind) => [kind.kind, kind]))
-
 /** The chip a marker match stands for, or null when no registered kind accepts it. */
 export function registeredChip(match: readonly string[]): Chip | null {
-  const chip = chipFromMatch(match)
-  return chip && kindsByName.get(chip.kind)?.referent.test(chip.referent) ? chip : null
+  return draftPart(match)?.chip ?? null
 }
 
 /** The registered chip whose marker starts at `pos`, and the marker's length. */
@@ -157,12 +105,20 @@ export function chipAt(text: string, pos = 0): { chip: Chip; length: number } | 
   return chip ? { chip, length: match[0].length } : null
 }
 
-export function getChipKind(chip: Chip): ComposerChipKind | undefined {
-  return kindsByName.get(chip.kind)
+export function isChipBacked(chip: Chip, context: ChipContext): boolean {
+  return chipKinds.get(chip.kind)?.isBacked?.(chip, context) ?? true
 }
 
-export function isChipBacked(chip: Chip, context: ChipContext): boolean {
-  return getChipKind(chip)?.isBacked?.(chip, context) ?? true
+export function inspectComposerDraft(text: string) {
+  const potentialSecrets = findPotentialSecrets(text)
+  const plainText = UserMessage.fromDraft(text).present((excerpt, name, marker, start) => {
+    for (const match of findPotentialSecrets(excerpt, { literal: true })) {
+      const end = start + marker.length
+      potentialSecrets.push({ id: start + ':' + end + ':' + match.start, start, end, value: match.value, chip: { marker, name } })
+    }
+  })
+  potentialSecrets.sort((a, b) => a.start - b.start)
+  return { plainText, potentialSecrets }
 }
 
 /** The registered chips in a draft, in order. */
@@ -173,19 +129,19 @@ export function chipsIn(text: string): Chip[] {
 /** The chip a draft opens on, when its kind makes the draft only notify (`opensSilently`). */
 export function silentOpener(text: string): Chip | null {
   const opening = chipAt(text.trimStart())?.chip
-  return opening && getChipKind(opening)?.opensSilently ? opening : null
+  return opening && chipKinds.get(opening.kind)?.opensSilently ? opening : null
 }
 
 /**
  * Runs each kind's `beforeSend` on the draft's chips of that kind, in
- * `COMPOSER_CHIP_KINDS` order, each with the context the one before resolved
+ * registration order, each with the context the one before resolved
  * to. Null when one of them kept the draft.
  */
 export async function checkBeforeSend(text: string, send: ChipSend): Promise<ChipContext | null> {
   const chips = [...new Map(chipsIn(text).map((chip) => [`${chip.kind}:${chip.referent}`, chip])).values()]
   let context: ChipContext | null = send.context
-  for (const kind of COMPOSER_CHIP_KINDS) {
-    const own = chips.filter((chip) => chip.kind === kind.kind)
+  for (const [name, kind] of chipViews) {
+    const own = chips.filter((chip) => chip.kind === name)
     if (!kind.beforeSend || own.length === 0) continue
     context = await kind.beforeSend(own, { ...send, context })
     if (!context) return null
@@ -193,41 +149,12 @@ export async function checkBeforeSend(text: string, send: ChipSend): Promise<Chi
   return context
 }
 
-/**
- * The draft as the agent receives it: each backed chip's marker replaced by its
- * agent text, and the people and agents it names listed after it. `silent`
- * tells the agent the message only notified the teammates it tags.
- */
-export function chipsToAgentText(text: string, context: ChipContext, { silent = false } = {}): string {
-  const mentions = new Map<string, Mention>()
-  const body = text.replace(CHIP_MARKER, (marker: string, kind: string, referent: string, label: string) => {
-    const chip = registeredChip([marker, kind, referent, label])
-    if (!chip || !isChipBacked(chip, context)) return marker
-    const chipKind = getChipKind(chip)
-    const mention = chipKind?.mention?.(chip, context)
-    if (mention) mentions.set(`${chip.kind}:${chip.referent}`, mention)
-    return chipKind?.toAgentText?.(chip) ?? marker
-  })
-  return appendMentions(body, [...mentions.values()], { silent })
+export function chipsToAgentText(text: string, context: ChipContext, options?: DraftOptions) {
+  return UserMessage.fromDraft(text, options).toAgentText(context)
 }
 
-export const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+export { escapeRegExp } from '@shared/lib/user-message/inline-parts'
 
-/**
- * A sent message as a draft again, for one that comes back to the composer:
- * the computer-use and dictation notes go, each `@Name` its mentions block
- * lists is the chip it was, and the block goes. `agentId` turns the slug the
- * block gives an agent back into its id.
- */
-export function draftFromAgentText(text: string, agentId: (slug: string) => string): string {
-  const { cleanText: sent } = parseDictationNote(parseComputerUseNote(text).cleanText)
-  const { cleanText, mentions } = parseMentions(sent)
-  if (mentions.length === 0) return sent
-  const markers = new Map(mentions.map((mention) => [mention.name, formatChipMarker(mention.kind === 'user'
-    ? { kind: userChip.kind, referent: mention.id, label: mention.name }
-    : { kind: agentChip.kind, referent: agentId(mention.slug), label: mention.name })]))
-  // Longer names first, so `@Ann Lee` is not read as `@Ann`.
-  const names = [...markers.keys()].sort((a, b) => b.length - a.length)
-  const pattern = new RegExp(`@(${names.map(escapeRegExp).join('|')})`, 'g')
-  return cleanText.replace(pattern, (_match, name: string) => markers.get(name)!)
+export function draftFromAgentText(text: string, agentId: (slug: string) => string) {
+  return UserMessage.fromAgentText(text).toDraft(agentId)
 }

@@ -32,12 +32,13 @@ import { cn } from '@shared/lib/utils'
 import { Popover, PopoverAnchor, PopoverContent } from '@renderer/components/ui/popover'
 import { openExternalUrl } from '@renderer/lib/open-external'
 import { findPotentialSecrets, type PotentialSecret } from '@renderer/lib/secret-detection'
+import { chipViews } from './chip-views'
+import { chipKinds } from '@shared/lib/user-message/registry'
 import { CHIP_MARKER, formatChipMarker, type Chip } from '@renderer/lib/chip-marker'
 import {
   COMPOSER_CHIP_TRIGGERS,
   chipAt,
   escapeRegExp,
-  getChipKind,
   isChipBacked,
   registeredChip,
   type ChipContext,
@@ -78,7 +79,7 @@ const chipNodeSpec: NodeSpec = {
   selectable: false,
   attrs: { kind: {}, referent: {}, label: {} },
   parseDOM: [{
-    tag: 'span[data-chip]',
+    tag: ':is(span,button)[data-chip]',
     getAttrs: (dom) => {
       const marker = (dom as HTMLElement).dataset.chip ?? ''
       const found = chipAt(marker)
@@ -87,7 +88,7 @@ const chipNodeSpec: NodeSpec = {
   }],
   toDOM: (node) => {
     const chip = chipOf(node)
-    return ['span', { 'data-chip': formatChipMarker(chip) }, getChipKind(chip)!.render(chip)]
+    return ['span', { 'data-chip': formatChipMarker(chip) }, chipViews.get(chip.kind)!.render(chip)]
   },
   leafText: (node) => formatChipMarker(chipOf(node)),
 }
@@ -772,7 +773,7 @@ function findPotentialSecretRanges(
 ): Array<{ from: number; to: number }> {
   const matches: Array<{ from: number; to: number }> = []
   for (const candidate of potentialSecrets) {
-    if (!candidate.value) continue
+    if (!candidate.value || candidate.chip) continue
     doc.descendants((node, pos) => {
       if (!node.isText || !node.text) return
       let index = node.text.indexOf(candidate.value)
@@ -801,9 +802,14 @@ function buildComposerDecorations(
       class: 'rounded-[3px] outline outline-1 outline-dotted outline-amber-500/90',
     })
   )
+  const flaggedChips = new Set(potentialSecrets.flatMap(candidate => candidate.chip ? [candidate.chip.marker] : []))
   doc.descendants((node, pos) => {
-    if (node.type !== markdownSchema.nodes.chip || isChipBacked(chipOf(node), chipContext)) return
-    const fix = getChipKind(chipOf(node))?.Menu ? '. Right-click to fix it' : ''
+    if (node.type !== markdownSchema.nodes.chip) return
+    if (flaggedChips.size && flaggedChips.has(formatChipMarker(chipOf(node)))) {
+      decorations.push(Decoration.node(pos, pos + node.nodeSize, { 'data-chip-warning': '', 'data-testid': 'potential-secret' }))
+    }
+    if (isChipBacked(chipOf(node), chipContext)) return
+    const fix = chipViews.get(chipOf(node).kind)?.Menu ? '. Right-click to fix it' : ''
     decorations.push(Decoration.node(pos, pos + node.nodeSize, {
       'data-unbacked': 'true',
       class: 'opacity-60 line-through',
@@ -811,6 +817,10 @@ function buildComposerDecorations(
     }))
   })
   return DecorationSet.create(doc, decorations)
+}
+
+function chipActivation(node: ProseMirrorNode | null) {
+  return node?.type === markdownSchema.nodes.chip ? chipViews.get(chipOf(node).kind)?.activate : undefined
 }
 
 interface ChipTarget { chip: Chip; pos: number }
@@ -880,18 +890,25 @@ function caretAnchor(view: EditorView, pos: number) {
   }
 }
 
-const iconSlotKeys = new WeakMap<HTMLElement, string>()
-let nextIconSlotKey = 0
-/** A stable React key per icon slot element. */
-function iconSlotKey(slot: HTMLElement): string {
-  let key = iconSlotKeys.get(slot)
-  if (!key) iconSlotKeys.set(slot, (key = `chip-icon-${nextIconSlotKey++}`))
+const chipSlotKeys = new WeakMap<HTMLElement, string>()
+let nextChipSlotKey = 0
+/** A stable React key per chip slot element. */
+function chipSlotKey(slot: HTMLElement): string {
+  let key = chipSlotKeys.get(slot)
+  if (!key) chipSlotKeys.set(slot, (key = `chip-content-${nextChipSlotKey++}`))
   return key
 }
 
 const composerDecorationsKey = new PluginKey<DecorationSet>('composer-decorations')
 const composerDecorationsMeta = 'composer-decorations:update'
 const editorViews = new WeakMap<HTMLElement, EditorView>()
+
+export function insertComposerChip(element: HTMLElement, chip: Chip) {
+  const view = editorViews.get(element)
+  if (!view?.editable) return
+  view.dispatch(view.state.tr.replaceSelectionWith(markdownSchema.nodes.chip.create(chip)).scrollIntoView())
+  view.focus()
+}
 
 /** Programmatic selection for composer integrations that insert text and tests
  * that need to exercise editing at an exact document position. Positions use
@@ -1006,8 +1023,8 @@ export function MarkdownComposerEditor({
   // Escape closes the picker until the caret leaves this trigger.
   const dismissedPickRef = useRef<number | null>(null)
   const pickerRef = useRef<ChipPickerHandle>(null)
-  // Where each chip's kind draws its React icon (an avatar), keyed by the chip's slot element.
-  const [iconSlots, setIconSlots] = useState<ReadonlyMap<HTMLElement, Chip>>(() => new Map())
+  // React owns each chip's live contents, including avatars and interactive controls.
+  const [chipSlots, setChipSlots] = useState<ReadonlyMap<HTMLElement, Chip>>(() => new Map())
 
   latestRef.current = {
     onChange,
@@ -1044,17 +1061,20 @@ export function MarkdownComposerEditor({
       ],
     })
 
-    // A chip whose kind has an Icon gets a slot the component fills through a portal.
+    // Keep the text fallback in clipboard HTML, but only the portal in the live editor.
     const chipView: NodeViewConstructor = (node) => {
       const { dom } = DOMSerializer.renderSpec(document, chipNodeSpec.toDOM!(node))
-      const slot = (dom as HTMLElement).querySelector<HTMLElement>('[data-chip-icon]')
-      if (slot && getChipKind(chipOf(node))?.Icon) setIconSlots((slots) => new Map(slots).set(slot, chipOf(node)))
+      const slot = (dom as HTMLElement).querySelector<HTMLElement>('[data-chip-content]')
+      if (slot && chipViews.get(chipOf(node).kind)?.Content) {
+        slot.replaceChildren()
+        setChipSlots((slots) => new Map(slots).set(slot, chipOf(node)))
+      }
       return {
         dom,
         // React owns the slot's contents.
         ignoreMutation: () => true,
         destroy: () => {
-          if (slot) setIconSlots((slots) => {
+          if (slot) setChipSlots((slots) => {
             if (!slots.has(slot)) return slots
             const next = new Map(slots)
             next.delete(slot)
@@ -1069,9 +1089,25 @@ export function MarkdownComposerEditor({
     const view = new EditorView(hostRef.current, {
       state,
       nodeViews: { chip: chipView },
+      clipboardTextSerializer: slice => slice.content.textBetween(0, slice.content.size, '\n\n', node => {
+        if (node.type === markdownSchema.nodes.chip) {
+          const chip = chipOf(node)
+          return chipKinds.get(chip.kind)?.clipboardText?.(chip) ?? formatChipMarker(chip)
+        }
+        return node.type.spec.leafText?.(node) ?? ''
+      }),
+      decorations: ({ doc, selection }) => {
+        if (selection.empty) return null
+        const selected: Decoration[] = []
+        doc.nodesBetween(selection.from, selection.to, (node, pos) => {
+          if (chipActivation(node)) selected.push(Decoration.node(pos, pos + node.nodeSize, { 'data-chip-selected': '' }))
+        })
+        return DecorationSet.create(doc, selected)
+      },
       editable: () => !latestRef.current.disabled,
       attributes: {
         role: 'textbox',
+        'data-composer-input': '',
         'aria-multiline': 'true',
         dir: 'auto',
         placeholder,
@@ -1093,7 +1129,7 @@ export function MarkdownComposerEditor({
         contextmenu: (editorView, event) => {
           const dom = editorView.editable && event.target instanceof Element ? event.target.closest('[data-chip]') : null
           const target = dom && chipForDOM(editorView, dom)
-          if (!target || !getChipKind(target.chip)?.Menu) return false
+          if (!target || !chipViews.get(target.chip.kind)?.Menu) return false
           event.preventDefault()
           setChipMenu({ ...target, anchor: { x: event.clientX, y: event.clientY } })
           return true
@@ -1114,11 +1150,37 @@ export function MarkdownComposerEditor({
             event.stopPropagation()
           }
 
+          // Pause on interactive atoms so Enter, delete and cut work without
+          // a separate cycling shortcut. Ordinary chips keep their arrow behavior.
+          const { selection, doc } = editorView.state
+          const activate = selection.to === selection.from + 1 && chipActivation(doc.nodeAt(selection.from))
+          if (!event.metaKey && !event.altKey && !event.ctrlKey && !event.shiftKey
+            && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+            const left = event.key === 'ArrowLeft'
+            if (activate) {
+              event.preventDefault()
+              editorView.dispatch(editorView.state.tr.setSelection(TextSelection.create(doc, left ? selection.from : selection.to)))
+              return true
+            }
+            const neighbor = left ? selection.$from.nodeBefore : selection.$from.nodeAfter
+            if (selection.empty && chipActivation(neighbor)) {
+              const head = selection.from + (left ? -1 : 1)
+              event.preventDefault()
+              editorView.dispatch(editorView.state.tr.setSelection(TextSelection.create(doc, selection.from, head)))
+              return true
+            }
+          }
           const isUnmodifiedEnter = event.key === 'Enter'
             && !event.shiftKey
             && !event.metaKey
             && !event.ctrlKey
             && !event.altKey
+          if (isUnmodifiedEnter && (activate || event.repeat)) {
+            event.preventDefault()
+            const element = editorView.nodeDOM(selection.from)
+            if (activate && !event.repeat && element instanceof HTMLElement) activate(element)
+            return true
+          }
           if (isUnmodifiedEnter && codeFenceCommand(
             editorView.state,
             (tr) => editorView.dispatch(tr)
@@ -1272,7 +1334,7 @@ export function MarkdownComposerEditor({
     const pos = locateChip(view.state.doc, target)
     if (pos !== null) view.dispatch(view.state.tr.setNodeMarkup(pos, undefined, next))
   }
-  const ChipMenu = chipMenu && getChipKind(chipMenu.chip)?.Menu
+  const ChipMenu = chipMenu && chipViews.get(chipMenu.chip.kind)?.Menu
 
   const insertPicked = (chip: Chip) => {
     const view = viewRef.current
@@ -1295,9 +1357,9 @@ export function MarkdownComposerEditor({
   return (
     <>
       <div ref={hostRef} className="contents" />
-      {[...iconSlots].map(([slot, chip]) => {
-        const Icon = getChipKind(chip)?.Icon
-        return Icon && createPortal(<Icon chip={chip} context={chipContext} />, slot, iconSlotKey(slot))
+      {[...chipSlots].map(([slot, chip]) => {
+        const Content = chipViews.get(chip.kind)?.Content
+        return Content && createPortal(<Content chip={chip} context={chipContext} />, slot, chipSlotKey(slot))
       })}
       {openPick && (
         <openPick.trigger.Picker
