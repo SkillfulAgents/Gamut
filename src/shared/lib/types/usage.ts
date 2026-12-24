@@ -1,14 +1,17 @@
-export interface UsageByAgent {
-  agentSlug: string
-  agentName: string
+interface UsageSubtotal {
   cost: number
   totalTokens: number
+  /** Cost includes only the priced portion of this row. */
+  priceMissing?: boolean
 }
 
-export interface UsageByModel {
+export interface UsageByAgent extends UsageSubtotal {
+  agentSlug: string
+  agentName: string
+}
+
+export interface UsageByModel extends UsageSubtotal {
   model: string
-  cost: number
-  totalTokens: number
 }
 
 export interface DailyUsageEntry {
@@ -21,6 +24,10 @@ export interface DailyUsageEntry {
 
 export interface UsageResponse {
   daily: DailyUsageEntry[]
+  /** At least one agent or part of a transcript could not be read. */
+  usageIncomplete?: boolean
+  /** Some reported usage has no applicable rate. Tokens still count. */
+  priceMissing?: boolean
 }
 
 export interface SessionUsageTotals {

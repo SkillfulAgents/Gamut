@@ -32,6 +32,7 @@ import type {
   ContainerInfo,
   ContainerSession,
   CreateSessionOptions,
+  MessageOrigin,
   HealthCheckResult,
   HostPortProbeResult,
   InterruptSessionResult,
@@ -732,6 +733,8 @@ export interface DeliverRequest {
   coalesce?: boolean
   /** The `user_message` the session's viewers see, sent once it is known whether the message is queued. */
   echo?: UserMessageEcho
+  /** Who sent it and where; the delivery adds what started the session. */
+  context: MessageOrigin
 }
 
 export type DeliverResult = (
@@ -770,6 +773,8 @@ export interface StartSessionRequest {
    * turn's calls already find it.
    */
   grantComputerUse?: boolean
+  /** Who sent the first message and where; the start adds what started the session. */
+  context: MessageOrigin
 }
 
 export interface StopSessionOptions {
@@ -972,7 +977,7 @@ export interface AccountReauthOps {
 /** Model usage read from this agent's transcripts — usage-service. */
 export interface UsageOps {
   /** `loadDailyUsageData` over every transcript the CLI wrote for this agent. */
-  daily(options?: CommonLoadOptions): Promise<DailyUsageData[]>
+  daily(options?: Omit<CommonLoadOptions, 'loadStatus'>): Promise<{ daily: DailyUsageData[]; incomplete: boolean }>
 }
 
 /** A transcript inside a session: a subagent's, or, with `workflowRunId`, one agent's of that workflow run. */

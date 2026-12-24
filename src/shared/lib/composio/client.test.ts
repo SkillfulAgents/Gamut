@@ -27,16 +27,20 @@ const mockFetch = vi.fn()
 vi.stubGlobal('fetch', mockFetch)
 
 import {
+  deleteConnection,
   getConnection,
   getConnectionToken,
   proxyExecute,
+  driveDownloadLink,
   getAccountDisplayName,
   initiateConnection,
   getOrCreateAuthConfig,
   listAuthConfigs,
   ComposioApiError,
   ComposioRedactedTokenError,
+  composioFetch,
 } from './client'
+import { deleteComposioTrigger, enableComposioTrigger } from './triggers'
 import { envelopeToResponse } from '../proxy/composio-envelope'
 import { findAgentRuntimeError } from '../agent-runtime-errors/agent-runtime-error'
 import { PlatformReconnectRequiredError } from '../agent-runtime-errors/platform-reconnect-required/platform-reconnect-required-error'
@@ -323,7 +327,7 @@ describe('getConnectionToken', () => {
     mockFetchOk(makeComposioResponse({
       authScheme: 'OAUTH2',
       val: { status: 'ACTIVE', access_token: 'REDACTED' },
-    }))
+    }, { user_id: 'connection-user' }))
 
     try {
       await getConnectionToken('conn-1')
@@ -332,7 +336,38 @@ describe('getConnectionToken', () => {
       expect(e).toBeInstanceOf(ComposioRedactedTokenError)
       expect(e).toBeInstanceOf(ComposioApiError) // inheritance preserved
       expect((e as ComposioApiError).statusCode).toBe(403)
+      expect((e as ComposioRedactedTokenError).userId).toBe('connection-user')
     }
+  })
+})
+
+describe('driveDownloadLink', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockGetEffectiveComposioApiKey.mockReturnValue('test-api-key')
+  })
+
+  it('asks the tool for the file on the connection and returns its link', async () => {
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({ data: { downloaded_file_content: { s3url: 'https://r2.example/f' } } }) })
+
+    await expect(driveDownloadLink('ca_1', 'file_1', 'connection-user')).resolves.toBe('https://r2.example/f')
+    const [url, init] = mockFetch.mock.calls[0]
+    expect(url).toBe('https://backend.composio.dev/api/v3/tools/execute/GOOGLEDRIVE_DOWNLOAD_FILE')
+    expect(JSON.parse(init.body as string)).toEqual({ connected_account_id: 'ca_1', user_id: 'connection-user', arguments: { file_id: 'file_1' } })
+  })
+
+  it('returns null for a file the tool cannot reach', async () => {
+    mockFetch.mockResolvedValue({ ok: true, json: async () => ({ successful: false, error: 'File not found: file_1.', data: { message: 'File not found: file_1.' } }) })
+    await expect(driveDownloadLink('ca_1', 'file_1', undefined)).resolves.toBeNull()
+  })
+
+  it.each([
+    ['another failure in a 2xx body', { successful: false, error: 'Rate limit exceeded', data: {} }],
+    ['a link that is not https', { data: { downloaded_file_content: { s3url: 'http://r2.example/f' } } }],
+    ['no body', null],
+  ])('throws on %s', async (_case, body) => {
+    mockFetch.mockResolvedValue({ ok: true, json: async () => body })
+    await expect(driveDownloadLink('ca_1', 'file_1', undefined)).rejects.toThrow()
   })
 })
 
@@ -1105,5 +1140,122 @@ describe('getConnection', () => {
     mockFetch.mockResolvedValue({ ok: true, json: async () => ({ id: 'conn-1', status: 'ACTIVE', toolkit: { slug: 'slack' }, state: { val: { displayName } } }) })
 
     expect((await getConnection('conn-1')).displayName).toBe(expected)
+  })
+})
+
+describe('deleteConnection', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockGetEffectiveComposioApiKey.mockReturnValue('test-api-key')
+  })
+
+  afterEach(() => {
+    mockGetPlatformAccessToken.mockReturnValue(null)
+  })
+
+  function mockNotFound(body: unknown) {
+    mockFetch.mockResolvedValue({ ok: false, status: 404, json: async () => body })
+  }
+
+  it('accepts a successful platform delete with no content', async () => {
+    mockGetEffectiveComposioApiKey.mockReturnValue(undefined)
+    mockGetPlatformAccessToken.mockReturnValue('platform-key')
+    mockFetch.mockResolvedValueOnce(new Response(null, { status: 204 }))
+
+    await expect(deleteConnection('conn-1', { revokeRequired: true })).resolves.toBeUndefined()
+  })
+
+  it('treats the platform proxy\'s gone answer as deleted', async () => {
+    mockGetEffectiveComposioApiKey.mockReturnValue(undefined)
+    mockGetPlatformAccessToken.mockReturnValue('platform-key')
+    mockNotFound({ message: 'Connected account not found', code: 'connected_account_gone' })
+
+    await expect(deleteConnection('conn-1')).resolves.toBeUndefined()
+  })
+
+  it('keeps the platform proxy\'s other 404s as errors', async () => {
+    mockGetEffectiveComposioApiKey.mockReturnValue(undefined)
+    mockGetPlatformAccessToken.mockReturnValue('platform-key')
+    mockNotFound({ message: 'Connected account not found' })
+
+    await expect(deleteConnection('conn-1')).rejects.toMatchObject({ statusCode: 404 })
+  })
+
+  it('treats Composio\'s own 404 on a local key as deleted', async () => {
+    mockNotFound({ error: { message: 'Connected account not found' } })
+
+    await expect(deleteConnection('conn-1')).resolves.toBeUndefined()
+  })
+
+  it.each([
+    { name: 'platform, revoke required', platform: true, revokeRequired: true, header: '1' },
+    { name: 'platform, revoke optional', platform: true, revokeRequired: false, header: null },
+    { name: 'platform, no options', platform: true, revokeRequired: undefined, header: null },
+    { name: 'local key, revoke required', platform: false, revokeRequired: true, header: null },
+  ])('sends the revoke-required header only to the platform proxy when asked ($name)', async ({ platform, revokeRequired, header }) => {
+    if (platform) {
+      mockGetEffectiveComposioApiKey.mockReturnValue(undefined)
+      mockGetPlatformAccessToken.mockReturnValue('platform-key')
+    }
+    mockFetch.mockResolvedValue({ ok: true, status: 200, json: async () => ({}) })
+
+    await deleteConnection('conn-1', revokeRequired === undefined ? undefined : { revokeRequired })
+
+    const sent = mockFetch.mock.calls[0][1].headers as Headers
+    expect(sent.get('x-platform-revoke-required')).toBe(header)
+  })
+})
+
+describe('trigger calls', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockGetPlatformAccessToken.mockReturnValue('platform-token')
+    mockGetEffectiveComposioApiKey.mockReturnValue(null)
+  })
+
+  it("throws Composio's nested reason", async () => {
+    mockFetch.mockResolvedValueOnce(new Response(JSON.stringify({
+      error: { message: 'The connected account cannot run polling trigger: API rate limit exceeded', code: 1211 },
+    }), { status: 422 }))
+
+    await expect(enableComposioTrigger('GITHUB_REPOSITORY_TAG_CREATED_TRIGGER', 'ca_1', { owner: 'o', repo: 'r' }))
+      .rejects.toMatchObject({ message: 'The connected account cannot run polling trigger: API rate limit exceeded', statusCode: 422 })
+  })
+
+  it('caps the reason at 300 characters', async () => {
+    mockFetch.mockResolvedValueOnce(new Response(JSON.stringify({ error: { message: 'x'.repeat(301) } }), { status: 422 }))
+
+    await expect(enableComposioTrigger('GITHUB_COMMIT_EVENT', 'ca_1')).rejects.toMatchObject({ message: 'x'.repeat(300) })
+  })
+
+  it('keeps the status when the error field is null', async () => {
+    mockFetch.mockResolvedValueOnce(new Response(JSON.stringify({ error: null }), { status: 404 }))
+
+    await expect(deleteComposioTrigger('ti_1')).rejects.toMatchObject({ message: 'Composio API error: 404', statusCode: 404 })
+  })
+})
+
+describe('composioFetch transport failures', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockGetPlatformAccessToken.mockReturnValue('platform-token')
+    mockGetEffectiveComposioApiKey.mockReturnValue(null)
+  })
+
+  it('says Composio did not answer when response headers time out', async () => {
+    const cause = Object.assign(new Error('Headers Timeout Error'), { code: 'UND_ERR_HEADERS_TIMEOUT' })
+    mockFetch.mockRejectedValueOnce(new TypeError('fetch failed', { cause }))
+
+    await expect(composioFetch('/triggers/X/enable', { method: 'POST' })).rejects.toMatchObject({
+      message: 'Composio did not answer within 5 minutes and may still be working on the request.',
+      statusCode: 504,
+    })
+  })
+
+  it('keeps other network failures as they are', async () => {
+    const cause = Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' })
+    mockFetch.mockRejectedValueOnce(new TypeError('fetch failed', { cause }))
+
+    await expect(composioFetch('/triggers/X/enable', { method: 'POST' })).rejects.toThrow('fetch failed')
   })
 })

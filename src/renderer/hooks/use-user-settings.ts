@@ -8,7 +8,15 @@ type UserSettingsData = UserSettingsResponse
 
 export type { UserSettingsData, UserSettingsWrite }
 
-const USER_SETTINGS_QUERY_KEY = ['user-settings']
+export const USER_SETTINGS_QUERY_KEY = ['user-settings']
+
+/**
+ * Every write to the settings document runs in this one mutation scope, so
+ * they go out one at a time and each puts the server's answer in the cache
+ * before the next starts: answers cannot land out of order and leave an older
+ * document in the cache.
+ */
+export const USER_SETTINGS_WRITE_SCOPE = { id: 'user-settings' }
 
 async function fetchUserSettings(): Promise<UserSettingsData> {
   const res = await apiFetch('/api/user-settings')
@@ -64,7 +72,7 @@ export function useUpdateUserSettings() {
     // Settings writes are partial read/merge/write operations on one document.
     // Serialize every instance of this mutation so rapid layout/visibility
     // changes cannot complete out of order and restore an older snapshot.
-    scope: { id: 'user-settings' },
+    scope: USER_SETTINGS_WRITE_SCOPE,
     meta: { skipGlobalErrorToast: true },
     mutationFn: async (patch) => {
       // A functional patch must never see an empty cache: before the first

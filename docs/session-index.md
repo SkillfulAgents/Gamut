@@ -36,6 +36,10 @@ A transcript the listing lacks is confirmed gone by its own stat before its entr
 
 A directory's mtime cannot tell two changes in one tick of the filesystem's clock apart, and a network filesystem can tick as slowly as once a second. So an mtime is trusted to mean "unchanged" only once the directory has been listed a whole tick (`DIRECTORY_TICK_MS`) after that mtime was first seen, or when it was already long past by then; until that, every read lists the directory again (a listing, no stats). That is what catches a transcript removed by hand a moment after a listing. Independently, activity recorded for a transcript the index has not seen makes the next read list the directory again, whatever its mtime says (`index.lookAgain()`).
 
+## Usage in forked sessions
+
+A usage scan reads the index only when a transcript's owning session differs from the session recorded inside it. A fork can copy subagent files verbatim. The loader checks `forkedFromSessionId` before excluding those charges so that renamed imports still count. See the [calculation audit](ccusage-calculation-audit.md).
+
 ## Last activity
 
 A session's last activity is **not** its transcript's mtime after the first sighting. Every transcript write the host knows of goes through `recordSessionActivity()` (`services/session-activity.ts`): a message sent, a stream frame received, an append, a rewrite. The index stores those behind the caller, and every read stores what is recorded first, so a read never answers with less than was recorded. A new place that writes a transcript must record it, or the session will not move up the list.

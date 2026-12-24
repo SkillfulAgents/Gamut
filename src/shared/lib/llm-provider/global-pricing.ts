@@ -85,6 +85,7 @@ export function withGlobalModelPricing(
  */
 export function extractCatalogPricing(catalogs: ModelCatalogSettings, active = 'anthropic') {
   const prices = new Map<string, NonNullable<ModelDefinition['pricing']>>()
+  const seen = new Set<string>()
   const catalog: ModelCatalogSettings = {}
   const providers = Object.keys(catalogs).sort((a, b) =>
     a === active ? -1 : b === active ? 1 : a.localeCompare(b),
@@ -95,22 +96,18 @@ export function extractCatalogPricing(catalogs: ModelCatalogSettings, active = '
       overrides: catalogs[provider].overrides.map((entry) => {
         const { pricing, ...model } = entry
         const key = canonicalPricingId(entry.id)
-        // Precedence first: the first provider to price a model owns its key,
-        // whatever that price says. Whether the winner is worth keeping is
-        // decided below, so a restated price still shuts out a later provider's.
-        if (pricing && !prices.has(key))
-          prices.set(key, {
-            ...pricing,
-            ...(entry.longContextPriceCliff
-              ? { longContextPriceCliff: entry.longContextPriceCliff }
-              : {}),
-          })
+        // A restated price still wins precedence. Compare against the original
+        // provider's card before merging overrides under the shared key.
+        if (pricing && !seen.has(key)) {
+          seen.add(key)
+          const cliff = entry.longContextPriceCliff ?? pricing.longContextPriceCliff
+          if (cliff || !restatesBuiltinRate(entry.id, pricing)) {
+            prices.set(key, cliff ? { ...pricing, longContextPriceCliff: cliff } : pricing)
+          }
+        }
         return model
       }),
     }
-  }
-  for (const [key, price] of prices) {
-    if (!price.longContextPriceCliff && restatesBuiltinRate(key, price)) prices.delete(key)
   }
   return { catalog, pricing: globalModelPricingSchema.parse(Object.fromEntries(prices)) }
 }

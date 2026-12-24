@@ -210,6 +210,7 @@ describe('SessionContextMenu usage totals', () => {
       expect(mockApiFetch).toHaveBeenCalledWith('/api/agents/agent-1/sessions/session-1/usage')
     })
     expect(await screen.findByText('$0.0042')).toBeInTheDocument()
+    expect(screen.getByText('Estimated cost')).toBeInTheDocument()
     expect(screen.getByText('12,345')).toBeInTheDocument()
   })
 
@@ -232,9 +233,25 @@ describe('SessionContextMenu usage totals', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Open context menu' }))
 
-    expect(await screen.findByText('Model price missing')).toBeInTheDocument()
+    expect(await screen.findByText('Price unavailable')).toBeInTheDocument()
     expect(screen.getByText('79,429')).toBeInTheDocument()
     expect(screen.queryByText('$0.00')).not.toBeInTheDocument()
+  })
+
+  it('keeps the priced portion visible when a session also has unpriced usage', async () => {
+    mockApiFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({ totalCost: 1.25, totalTokens: 4_000, priceMissing: true, usageIncomplete: false }),
+    })
+    render(
+      <SessionContextMenu sessionId="partial" sessionName="Mixed" agentSlug="agent-1" activity={IDLE}>
+        <button type="button">Mixed</button>
+      </SessionContextMenu>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Open context menu' }))
+    expect(await screen.findByText('Partial estimate')).toBeInTheDocument()
+    expect(screen.getByText('$1.25')).toBeInTheDocument()
+    expect(screen.getByText('4,000')).toBeInTheDocument()
   })
 
   it('warns when transcript errors make the totals potentially incomplete', async () => {

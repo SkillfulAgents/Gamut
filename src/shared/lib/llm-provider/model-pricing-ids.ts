@@ -2,11 +2,17 @@ import MODEL_PRICING from '../services/model-pricing.json'
 
 const MODEL_SNAPSHOT_SUFFIX = /(?:-|@)(?:\d{8}|\d{4}-\d{2}-\d{2})$/
 const BEDROCK_VERSION_SUFFIX = /-v\d+(?::\d+)?$/
+const RUN_OPTION_SUFFIX = /(?:\[\d+[km]\]|[-:_.@](?:minimal|extra-low|extra-high|low|medium|high|xhigh|latest|default|beta))$/
+const KNOWN_FAMILY = /^(?:claude|gpt|gemini|grok|glm|deepseek|kimi|muse|minimax)-/
+const normalizedId = (id: string) => id.replace(/[.@]/g, '-')
+// Only match separator variants of a complete known id. For example, 6-1
+// and 6.1 can name the same release but 6.10 must never fall back to 6.1.
+const BUILTIN_SPELLINGS = Object.fromEntries(Object.keys(MODEL_PRICING).map((id) => [normalizedId(id), id]))
 
 /** Provider aliases whose billed canonical model is documented and stable. */
 const MODEL_PRICING_ALIASES: Record<string, string> = {
-  // OpenAI documents gpt-5.6 as the alias for the Sol tier.
-  'gpt-5.6': 'gpt-5.6-sol',
+  'claude-sonnet-4': 'claude-sonnet-4-20250514',
+  'claude-opus-4': 'claude-opus-4-20250514',
   // xAI documents both aliases as pointers to Grok 4.5.
   'grok-4.5-latest': 'grok-4.5',
   'grok-build-latest': 'grok-4.5',
@@ -19,7 +25,7 @@ const MODEL_PRICING_ALIASES: Record<string, string> = {
 }
 
 /**
- * Vendor namespaces that name the same billed model as the bare id
+ * Vendor namespaces that share an override key with the bare id
  * (OpenRouter's `openai/gpt-5.5` is Platform's `gpt-5.5`). Any other prefix
  * (`azure/gpt-5.5`, a LiteLLM route, a private deployment) is somebody's own
  * deployment: it may fall back to the bare model's rate when it has none, but
@@ -81,10 +87,30 @@ export function modelPricingCandidates(
 
     add(candidate.replace(MODEL_SNAPSHOT_SUFFIX, ''))
     add(candidate.replace(BEDROCK_VERSION_SUFFIX, ''))
+    // ccusage #2236. Strip only known price-neutral run options, never a
+    // model word (mini, pro, contributor) or a different version. An exact
+    // custom id or a host's own listing must still win over these aliases.
+    const slash = candidate.lastIndexOf('/')
+    const segment = candidate.slice(slash + 1)
+    // Keep private deployment names case-sensitive. A known model family
+    // or vendor sometimes arrives in a different case in a gateway log.
+    if (KNOWN_FAMILY.test(segment.toLowerCase()) &&
+        (slash === -1 || VENDOR_PREFIXES.has(candidate.slice(0, slash).toLowerCase()))) {
+      add(candidate.toLowerCase())
+    }
+    if (KNOWN_FAMILY.test(segment)) {
+      add(candidate.replace(RUN_OPTION_SUFFIX, ''))
+      const spelling = normalizedId(candidate)
+      if (Object.hasOwn(BUILTIN_SPELLINGS, spelling)) add(BUILTIN_SPELLINGS[spelling])
+    }
+    if (/^(?:claude|gemini|deepseek|glm|kimi)-/.test(segment)) {
+      add(candidate.replace(/[-:_.@]thinking$/, ''))
+    }
+    if (segment.startsWith('grok-')) add(candidate.replace(/[-:_.@](?:non-)?reasoning$/, ''))
+    if (candidate.startsWith('anthropic-claude-')) add(candidate.slice('anthropic-'.length))
     // hasOwn: a runtime id is arbitrary text, and `constructor` is not an alias.
     if (Object.hasOwn(MODEL_PRICING_ALIASES, candidate)) add(MODEL_PRICING_ALIASES[candidate])
 
-    const slash = candidate.lastIndexOf('/')
     if (
       slash !== -1 &&
       (!options.vendorPrefixesOnly || VENDOR_PREFIXES.has(candidate.slice(0, slash)))
@@ -107,7 +133,7 @@ export function modelPricingCandidates(
     // uses family-version. Preserve an optional date so an exact dated static
     // key can still resolve before the undated fallback.
     const claudeVersionFirst = candidate.match(
-      /^claude-(\d+(?:[.-]\d+)?)-(haiku|sonnet|opus|fable)(-\d{8})?$/,
+      /^claude-(\d+(?:[.-]\d+)?)-(haiku|sonnet|opus|fable|mythos)(-\d{8})?$/,
     )
     if (claudeVersionFirst) {
       const [, version, family, date = ''] = claudeVersionFirst

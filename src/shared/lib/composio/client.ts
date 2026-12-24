@@ -14,6 +14,7 @@ import { addErrorBreadcrumb } from '@shared/lib/error-reporting'
 import { PlatformReconnectRequiredError } from '@shared/lib/agent-runtime-errors/platform-reconnect-required/platform-reconnect-required-error'
 import { ProxyExecuteResponseSchema } from './proxy-execute-schema'
 import { LinkResponseSchema } from './link-response-schema'
+import { DriveDownloadToolSchema } from './drive-download-tool-schema'
 
 const COMPOSIO_HOST = 'https://backend.composio.dev'
 
@@ -22,6 +23,7 @@ type ComposioApiVersion = 'v3' | 'v3.1'
 interface ComposioError {
   error: string | { message?: string; slug?: string; suggested_fix?: string; type?: string }
   message?: string
+  code?: string
 }
 
 class ComposioApiError extends Error {
@@ -41,7 +43,7 @@ class ComposioApiError extends Error {
  * Callers should catch this and fall back to proxyExecute().
  */
 class ComposioRedactedTokenError extends ComposioApiError {
-  constructor(message: string, details?: ComposioError) {
+  constructor(message: string, details?: ComposioError, readonly userId?: string) {
     super(message, 403, details)
     this.name = 'ComposioRedactedTokenError'
   }
@@ -86,7 +88,7 @@ export async function resolveComposioAuth(): Promise<ComposioAuth> {
 }
 
 /**
- * Make a request to the Composio API, with `auth` when the caller's operation
+ * Fetch JSON from the Composio API, with `auth` when the caller's operation
  * resolved it, else with credentials read now.
  */
 export async function composioFetch<T>(
@@ -95,6 +97,16 @@ export async function composioFetch<T>(
   apiVersion: ComposioApiVersion = 'v3',
   auth?: ComposioAuth,
 ): Promise<T> {
+  const response = await composioRequest(endpoint, options, apiVersion, auth)
+  return response.json()
+}
+
+async function composioRequest(
+  endpoint: string,
+  options: RequestInit,
+  apiVersion: ComposioApiVersion,
+  auth?: ComposioAuth,
+): Promise<Response> {
   const { localApiKey, platformToken } = auth ?? await resolveComposioAuth()
   const headers = new Headers(options.headers)
   headers.set('Content-Type', 'application/json')
@@ -117,10 +129,19 @@ export async function composioFetch<T>(
     throw new ComposioApiError('Composio API key is not configured', 401)
   }
 
-  const response = await fetch(url, {
-    ...options,
-    headers,
-  })
+  let response: Response
+  try {
+    response = await fetch(url, {
+      ...options,
+      headers,
+    })
+  } catch (error) {
+    // Node's fetch gives up when response headers take over 300 s; Composio may still be doing the work.
+    if (error instanceof TypeError && error.cause instanceof Error && 'code' in error.cause && error.cause.code === 'UND_ERR_HEADERS_TIMEOUT') {
+      throw new ComposioApiError('Composio did not answer within 5 minutes and may still be working on the request.', 504, undefined, { cause: error })
+    }
+    throw error
+  }
 
   if (!response.ok) {
     let errorDetails: ComposioError | undefined
@@ -130,16 +151,17 @@ export async function composioFetch<T>(
       // Ignore JSON parse errors
     }
     // Extract message from nested error object if present
-    const errorMessage =
+    const errorMessage = String(
       errorDetails?.message ||
-      (typeof errorDetails?.error === 'object' ? errorDetails.error.message : undefined) ||
+      (isRecord(errorDetails?.error) ? errorDetails.error.message : undefined) ||
       `Composio API error: ${response.status}`
+    ).slice(0, 300)
 
     // The platform's own auth check failed, not Composio's: the platform key is dead.
     const platformKeyRejected =
       platformToken !== null &&
       response.status === 401 &&
-      typeof errorDetails?.error === 'object' &&
+      isRecord(errorDetails?.error) &&
       errorDetails.error.type === 'authentication_error'
 
     throw new ComposioApiError(
@@ -150,7 +172,7 @@ export async function composioFetch<T>(
     )
   }
 
-  return response.json()
+  return response
 }
 
 // ============================================================================
@@ -294,6 +316,7 @@ export interface ComposioConnection {
 // API response type for GET /connected_accounts/:id
 interface ConnectedAccountGetResponse {
   id: string
+  user_id?: string
   status: string
   created_at?: string
   toolkit: {
@@ -438,10 +461,20 @@ export async function getConnection(
 /**
  * Delete a connection.
  */
-export async function deleteConnection(connectionId: string): Promise<void> {
-  await composioFetch(`/connected_accounts/${connectionId}`, {
-    method: 'DELETE',
-  })
+export async function deleteConnection(connectionId: string, options?: { revokeRequired?: boolean }): Promise<void> {
+  const auth = await resolveComposioAuth()
+  // Only the platform proxy revokes tokens on delete; a local key deletes at Composio directly.
+  const headers = options?.revokeRequired && auth.platformToken ? { 'x-platform-revoke-required': '1' } : undefined
+  try {
+    const response = await composioRequest(`/connected_accounts/${connectionId}`, { method: 'DELETE', headers }, 'v3', auth)
+    await response.body?.cancel().catch(() => undefined)
+  } catch (error) {
+    // Already gone counts as deleted. The platform proxy marks that case, since its
+    // plain 404 also means "another member's connection"; a local key talks to Composio directly.
+    const gone = error instanceof ComposioApiError && error.statusCode === 404 &&
+      (auth.platformToken === null || error.details?.code === 'connected_account_gone')
+    if (!gone) throw error
+  }
 }
 
 // ============================================================================
@@ -551,7 +584,9 @@ export async function getConnectionToken(
       },
     })
     throw new ComposioRedactedTokenError(
-      'Access token is redacted by Composio. Disable "Mask Connected Account Secrets" in the Composio project settings. If the connection uses a Composio-managed auth config, credentials are redacted regardless of that setting — migrate to a custom auth config (your own OAuth app) to retrieve actual credentials.'
+      'Access token is redacted by Composio. Disable "Mask Connected Account Secrets" in the Composio project settings. If the connection uses a Composio-managed auth config, credentials are redacted regardless of that setting — migrate to a custom auth config (your own OAuth app) to retrieve actual credentials.',
+      undefined,
+      response.user_id,
     )
   }
 
@@ -635,6 +670,19 @@ export async function proxyExecute(
     headers: parsed.headers,
     binaryData: parsed.binary_data,
   }
+}
+
+/** A link to a Google Drive file's exact bytes from Composio's download tool, or null when the tool cannot reach the file. */
+export async function driveDownloadLink(connectionId: string, fileId: string, userId: string | undefined, auth?: ComposioAuth): Promise<string | null> {
+  const raw = await composioFetch<unknown>('/tools/execute/GOOGLEDRIVE_DOWNLOAD_FILE', {
+    method: 'POST',
+    body: JSON.stringify({ connected_account_id: connectionId, ...(userId && { user_id: userId }), arguments: { file_id: fileId } }),
+  }, 'v3', auth)
+  const { data, error } = DriveDownloadToolSchema.parse(raw)
+  if (data.downloaded_file_content) return data.downloaded_file_content.s3url
+  // Composio reports a tool failure in a 2xx body without Google's status. Its text for a file in a shared drive is the only lasting one.
+  if (error?.startsWith('File not found')) return null
+  throw new ComposioApiError(error ?? 'Composio returned no download link', 502)
 }
 
 // ============================================================================
