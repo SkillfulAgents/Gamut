@@ -102,6 +102,121 @@ describe('deliver', () => {
     })
   })
 
+  describe('outstanding UI sends', () => {
+    const deliver = (uuid: string) => delivery().deliver({
+      context: FROM_APP, sessionId: SESSION, content: '[attribution] private context', uuid,
+      echo: { content: 'visible text', sender: { id: 'author', name: 'Alice' } }, coalesce: true,
+    })
+    const pending = (uuid: string) => sessions().pendingSends(SESSION)?.get(uuid)
+    const frame = (state: string, uuid = 'u') =>
+      client.emit({ type: 'command_lifecycle', command_uuid: uuid, state })
+
+    it('registers the display copy before the container can emit pickup and keeps it through reattach', async () => {
+      send().mockImplementationOnce(async () => {
+        expect(pending('u')).toMatchObject({ content: 'visible text', queued: false, sender: { id: 'author' } })
+        frame('started')
+        return {}
+      })
+      await deliver('u')
+      expect(pending('u')).toMatchObject({ pickedUp: true })
+      sessions().detach(SESSION)
+      await delivery().attach(SESSION)
+      expect(pending('u')).toMatchObject({ pickedUp: true, content: 'visible text' })
+      await deliver('later')
+      expect(pending('later')).toMatchObject({ queued: true })
+      expect(sessions().pendingSends('another-session')).toBeUndefined()
+      sessions().unsubscribe(SESSION)
+      expect(pending('u')).toBeUndefined()
+      expect(pending('later')).toBeUndefined()
+    })
+
+    it('removes only the refused send and tells readers who saw it in flight', async () => {
+      await deliver('one')
+      const events = live.collect(SLUG, SESSION).events
+      send().mockImplementationOnce(async () => {
+        expect(pending('two')).toMatchObject({ queued: true })
+        throw new MessageNotAcceptedError('rejected', 'busy')
+      })
+      await expect(deliver('two')).rejects.toThrow('busy')
+      expect(pending('one')).toBeDefined()
+      expect(pending('two')).toBeUndefined()
+      expect(events).toContainEqual(expect.objectContaining({ type: 'messages_updated' }))
+    })
+
+    it('retains an ambiguous handoff until there is evidence of what happened', async () => {
+      send().mockRejectedValueOnce(new Error('connection closed'))
+      await expect(deliver('u')).rejects.toThrow('connection closed')
+      expect(pending('u')).toMatchObject({ content: 'visible text' })
+      frame('completed')
+      expect(pending('u')).toMatchObject({ pickedUp: true })
+    })
+
+    it('never treats cancelled, queued, a stale frame, or an unknown event as proof of non-delivery', async () => {
+      await deliver('first')
+      await deliver('u')
+      for (const state of ['queued', 'cancelled', 'other']) frame(state)
+      frame('discarded', 'absent')
+      expect(pending('u')).toMatchObject({ queued: true })
+      expect(pending('u')?.discarded).toBeUndefined()
+      const events = live.collect(SLUG, SESSION).events
+      frame('discarded')
+      frame('completed')
+      expect(pending('u')).toMatchObject({ discarded: true })
+      expect(pending('u')?.pickedUp).toBeUndefined()
+      expect(events).toContainEqual(expect.objectContaining({
+        type: 'command_lifecycle', state: 'discarded', commandUuid: 'u', recoverable: true,
+      }))
+      expect(pending('first')?.discarded).toBeUndefined()
+    })
+
+    it.each(['interrupted', 'failed'])('returns never-forwarded sends when recovery is %s', async (outcome) => {
+      await delivery().attach(SESSION)
+      sessions().markActive(SESSION)
+      sessions().claimMidTurnForRecovery()
+      await deliver('one')
+      await deliver('two')
+      expect(send()).not.toHaveBeenCalled()
+      expect(pending('one')).toMatchObject({ queued: true })
+      if (outcome === 'failed') sessions().settleRecovering([SESSION])
+      else sessions().markInterrupted(SESSION)
+      expect(sessions().takeCoalesced(SESSION)).toEqual([])
+      for (const uuid of ['one', 'two']) expect(pending(uuid)).toMatchObject({ discarded: true, content: 'visible text' })
+    })
+
+    it('distinguishes recovery taking ownership from a refusal during replay', async () => {
+      await delivery().attach(SESSION)
+      sessions().markActive(SESSION)
+      sessions().claimMidTurnForRecovery()
+      await deliver('one')
+      await deliver('two')
+      expect(sessions().takeCoalesced(SESSION).map((m) => m.uuid)).toEqual(['one', 'two'])
+      sessions().markRecovered([SESSION])
+      sessions().discardSend(SESSION, 'two')
+      expect(pending('one')?.discarded).toBeUndefined()
+      expect(pending('two')?.discarded).toBe(true)
+    })
+
+    it('keeps host notices visible but never restores one to a composer', async () => {
+      await delivery().deliver({
+        context: FROM_APP, sessionId: SESSION, content: 'a notice', uuid: 'notice', echo: { content: 'a notice' },
+      })
+      expect(pending('notice')).toMatchObject({ readOnly: true })
+      frame('discarded', 'notice')
+      expect(pending('notice')).toBeUndefined()
+      await delivery().deliver({
+        context: { ...FROM_APP, channel: 'ui' }, sessionId: SESSION, content: 'local', uuid: 'mine', echo: { content: 'local' },
+      })
+      frame('discarded', 'mine')
+      expect(pending('mine')).toMatchObject({ discarded: true, content: 'local' })
+    })
+
+    it('does not expose internal sends without a display copy', async () => {
+      await delivery().deliver({ context: FROM_APP, sessionId: SESSION, content: 'private', uuid: 'u' })
+      frame('started')
+      expect(pending('u')).toBeUndefined()
+    })
+  })
+
   it('reports the provider the session\'s turns run on, as the send resolved it', async () => {
     send().mockImplementation(async () => {
       // The container resolves the turn's runtime while it takes the message.
@@ -414,6 +529,17 @@ describe('start', () => {
       id: 'new-session', createdAt: '', lastActivity: '', workingDirectory: '/workspace',
       slashCommands: [{ name: 'deploy', description: 'Ship it', argumentHint: '' }],
     } as never)
+  })
+
+  it('retains the first display message across creation and subscription before the first JSONL write', async () => {
+    await delivery().start({
+      ...request,
+      create: { initialMessage: 'private context + hello', initialMessageUuid: 'first' },
+      echo: { content: 'hello' },
+    })
+    expect(sessions().pendingSends('new-session')?.get('first')).toMatchObject({
+      uuid: 'first', content: 'hello', queued: false,
+    })
   })
 
   it('creates, marks, registers, then attaches; the commands go to the agent, not the session entry', async () => {

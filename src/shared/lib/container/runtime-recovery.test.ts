@@ -5,6 +5,7 @@ import {
   resetRuntimeRecoveryForTests,
   type RuntimeRecoveryDeps,
 } from './runtime-recovery'
+import { MessageNotAcceptedError } from './message-dispatch-error'
 import type { ContainerClient } from './types'
 import type { CoalescedUserMessage, UnexpectedDeathPlan } from './runtime-death'
 
@@ -85,6 +86,7 @@ function createDeps(overrides: Partial<RuntimeRecoveryDeps> = {}): RuntimeRecove
       for (const id of ids) recovering.delete(id)
     },
     takeCoalescedUserMessages: () => [],
+    discardSend: vi.fn(),
     isSessionRecovering: (id) => recovering.has(id),
     isSubscribed: () => false,
     subscribeToSession,
@@ -189,6 +191,23 @@ describe('recoverFromUnexpectedDeath', () => {
     expect(deps.sendMessage).toHaveBeenCalledWith('sess-1', 'keep going', TEST_MESSAGE_UUID, {
       shouldQuery: true,
     })
+  })
+
+  it.each([
+    ['a definite refusal', new MessageNotAcceptedError('rejected', 'busy'), true],
+    ['an unknown transport outcome', new Error('socket closed'), false],
+  ] as const)('marks a held send recoverable only with proof of non-delivery after %s', async (_, error, discarded) => {
+    const discardSend = vi.fn()
+    const deps = createDeps({
+      takeCoalescedUserMessages: (id) => (id === 'sess-1' ? [...coalescedKeepGoing(), { uuid: 'later', text: 'next' }] : []),
+      discardSend,
+    })
+    deps.observeUnexpectedDeath.mockResolvedValue({ action: 'ignore' })
+    deps.sendMessage.mockRejectedValueOnce(error)
+    await recoverFromUnexpectedDeath(deps)
+    expect(discardSend.mock.calls).toEqual(discarded ? [['sess-1', TEST_MESSAGE_UUID]] : [])
+    expect(deps.sendMessage).toHaveBeenCalledTimes(2)
+    expect(deps.sendMessage).toHaveBeenLastCalledWith('sess-1', 'next', 'later', { shouldQuery: true })
   })
 
   it('delivers a held message with the context it was sent with', async () => {

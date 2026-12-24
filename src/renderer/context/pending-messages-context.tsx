@@ -1,13 +1,33 @@
-import { createContext, useContext } from 'react'
+import { createContext, useContext, useMemo, useReducer, useState, type ReactNode } from 'react'
 import type { PendingMessage } from '@renderer/components/messages/pending-message'
 import type { SessionUsage } from '@shared/lib/types/agent'
 
+// An unfinished POST belongs to this window, including while the person
+// is on Home. Its callback must still reach a later mount of AgentShell.
+// Keep the copies inside the signed-in tree, never across sign-outs.
+interface OutgoingMessages {
+  pendingBySession: Map<string, PendingMessage[]>
+  pendingVersion: number
+  notify: () => void
+}
+
+const OutgoingContext = createContext<OutgoingMessages | null>(null)
+
+export function OutgoingMessagesProvider({ children }: { children: ReactNode }) {
+  const [pendingBySession] = useState(() => new Map<string, PendingMessage[]>())
+  const [pendingVersion, notify] = useReducer((n: number) => n + 1, 0)
+  const value = useMemo(() => ({ pendingBySession, pendingVersion, notify }), [pendingBySession, pendingVersion])
+  return <OutgoingContext.Provider value={value}>{children}</OutgoingContext.Provider>
+}
+
+export function useOutgoingMessages() {
+  const messages = useContext(OutgoingContext)
+  if (!messages) throw new Error('useOutgoingMessages requires OutgoingMessagesProvider')
+  return messages
+}
+
 /**
- * Provided by AgentShell (the `/agents/$slug` layout route): the optimistic
- * pending-message store. AgentShell holds `pendingMessagesRef` so it survives
- * across the agent's sub-views; the agent body consumes it here instead of
- * owning it.
- *
+ * AgentShell binds the outgoing message callbacks to the active session.
  * The value stays one object while its callbacks and the store's content stay
  * the same: it changes when a pending message is added, updated or removed, not
  * on every AgentShell render. What changes more often than that (the stream's

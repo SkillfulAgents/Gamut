@@ -19,7 +19,7 @@ import type { SessionMetadata } from '@shared/lib/types/agent'
 import { DeliveryError, StartError, type DeliveryErrorCode } from './delivery-errors'
 import type { LiveSessions } from './live/live-sessions'
 import type { HostPort } from './host-port'
-import type { SessionStore } from './session-store'
+import { transcriptPath, type SessionStore } from './session-store'
 import type * as sessionService from '@shared/lib/services/session-service'
 import type { recordSessionActivity } from '@shared/lib/services/session-activity'
 import type {
@@ -30,7 +30,6 @@ import type {
   StopSessionOptions,
   StopSessionResult,
   StopSessionTaskResult,
-  UserMessageEcho,
 } from './types'
 
 /** The selection fields a send may change; a change tells every window to refetch. */
@@ -71,10 +70,6 @@ export function createSessionDelivery(
     // Getting the client was an await: another attach may have subscribed meanwhile.
     if (live.isSubscribed(sessionId)) return
     await live.subscribe(sessionId, current, sessionId, options.metadata)
-  }
-
-  const echo = (sessionId: string, uuid: string | undefined, queued: boolean, message: UserMessageEcho | undefined) => {
-    if (message) live.emit(sessionId, { type: 'user_message', ...message, uuid, queued })
   }
 
   /**
@@ -146,8 +141,27 @@ export function createSessionDelivery(
       }
 
       const messageContext = { ...request.context, session_trigger: sessionOrigin(metadata) }
+      // Only viewer-facing sends have an echo. Capture the earliest possible
+      // transcript offset before handing the send to recovery or the runtime.
+      // A failed stat costs a longer read later, never a failed send.
+      const from = request.echo && uuid
+        ? (await store.files.stat(transcriptPath(store, sessionId)).catch(() => null))?.size ?? 0
+        : 0
+      const announce = (queued: boolean) => {
+        if (!request.echo) return
+        // A host notice has no sender, just like a local UI message.
+        // Only the latter can be cancelled and returned to the composer.
+        const echo = request.context.channel === 'ui' || request.echo.sender
+          ? request.echo
+          : { ...request.echo, readOnly: true as const }
+        if (uuid) live.pendingSends(sessionId)?.add(uuid, echo, queued, from)
+        // A single-user UI has no peer to echo to. Its other windows still
+        // see the queue when they refresh on session_active.
+        if (request.context.channel === 'ui' && !request.echo.sender) return
+        live.emit(sessionId, { type: 'user_message', ...request.echo, uuid, queued })
+      }
       if (request.coalesce && uuid && live.coalesceIfRecovering(sessionId, { uuid, text: content, messageContext, ...(append ? { shouldQuery: false as const } : {}) })) {
-        echo(sessionId, uuid, true, request.echo)
+        announce(true)
         return { status: 'coalesced' }
       }
 
@@ -165,9 +179,12 @@ export function createSessionDelivery(
       // behind, nothing to cancel, and an active mark would leave the session
       // "working" with no idle to clear it. It keeps the running turn's runtime.
       if (append) {
-        echo(sessionId, uuid, false, request.echo)
+        announce(false)
         await send(sessionId, content, uuid, { shouldQuery: false, preserveRuntime: true, messageContext }, null)
-        // No stream frame follows an append: the summary is told directly.
+        // No result follows a transcript-only send. Confirm the write
+        // here too, so these copies can retire even with no viewers.
+        const pending = live.pendingSends(sessionId)
+        if (request.echo && pending) background(pending.confirmWritten(), { name: 'session-delivery.confirm-append' })
         deps.recordSessionActivity(store, sessionId)
         return { status: 'sent', queued: false }
       }
@@ -190,7 +207,7 @@ export function createSessionDelivery(
         ...(options.effort ? { effort: options.effort } : {}),
         ...(options.speed ? { speed: options.speed } : {}),
       }
-      echo(sessionId, uuid, mark.queued, request.echo)
+      announce(mark.queued)
       const sent = await send(sessionId, content, uuid, {
         ...options,
         messageContext,
@@ -220,6 +237,7 @@ export function createSessionDelivery(
     } catch (error) {
       // Nothing was sent.
       mark?.rollback()
+      if (uuid) live.withdrawSend(sessionId, uuid)
       throw notSent('unavailable', error)
     }
     try {
@@ -227,6 +245,7 @@ export function createSessionDelivery(
     } catch (error) {
       if (error instanceof MessageNotAcceptedError) {
         mark?.rollback()
+        if (uuid) live.withdrawSend(sessionId, uuid)
         throw notAcceptedError(error)
       }
       // The container may have the message. A session it is not running is
@@ -290,6 +309,9 @@ export function createSessionDelivery(
     // Create started the turn. Marked first, so a result replayed during the
     // attach lands on an active session instead of reading as settled.
     live.markActive(sessionId)
+    if (request.echo && create.initialMessageUuid) {
+      live.pendingSends(sessionId)?.add(create.initialMessageUuid, request.echo, false, 0)
+    }
     // The stream listens at once: what the running turn emits before it does
     // (a question, a host action) is not replayed, only a settled turn's last
     // frames are. Its frames wait for the registration, so an automation that

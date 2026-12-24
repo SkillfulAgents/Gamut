@@ -31,6 +31,7 @@ export interface RuntimeSessions {
   markRecovered(sessionIds: string[]): void
   /** The user messages sent while the session was recovering, taken for redelivery. */
   takeCoalesced(sessionId: string): CoalescedUserMessage[]
+  discardSend(sessionId: string, uuid: string): void
   isRecovering(sessionId: string): boolean
   isSubscribed(sessionId: string): boolean
   subscribe(sessionId: string, client: ContainerClient, containerSessionId: string): Promise<void>

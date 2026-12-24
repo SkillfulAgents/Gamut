@@ -3,6 +3,7 @@ import { Fragment, StrictMode, useState, type ComponentType, type ReactNode } fr
 import { act, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  OutgoingMessagesProvider,
   usePendingMessages,
   useStreamContextUsage,
   type PendingMessagesContextValue,
@@ -125,7 +126,7 @@ describe('AgentShell pending session seed', () => {
 
     render(
       <StrictMode>
-        <AgentShell />
+        <OutgoingMessagesProvider><AgentShell /></OutgoingMessagesProvider>
       </StrictMode>,
     )
 
@@ -166,7 +167,7 @@ describe('AgentShell pending session seed', () => {
       shell.Body = DelayedView
       render(
         <Wrapper>
-          <AgentShell />
+          <OutgoingMessagesProvider><AgentShell /></OutgoingMessagesProvider>
         </Wrapper>,
       )
       act(() => showView(true))
@@ -283,9 +284,26 @@ describe('AgentShell context renders', () => {
     )
   }
 
+  it('keeps a send across leaving the agent, including an acknowledgment from an old mount', () => {
+    shell.Body = Body
+    const tree = (show: boolean) => <OutgoingMessagesProvider>{show && <AgentShell />}</OutgoingMessagesProvider>
+    const view = render(tree(true))
+    const original = seen.value!
+    act(() => original.onMessageSent('leaving', 'local', false))
+    view.rerender(tree(false))
+    view.rerender(tree(true))
+    expect(pendingRows()).toBe('leaving|no-uuid|sent|no-sender')
+    act(() => original.onMessageUuidAssigned('local', 'server', true))
+    expect(pendingRows()).toBe('leaving|server|queued|no-sender')
+    view.rerender(tree(false))
+    act(() => original.onPendingMessageAppeared('local'))
+    view.rerender(tree(true))
+    expect(pendingRows()).toBe('')
+  })
+
   function mount() {
     shell.Body = Body
-    render(<AgentShell />)
+    render(<OutgoingMessagesProvider><AgentShell /></OutgoingMessagesProvider>)
     renders.actions = 0
     renders.pending = 0
     renders.usage = 0
@@ -401,7 +419,7 @@ describe('AgentShell context renders', () => {
   it('a created session navigates without a render of its own, and the route that mounts next reads its first message', () => {
     shell.navigate = vi.fn()
     shell.Body = LateBody
-    render(<AgentShell />)
+    render(<OutgoingMessagesProvider><AgentShell /></OutgoingMessagesProvider>)
     renders.actions = 0
 
     act(() => seen.value!.onSessionCreated('session-1', 'first message', 'uuid-1'))

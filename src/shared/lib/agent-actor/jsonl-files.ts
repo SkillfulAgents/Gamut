@@ -140,8 +140,13 @@ export async function* streamLines(
 }
 
 /** Parsed JSONL entries in file order; blank and malformed lines are skipped. An absent file throws `not-found`. */
-export async function* streamJsonl<T = unknown>(files: StoreFileOps, path: string): AsyncIterable<T> {
-  for await (const line of streamLines(files, path)) {
+export async function* streamJsonl<T = unknown>(
+  files: StoreFileOps,
+  path: string,
+  range?: { start: number; end: number },
+  signal?: AbortSignal,
+): AsyncIterable<T> {
+  for await (const line of streamLines(files, path, range, signal)) {
     const parsed = parseJsonlLine<T>(line)
     if (parsed !== undefined) yield parsed
   }

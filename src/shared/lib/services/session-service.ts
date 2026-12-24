@@ -683,7 +683,9 @@ function isMessageOrSystemDisplayEntry(
  */
 export async function* streamSessionMessagesWithCompact(
   store: SessionStore,
-  sessionId: string
+  sessionId: string,
+  range?: { start: number; end: number },
+  signal?: AbortSignal,
 ): AsyncGenerator<JsonlMessageEntry | JsonlSystemEntry> {
   const jsonlPath = transcriptPath(store, sessionId)
 
@@ -692,7 +694,7 @@ export async function* streamSessionMessagesWithCompact(
   }
 
   try {
-    for await (const raw of streamJsonl<JsonlEntry>(store.files, jsonlPath)) {
+    for await (const raw of streamJsonl<JsonlEntry>(store.files, jsonlPath, range, signal)) {
       const entry = normalizeQueuedCommandEntry(raw)
       if (isMessageOrSystemDisplayEntry(entry)) yield entry
     }
