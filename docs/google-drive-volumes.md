@@ -84,8 +84,9 @@ provider with `supportsAllDrives=true`, and listings add `includeItemsFromAllDri
   Drive download tool. The tool cannot reach files in a shared drive, so those keep
   the decoded reply. When Drive confirms the file is the listed size, a body of
   another length, or a whole file whose MD5 differs from Drive's `md5Checksum`, is
-  refused before any header goes out. That version is remembered, so rclone's retries
-  fail without another download. The agent sees an I/O error, and the app log says why.
+  refused before any header goes out. The app refuses that version for 30 seconds so
+  rclone's immediate retries skip the download. The next read after that tries the same
+  version again. The agent sees an I/O error, and the app log says why.
   A passing tool failure returns a retryable error instead. Binary files and Google file
   exports read exactly. A connection through our own Google OAuth app would fetch from
   Google directly and avoid this.
