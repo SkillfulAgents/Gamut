@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import type React from 'react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, screen } from '@testing-library/react'
 import { renderWithProviders } from '@renderer/test/test-utils'
 import { HomeTriggers } from './home-triggers'
 import type { ApiScheduledTask } from '@shared/lib/types/api'
@@ -198,6 +198,8 @@ describe('HomeTriggers activity charts', () => {
 })
 
 describe('HomeTriggers rows', () => {
+  afterEach(() => vi.useRealTimers())
+
   beforeEach(() => {
     vi.clearAllMocks()
     webhookList.current = [webhook]
@@ -216,6 +218,23 @@ describe('HomeTriggers rows', () => {
       {...overrides}
     />)
   }
+
+  it('shows the countdown until a pending run is due, then says imminently', () => {
+    vi.useFakeTimers({ now: task.nextExecutionAt.getTime() - 60_000 })
+    renderTriggers()
+
+    const row = screen.getByTestId('home-trigger-row-cron')
+    expect(row).toHaveTextContent('cron · next run in 1 minute')
+    act(() => vi.advanceTimersByTime(60_000))
+    expect(row).toHaveTextContent('cron · next run imminently')
+    act(() => vi.advanceTimersByTime(60_000))
+    expect(row).toHaveTextContent('cron · next run imminently')
+  })
+
+  it.each(['paused', 'cancelled'] as const)('omits the next run when the task is %s', (status) => {
+    renderTriggers({ scheduledTasks: [{ ...task, status }] })
+    expect(screen.getByTestId('home-trigger-row-cron')).not.toHaveTextContent('next run')
+  })
 
   it('opens the trigger on click and has no inline actions button', () => {
     const onSelectTask = vi.fn()

@@ -39,11 +39,12 @@ import {
   useResumeWebhookTrigger,
   type WebhookTrigger,
 } from '@renderer/hooks/use-webhook-triggers'
-import { formatDistanceToNow } from 'date-fns'
+import { formatDistance, formatDistanceToNow } from 'date-fns'
 import { HomeCollapsible, HomeEmptyState } from './home-collapsible'
 import { IntegrationRow } from '@renderer/components/connections/integration-row'
 import type { ApiScheduledTask } from '@shared/lib/types/api'
 import { useAgentActivityStats } from '@renderer/hooks/use-activity-stats'
+import { useMinuteClock } from '@renderer/hooks/use-minute-clock'
 import { ActivitySparkChart, ActivitySparkChartSkeleton, CronSparkChart } from '@renderer/components/activity/activity-spark-chart'
 import type { CronActivityPoint, DailyActivityPoint } from '@shared/lib/types/activity'
 
@@ -384,6 +385,13 @@ function InboundXAgentRow({
   )
 }
 
+function NextRunTime({ at }: { at: Date | string }) {
+  useMinuteClock()
+  const scheduledAt = new Date(at).getTime()
+  const now = Date.now()
+  return scheduledAt <= now ? 'imminently' : formatDistance(scheduledAt, now, { addSuffix: true })
+}
+
 function CronRow({
   task,
   agentSlug,
@@ -412,8 +420,8 @@ function CronRow({
       subtitle={
         <>
           cron
-          {task.nextExecutionAt && !isPaused ? (
-            <> · next run {formatDistanceToNow(new Date(task.nextExecutionAt), { addSuffix: true })}</>
+          {task.nextExecutionAt && task.status === 'pending' ? (
+            <> · next run <NextRunTime at={task.nextExecutionAt} /></>
           ) : null}
         </>
       }
