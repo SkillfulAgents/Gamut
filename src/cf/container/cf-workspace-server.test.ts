@@ -401,13 +401,34 @@ describe('the cf-workspace-server', () => {
     await post('/save')
     expect(store.files.get('media/first-cut.mp4')?.text).toBe(video)
     expect(store.files.get('media/launch.mp4')?.text).toBe(video)
-    expect(store.held.get('media/launch.mp4')).toMatchObject({ removed: true })
+    expect(store.deferred).toEqual([[{ key: 'media/launch.mp4' }]])
 
     // A new file at the old path waits too.
     await writeFile(join(root, 'media/launch.mp4'), 'the final cut')
     await post('/save')
     expect(store.files.get('media/launch.mp4')?.text).toBe(video)
     expect(store.held.get('media/launch.mp4')).toMatchObject({ text: 'the final cut', removed: false })
+  })
+
+  it('records the removals of many cold files in a few requests, not one per file', async () => {
+    const store = fakeStore()
+    const paths = Array.from({ length: 1500 }, (_, i) => `runs/run-${i}.json`)
+    for (const path of paths) store.files.set(path, { text: '{}' })
+    const { post } = await running(store, async (files) => {
+      await mkdir(join(root, 'runs'), { recursive: true })
+      for (const file of files) await writeFile(join(root, file.path), '{}')
+    }, 60_000)
+    await post('/restore', { cold: paths, files: paths.map((path) => ({ path, size: 2, mode: 0o644, kind: 'file' })) })
+    await post('/launch')
+
+    await rm(join(root, 'runs'), { recursive: true })
+    expect((await post('/save')).status).toBe(200)
+
+    expect(store.deferred.flat().map((entry) => entry.key).sort()).toEqual([...paths].sort())
+    expect(store.deferred.map((entries) => entries.length)).toEqual([1000, 500])
+    expect(store.held.size).toBe(0)
+    // The mount still reads the files, so they stay in the store until the container exits.
+    expect(store.files.size).toBeGreaterThanOrEqual(1500)
   })
 
   it('moves a file in the store as one job, without uploading it again', async () => {

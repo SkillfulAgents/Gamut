@@ -371,13 +371,15 @@ export function createWorkspaceService({ workspace: WORKSPACE, store: STORE, lau
       }))
       return postRemovals(group, true)
     }
+    const coldKeys = []
     const keys = []
-    await inPool(entries, async ([rel, entry]) => {
-      if (!held(rel, entry)) return keys.push({ key: keyOf(rel, entry), version: entry.version })
-      const response = await fetch(place(rel, entry), { method: 'PUT', headers: { 'x-removed': '1' } })
-      await response.body?.cancel()
-      if (!response.ok) throw new Error(`holding the removal of ${rel}: ${response.status}`)
-    })
+    for (const [rel, entry] of entries) {
+      if (held(rel, entry)) coldKeys.push({ key: keyOf(rel, entry) })
+      else keys.push({ key: keyOf(rel, entry), version: entry.version })
+    }
+    for (let i = 0; i < coldKeys.length; i += REMOVE_BATCH) {
+      await postRemovals(coldKeys.slice(i, i + REMOVE_BATCH), true)
+    }
     for (let i = 0; i < keys.length; i += REMOVE_BATCH) {
       await postRemovals(keys.slice(i, i + REMOVE_BATCH))
     }
