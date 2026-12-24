@@ -38,6 +38,9 @@ export const PROXY_SKIP_RESPONSE_HEADERS = new Set([
   'content-length',
 ])
 
+/** Statuses that never carry a body: `Response` throws when given one, even an empty string. */
+const NULL_BODY_STATUSES = new Set([204, 205, 304])
+
 /**
  * Build the `parameters` array Composio expects from an incoming request's
  * Headers. Drops hop-by-hop headers, the synthetic Authorization, and Cookie
@@ -79,6 +82,10 @@ export async function envelopeToResponse(
     if (!PROXY_SKIP_RESPONSE_HEADERS.has(k.toLowerCase())) {
       responseHeaders.set(k, v)
     }
+  }
+
+  if (NULL_BODY_STATUSES.has(result.status)) {
+    return new Response(null, { status: result.status, headers: responseHeaders })
   }
 
   if (result.binaryData?.url) {
