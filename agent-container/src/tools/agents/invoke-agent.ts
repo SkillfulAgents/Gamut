@@ -1,5 +1,6 @@
 import { tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
+import { modelDiscovery } from '../model-choice'
 import { callHost, textResult, XAgentError } from './host-client'
 import { invokeResultSchema } from './host-response-schemas'
 
@@ -22,7 +23,9 @@ Note: sessions started by invoke_agent cannot themselves invoke agents — invoc
       prompt: z.string().min(1).describe('Message to send to the target agent'),
       session_id: z.string().optional().describe('Optional existing session ID to continue. Omit to start a new session.'),
       attachments: z.array(z.string()).max(10).optional().describe('Up to 10 regular files under the caller\'s /workspace to send with the prompt. Paths may be absolute /workspace/... paths or workspace-relative paths.'),
-      model: z.string().optional().describe('Optional model for a new session: a model id or a family name such as "sonnet", checked against the target agent\'s models. An unknown model is rejected with the list of valid ids. If not specified, uses the target agent\'s default. Leave out model, effort and speed unless the user asked for a specific one. Not allowed with session_id.'),
+      model: z.string().optional().describe(
+        `Leave out model, effort and speed unless requested. Omit model to use the target agent's default. For a new session on your own agent, ${modelDiscovery} Other agents can have different models. If rejected, choose from the target's list in the error. Never pass model with session_id.`
+      ),
       effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).optional().describe('Optional effort level for a new session. If not specified, uses the target agent\'s default. Not allowed with session_id.'),
       speed: z.enum(['slow', 'normal', 'fast']).optional().describe('Optional processing-speed tier for a new session. If not specified, uses the target agent\'s default. Not allowed with session_id.'),
     },
@@ -36,7 +39,7 @@ Note: sessions started by invoke_agent cannot themselves invoke agents — invoc
         if (metadata.success) body.callerToolUseId = metadata.data._meta['claudecode/toolUseId']
         if (args.session_id) body.sessionId = args.session_id
         if (args.attachments !== undefined) body.attachments = args.attachments
-        if (args.model) body.model = args.model
+        if (args.model !== undefined) body.model = args.model
         if (args.effort) body.effort = args.effort
         if (args.speed) body.speed = args.speed
 

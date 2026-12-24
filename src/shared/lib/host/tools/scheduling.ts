@@ -56,7 +56,8 @@ export async function scheduleTask({ agentSlug, sessionId, toolUseId, input: raw
   let taskId: string
   let timezone: string | undefined
   try {
-    const modelChoice = await agentModelChoice(agentSlug, input.model)
+    const createdByUserId = await sessionOwnerOf(agentSlug, sessionId)
+    const modelChoice = await agentModelChoice(agentSlug, input.model, createdByUserId)
     // An explicit timezone from the agent wins over the agent owner's.
     timezone = input.timezone || (await resolveTimezoneForAgent(agentSlug))
     taskId = await createScheduledTask({
@@ -66,7 +67,7 @@ export async function scheduleTask({ agentSlug, sessionId, toolUseId, input: raw
       prompt: input.prompt,
       name: input.name,
       createdBySessionId: sessionId,
-      createdByUserId: await sessionOwnerOf(agentSlug, sessionId),
+      createdByUserId,
       timezone,
       ...modelChoice,
       effort: input.effort,

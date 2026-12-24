@@ -111,6 +111,19 @@ describe('create_webhook_endpoint', () => {
     mockCreateRelayEndpoint.mockResolvedValue(ENDPOINT)
   })
 
+  it('returns model alternatives before minting an endpoint or saving its trigger', async () => {
+    mockSessionMetadata.mockResolvedValue({ createdByUserId: 'owner' })
+    const message = 'Unknown model "wrong". Available models are sonnet.'
+    const check = vi.spyOn(await import('./host-tool-result'), 'agentModelChoice').mockRejectedValueOnce(new Error(message))
+    const result = await createWebhookEndpoint(request('create_webhook_endpoint', 'bad-model', {
+      name: 'Deploy hook', prompt: 'Handle it', model: 'wrong',
+    }))
+    expect(check).toHaveBeenCalledWith(AGENT_SLUG, 'wrong', 'owner')
+    expect(reasonOf(result)).toBe(message)
+    expect(mockCreateRelayEndpoint).not.toHaveBeenCalled()
+    expect(mockCreateWebhookTrigger).not.toHaveBeenCalled()
+  })
+
   it('mints on the platform, saves a kind=custom trigger row, and resolves with the URL', async () => {
     const result = await createWebhookEndpoint(request('create_webhook_endpoint', 'tool-mint-1', {
       name: 'Deploy hook',

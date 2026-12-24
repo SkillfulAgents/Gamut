@@ -49,6 +49,11 @@ vi.mock('@shared/lib/agent-actor', () => ({
   },
 }))
 
+vi.mock('@shared/lib/config/settings', () => ({ getSettings: async () => ({}) }))
+vi.mock('@shared/lib/services/agent-preferences-service', () => ({ readAgentPreferences: async () => ({}) }))
+
+import { getLlmProvider } from '@shared/lib/llm-provider'
+import { getRequestUserId, runWithRequestUser } from '@shared/lib/platform-attribution/request-context'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import {
   cancelScheduledTaskTool,
@@ -251,6 +256,23 @@ describe('schedule_resume', () => {
 })
 
 describe('schedule_task', () => {
+  it("checks the owner's plan before saving, even when a collaborator requested the schedule", async () => {
+    mockSessionMetadata.mockResolvedValue({ createdByUserId: 'owner' })
+    const plan = vi.spyOn(getLlmProvider('anthropic'), 'getModelAvailability').mockImplementationOnce(async catalog => {
+      if (getRequestUserId() !== 'owner') return null
+      const unavailable = catalog.filter(m => m.family === 'opus').map(m => ({ modelId: m.id, reason: 'Upgrade required' }))
+      return { unavailable, summary: null, action: null }
+    })
+    const result = await runWithRequestUser('collaborator', () => scheduleTask(request('schedule_task', 'bad-model', {
+      scheduleType: 'cron', scheduleExpression: '0 9 * * *', prompt: 'Daily report', model: 'opus',
+    })))
+    plan.mockRestore()
+    expect(reasonOf(result)).toContain('Model "opus" is unavailable')
+    expect(reasonOf(result)).toContain('alias "sonnet"')
+    expect(reasonOf(result)).not.toContain('alias "opus"')
+    expect(mockCreateScheduledTask).not.toHaveBeenCalled()
+  })
+
   it('persists then resolves the tool with a success message', async () => {
     const result = await scheduleTask(request('schedule_task', 'tool-sched-create-1', {
       scheduleType: 'cron',

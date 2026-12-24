@@ -28,7 +28,7 @@ import {
 } from '@shared/lib/services/webhook-endpoint-schema'
 import type { z } from 'zod'
 import { agentModelChoice, errorMessage, parseToolInput, rejected, resolved, sessionOwnerOf } from './host-tool-result'
-import { resolvePlatformMemberForSession } from './platform-member'
+import { resolvePlatformMemberForOwner } from './platform-member'
 
 // One inspection line per stored delivery. Bodies are already previews (the
 // relay caps them at 2KB); cap harder here: this text lands in the agent's
@@ -76,7 +76,7 @@ async function endpointMember(
   return (
     trigger.mintedByMemberId ??
     (await resolvePlatformMemberForCandidates([trigger.createdByUserId]))?.memberId ??
-    (await resolvePlatformMemberForSession(agentSlug, sessionId))
+    (await resolvePlatformMemberForOwner(await sessionOwnerOf(agentSlug, sessionId)))
   )
 }
 
@@ -92,14 +92,15 @@ export async function createWebhookEndpoint({ agentSlug, sessionId, toolUseId, i
     const verification = input.verification ?? undefined
     const filterExp = input.filter_exp ?? undefined
 
+    const createdByUserId = await sessionOwnerOf(agentSlug, sessionId)
     let modelChoice: { model?: string; llmProviderId?: string }
     try {
-      modelChoice = await agentModelChoice(agentSlug, input.model ?? undefined)
+      modelChoice = await agentModelChoice(agentSlug, input.model, createdByUserId)
     } catch (error) {
       return rejected(errorMessage(error))
     }
 
-    const memberId = await resolvePlatformMemberForSession(agentSlug, sessionId)
+    const memberId = await resolvePlatformMemberForOwner(createdByUserId)
     // Minted explicitly as `token::memberId` below, so record that when no
     // ALS attribution is active; never persist the opaque-key 'local' placeholder.
     const mintedByMemberId =
@@ -124,7 +125,7 @@ export async function createWebhookEndpoint({ agentSlug, sessionId, toolUseId, i
         prompt: input.prompt,
         name: input.name.trim(),
         createdBySessionId: sessionId,
-        createdByUserId: await sessionOwnerOf(agentSlug, sessionId),
+        createdByUserId,
         mintedByMemberId,
         ...modelChoice,
         effort: input.effort,

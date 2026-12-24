@@ -257,7 +257,7 @@ const invokeBodySchema = z.object({
   prompt: z.string().min(1),
   sessionId: z.string().optional(),
   attachments: xAgentAttachmentsSchema.optional(),
-  model: z.string().min(1).optional(),
+  model: z.string().optional(),
   effort: z.enum(EFFORT_LEVELS).optional(),
   speed: z.enum(SPEED_LEVELS).optional(),
   // Also the one-hop rule: calls from sessions an agent invoked are rejected.

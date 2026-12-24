@@ -1052,9 +1052,31 @@ describe('a model the provider says cannot run counts as unset (SUP-1124)', () =
     const agent = { defaultModel: 'b', defaultLlmProviderId: saved }
     locked.add('model-b')
     expect((await agentModelConnection(agent, state.settings)).id).toBe(fallback)
-    await expect(bindAgentModelChoice('model-c', agent)).rejects.toThrow('Unknown model "model-c". Models available to this agent: model-a.')
+    await expect(bindAgentModelChoice('model-c', agent)).rejects.toThrow('Unknown model "model-c". Available models are model-a (alias "a").')
     locked.clear()
     expect((await agentModelConnection(agent, state.settings)).id).toBe(saved)
+  })
+
+  it('rejects blocked ids and aliases and offers only runnable choices on every retry', async () => {
+    const id = await addThree()
+    await setGlobalSelection('default', { llmProviderId: id, model: 'a' })
+    locked.add('model-b')
+    const retry = `Available models are model-a (alias "a"), model-c (alias "c"). Leave out model to use the agent's default.`
+    for (const model of ['model-b', 'b']) {
+      await expect(bindAgentModelChoice(model, null)).rejects.toThrow(new Error(`Model "${model}" is unavailable on this plan. ${retry}`))
+    }
+    await expect(bindAgentModelChoice('unknown', null)).rejects.toThrow(new Error(`Unknown model "unknown". ${retry}`))
+    await expect(bindAgentModelChoice('c', null)).resolves.toEqual({ model: 'c', llmProviderId: id })
+    locked.clear()
+    await expect(bindAgentModelChoice('b', null)).resolves.toEqual({ model: 'b', llmProviderId: id })
+  })
+
+  it('does not offer a blocked default when nothing can run', async () => {
+    const id = await addThree()
+    await setGlobalSelection('default', { llmProviderId: id, model: 'a' })
+    for (const model of three) locked.add(model.id)
+    await expect(bindAgentModelChoice('a', null)).rejects.toThrow('No models are available on this account.')
+    await expect(bindAgentModelChoice(undefined, null)).resolves.toEqual({})
   })
 
   it('leaves saved settings as saved', async () => {
@@ -1122,6 +1144,18 @@ describe('a model an agent names for an automation', () => {
     )
   }
 
+  it('checks the active provider before connections exist, including ids that shadow an alias', async () => {
+    state.settings.llmProvider = 'generic'
+    const provider = getLlmProvider('generic')
+    vi.spyOn(provider, 'getBuiltinCatalog').mockReturnValue([...catalog, { ...catalog[0], id: 'a', family: 'locked' }])
+    vi.spyOn(provider, 'getModelAvailability').mockResolvedValue({
+      unavailable: [{ modelId: 'a', reason: 'Upgrade required' }], summary: null, action: null,
+    })
+    await expect(bindAgentModelChoice('a', null)).rejects.toThrow('Model "a" is unavailable on this plan. Available models are model-a.')
+    await expect(bindAgentModelChoice('sonnet', null)).rejects.toThrow('Unknown model "sonnet". Available models are model-a.')
+    await expect(bindAgentModelChoice('model-a', null)).resolves.toEqual({ model: 'model-a' })
+  })
+
   it('binds an id or a family name to the connection the agent runs on', async () => {
     const first = await add()
     const deepseek = await addDeepSeek()
@@ -1138,11 +1172,11 @@ describe('a model an agent names for an automation', () => {
     const deepseek = await addDeepSeek()
     await setGlobalSelection('default', { llmProviderId: first, model: 'model-a' })
     await expect(bindAgentModelChoice('deepseek-v4', null)).rejects.toThrow(
-      'Unknown model "deepseek-v4". Models available to this agent: model-a.'
+      'Unknown model "deepseek-v4". Available models are model-a (alias "a").'
     )
     const agent = { defaultModel: 'deepseek-v4', defaultLlmProviderId: deepseek }
     await expect(bindAgentModelChoice('model-a', agent)).rejects.toThrow(
-      'Unknown model "model-a". Models available to this agent: deepseek-v4, deepseek-r2.'
+      'Unknown model "model-a". Available models are deepseek-v4 (alias "deepseek"), deepseek-r2.'
     )
   })
 })

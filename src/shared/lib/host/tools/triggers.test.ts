@@ -103,7 +103,7 @@ function buildOrgToken(orgId: string): string {
 }
 
 // The db.select() chain the connected-account lookup walks.
-function mockDbSelectAccount(account: { id: string; providerConnectionId: string; providerName: string; toolkitSlug: string } | null) {
+function mockDbSelectAccount(account: { id: string; providerConnectionId: string; providerName: string; toolkitSlug: string; userId?: string } | null) {
   const result = account ? [account] : []
   mockDbSelect.mockReturnValue({
     from: () => ({
@@ -125,6 +125,22 @@ beforeEach(() => {
 })
 
 describe('setup_trigger', () => {
+  it('checks the connected account owner when the creator has no member, before subscribing', async () => {
+    mockSessionMetadata.mockResolvedValue({ createdByUserId: 'creator' })
+    mockDbSelectAccount({ id: 'ca_1', providerConnectionId: 'composio_ca_1', providerName: 'composio', toolkitSlug: 'gmail', userId: 'owner' })
+    mockResolvePlatformMemberForCandidates.mockResolvedValueOnce({ userId: 'owner', memberId: 'member' })
+    const message = 'Model "opus" is unavailable on this plan. Available models are sonnet.'
+    const check = vi.spyOn(await import('./host-tool-result'), 'agentModelChoice').mockRejectedValueOnce(new Error(message))
+    const result = await setupTrigger(request('setup_trigger', 'bad-model', {
+      connected_account_id: 'ca_1', trigger_type: 'GMAIL_NEW_EMAIL', prompt: 'Summarize', model: 'opus',
+    }))
+    expect(mockResolvePlatformMemberForCandidates).toHaveBeenCalledWith(['creator', 'owner'])
+    expect(check).toHaveBeenCalledWith(AGENT_SLUG, 'opus', 'owner')
+    expect(reasonOf(result)).toBe(message)
+    expect(mockEnableComposioTrigger).not.toHaveBeenCalled()
+    expect(mockCreateWebhookTrigger).not.toHaveBeenCalled()
+  })
+
   it('subscribes on Composio, saves the trigger, and emits webhook_trigger_created', async () => {
     const result = await setupTrigger(request('setup_trigger', 'tool-setup-1', {
       connected_account_id: 'ca_1',
