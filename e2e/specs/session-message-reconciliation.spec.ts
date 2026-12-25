@@ -313,9 +313,24 @@ test.describe('sending, queue refresh and transcript handoff', () => {
     // Force the normal periodic full read. Neither the local send time
     // nor the server clock should have anything to do with its receipt.
     await page.clock.setFixedTime(new Date(Date.now() + 60 * 60 * 1000))
-    const latestPage = page.waitForResponse((r) => r.url().includes(messages + '?limit=300') && !r.url().includes('after=') && r.ok())
+    // A stream invalidation on return can supersede a fetch after its
+    // 200 headers. Only a finished request has a body the chat could use.
+    const completedPage = async (which: 'latest' | 'earlier') => {
+      const request = await page.waitForEvent('requestfinished', (r) => {
+        const url = URL.parse(r.url())
+        if (url?.pathname !== messages) return false
+        const params = url.searchParams
+        return which === 'earlier'
+          ? params.has('cursor')
+          : params.get('limit') === '300' && !params.has('cursor') && !params.has('after')
+      })
+      const response = await request.response()
+      expect(response?.ok()).toBe(true)
+      return response!.json()
+    }
+    const latestPage = completedPage('latest')
     await back()
-    const latest = await (await latestPage).json()
+    const latest = await latestPage
     expect(latest.messages).toHaveLength(300)
     expect(latest.nextCursor).toBeTruthy()
     expect(latest.messages.map((m: { id: string }) => m.id)).not.toContain(uuid)
@@ -323,7 +338,7 @@ test.describe('sending, queue refresh and transcript handoff', () => {
     await expect(copies('Later entry 309')).toHaveCount(1)
     await expect(copies(text)).toHaveCount(0)
     await expect(page.getByTestId('pending-user-message')).toHaveCount(0)
-    const earlierPage = page.waitForResponse((r) => r.url().includes(messages + '?') && r.url().includes('cursor=') && r.ok())
+    const earlierPage = completedPage('earlier')
     const list = page.getByTestId('message-list')
     await list.hover()
     // A real scroll releases live-edge following before the prepend.
@@ -331,7 +346,7 @@ test.describe('sending, queue refresh and transcript handoff', () => {
     await page.mouse.wheel(0, -400)
     await expect.poll(() => list.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeGreaterThan(100)
     await list.evaluate((el) => el.scrollTo({ top: 0 }))
-    const earlier = await (await earlierPage).json()
+    const earlier = await earlierPage
     expect(earlier.pendingMessages).toBeUndefined()
     expect(earlier.messages.filter((m: { id: string }) => m.id === uuid)).toHaveLength(1)
     await expect(copies(text)).toHaveCount(1)
