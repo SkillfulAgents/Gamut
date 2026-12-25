@@ -1,31 +1,30 @@
-import { parsePageCursor } from '@shared/lib/services/session-page-cursor'
-import { streamSessionMessagesWithCompact } from '@shared/lib/services/session-service'
+import { parsePageCursor, type PageCursor } from '@shared/lib/services/session-page-cursor'
+import { normalizeQueuedCommandEntry } from '@shared/lib/services/session-service'
+import type { JsonlEntry } from '@shared/lib/types/agent'
+import { parseJsonlLine } from '@shared/lib/utils/file-storage'
 import type { TransformedItem } from '@shared/lib/utils/message-transform'
+import { iterateLinesBackward } from '../jsonl-files'
 import { transcriptPath, type SessionStore } from '../session-store'
 import type { PendingMessagesSnapshot, PendingSend, UserMessageEcho } from '../types'
 
-interface Outstanding {
-  message: PendingSend
-  /** No row written before this send can be its receipt. */
-  from: number
-}
-
 /** The live session's display copies. No history of completed sends. */
 export class PendingSends {
-  private readonly sends = new Map<string, Outstanding>()
+  private readonly sends = new Map<string, PendingSend>()
+  // No pending send is written before this row. A hint only: a rewrite
+  // can move it, so the backward walk checks its ID and position together.
+  private checkedBefore?: PageCursor
+  private additions = 0
 
   constructor(private readonly store: SessionStore, private readonly sessionId: string) {}
 
-  add(uuid: string, echo: UserMessageEcho, queued: boolean, from: number): void {
-    this.sends.set(uuid, {
-      message: { ...echo, uuid, queued, wroteAt: echo.wroteAt ?? new Date().toISOString() },
-      from,
-    })
+  add(uuid: string, echo: UserMessageEcho, queued: boolean): void {
+    this.additions++
+    this.sends.set(uuid, { ...echo, uuid, queued, wroteAt: echo.wroteAt ?? new Date().toISOString() })
   }
 
   pickedUp(uuid: string): void {
     const send = this.sends.get(uuid)
-    if (send && !send.message.discarded) send.message = { ...send.message, pickedUp: true }
+    if (send && !send.discarded) this.sends.set(uuid, { ...send, pickedUp: true })
   }
 
   /** A discard is a positive receipt of non-delivery. Keep the text until
@@ -33,16 +32,16 @@ export class PendingSends {
   discard(uuid: string): boolean {
     const send = this.sends.get(uuid)
     if (!send) return false
-    if (send.message.readOnly) {
+    if (send.readOnly) {
       this.remove(uuid)
       return false
     }
-    send.message = { ...send.message, discarded: true, pickedUp: undefined }
+    this.sends.set(uuid, { ...send, discarded: true, pickedUp: undefined })
     return true
   }
 
   get(uuid: string): PendingSend | undefined {
-    return this.sends.get(uuid)?.message
+    return this.sends.get(uuid)
   }
 
   remove(uuid: string): boolean {
@@ -59,54 +58,64 @@ export class PendingSends {
     signal?: AbortSignal,
   ): Promise<T & PendingMessagesSnapshot> {
     const pending = new Map(this.sends)
+    const start = this.checkedBefore
+    const additions = this.additions
     const page = await read()
     signal?.throwIfAborted()
     if (pending.size) {
       for (const row of page.messages) {
-        if (row.type !== 'user') continue
-        this.persisted(pending, row.id, row.mergedSendUuids)
-      }
-      // A viewer returning after a long absence may have missed the entire
-      // page containing the send. Only inspect bytes *before* this page:
-      // a newer append must not remove the only copy in this response.
-      const end = page.nextCursor && parsePageCursor(page.nextCursor).offset
-      if (end && pending.size) {
-        await this.checkRange(pending, end, signal)
-        // A cursor is a line boundary, so even a long-lived queue need
-        // never scan these bytes again. A raw file size, in contrast,
-        // may land mid-write and is unsafe as a checkpoint.
-        for (const send of pending.values()) send.from = Math.max(send.from, end)
+        if (row.type === 'user') this.persisted(pending, row.id, row.mergedSendUuids)
       }
     }
-    return { ...page, pendingMessages: Array.from(pending.values(), ({ message }) => message) }
+    // A viewer may have missed the entire page containing the send.
+    // Never read beyond this page's start: a concurrent append must
+    // not retire the only copy this response can show.
+    if (page.nextCursor) {
+      const end = parsePageCursor(page.nextCursor)
+      if (end.offset !== undefined && (end.id !== start?.id || end.offset !== start.offset)) {
+        await this.checkEarlier(pending, start, end.offset, signal)
+        signal?.throwIfAborted()
+        // A send added during the read wasn't checked, even if its row
+        // was already on disk by the time the reader got there.
+        if (this.additions === additions) this.checkedBefore = end
+      }
+    }
+    return { ...page, pendingMessages: Array.from(pending.values()) }
   }
 
   /** Also release written copies when no viewer is reading this session. */
   async confirmWritten(): Promise<void> {
-    const pending = new Map([...this.sends].filter(([, send]) => !send.message.discarded))
-    if (!pending.size) return
-    const stat = await this.store.files.stat(transcriptPath(this.store, this.sessionId))
-    if (stat) await this.checkRange(pending, stat.size)
+    await this.checkEarlier(new Map(this.sends), this.checkedBefore)
   }
 
-  private async checkRange(pending: Map<string, Outstanding>, end: number, signal?: AbortSignal): Promise<void> {
-    let start = end
-    for (const send of pending.values()) {
-      if (!send.message.discarded) start = Math.min(start, send.from)
-    }
-    if (start === end) return
-    for await (const entry of streamSessionMessagesWithCompact(this.store, this.sessionId, { start, end }, signal)) {
-      if (entry.type === 'user' && !('isMeta' in entry && entry.isMeta)) this.persisted(pending, entry.uuid, entry.mergedSendUuids)
-      if (!pending.size) break
+  /** Walk from the newest possible receipt back to the last checked
+   * boundary. This costs no file operation on the path to the agent. */
+  private async checkEarlier(pending: Map<string, PendingSend>, start?: PageCursor, before?: number, signal?: AbortSignal): Promise<void> {
+    let missing = 0
+    for (const send of pending.values()) if (!send.discarded) missing++
+    if (!missing || before === 0) return
+    const path = transcriptPath(this.store, this.sessionId)
+    for await (const { line, offset } of iterateLinesBackward(this.store.files, path, signal, before)) {
+      const raw = parseJsonlLine<JsonlEntry>(line)
+      if (!raw || typeof raw !== 'object') continue
+      const entry = normalizeQueuedCommandEntry(raw)
+      if (entry.type === 'user' && !('isMeta' in entry && entry.isMeta)) {
+        missing -= this.persisted(pending, entry.uuid, entry.mergedSendUuids)
+        if (!missing) break
+      }
+      if (offset === start?.offset && 'uuid' in entry && entry.uuid === start.id) break
     }
   }
 
-  private persisted(pending: Map<string, Outstanding>, id: string, merged?: string[]): void {
+  private persisted(pending: Map<string, PendingSend>, id: string, merged?: string[]): number {
+    let matched = 0
     for (const uuid of merged ? [id, ...merged] : [id]) {
       const send = pending.get(uuid)
       if (!send) continue
       pending.delete(uuid)
-      if (this.sends.get(uuid) === send) this.sends.delete(uuid)
+      this.sends.delete(uuid)
+      if (!send.discarded) matched++
     }
+    return matched
   }
 }

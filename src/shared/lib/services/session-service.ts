@@ -295,7 +295,7 @@ function isMessageEntry(entry: JsonlEntry): entry is JsonlMessageEntry {
  * the agent acted on them. Returns the entry unchanged when it isn't a
  * user-typed queued command (task notifications, meta/system injections).
  */
-function normalizeQueuedCommandEntry(entry: JsonlEntry): JsonlEntry {
+export function normalizeQueuedCommandEntry(entry: JsonlEntry): JsonlEntry {
   if (!isQueuedUserPrompt(entry)) return entry
   const { attachment, forkedFrom } = entry
   return {
@@ -683,9 +683,7 @@ function isMessageOrSystemDisplayEntry(
  */
 export async function* streamSessionMessagesWithCompact(
   store: SessionStore,
-  sessionId: string,
-  range?: { start: number; end: number },
-  signal?: AbortSignal,
+  sessionId: string
 ): AsyncGenerator<JsonlMessageEntry | JsonlSystemEntry> {
   const jsonlPath = transcriptPath(store, sessionId)
 
@@ -694,7 +692,7 @@ export async function* streamSessionMessagesWithCompact(
   }
 
   try {
-    for await (const raw of streamJsonl<JsonlEntry>(store.files, jsonlPath, range, signal)) {
+    for await (const raw of streamJsonl<JsonlEntry>(store.files, jsonlPath)) {
       const entry = normalizeQueuedCommandEntry(raw)
       if (isMessageOrSystemDisplayEntry(entry)) yield entry
     }

@@ -1,6 +1,7 @@
 // @libsql-must-pass
 import { describe, expect, it, vi } from 'vitest'
 import { getSessionMessagesDelta, getSessionMessagesPage } from '@shared/lib/services/session-service'
+import { READ_CHUNK_MIN } from '../jsonl-files'
 import { transcriptPath } from '../session-store'
 import { createInMemorySessionStore } from '../testing/in-memory-session-store'
 import { PendingSends } from './pending-sends'
@@ -23,12 +24,17 @@ function session() {
   const store = createInMemorySessionStore('agent')
   const path = transcriptPath(store, 's')
   const sends = new PendingSends(store, 's')
-  const add = (uuid: string, from = 0) => sends.add(uuid, { content: 'same text', sender: { id: uuid, name: 'Alice' } }, true, from)
+  const add = (uuid: string) => sends.add(uuid, { content: 'same text', sender: { id: uuid, name: 'Alice' } }, true)
   const append = (text: string) => store.files.append(path, text)
   const page = (limit = 300) => sends.withMessages(() => getSessionMessagesPage(store, 's', { limit }))
   const delta = (after: string) => sends.withMessages(() => getSessionMessagesDelta(store, 's', { after }))
   const pending = async () => (await sends.withMessages(async () => ({ messages: [] }))).pendingMessages!
-  return { store, path, sends, add, append, page, delta, pending }
+  const watchNextRead = async () => {
+    const file = await store.files.open(path)
+    vi.spyOn(store.files, 'open').mockResolvedValueOnce(file)
+    return vi.spyOn(file, 'readAt')
+  }
+  return { store, path, sends, add, append, page, delta, pending, watchNextRead }
 }
 
 describe('live sends and the transcript read together', () => {
@@ -89,8 +95,8 @@ describe('live sends and the transcript read together', () => {
       const { add, append, page, pending } = session()
       const history = user('unrelated') + user('not-this-one')
       await append(history)
-      add('old', Buffer.byteLength(history))
-      add('still-queued', Buffer.byteLength(history))
+      add('old')
+      add('still-queued')
       await append(line + Array.from({ length: 430 }, (_, i) => user('new-' + i)).join(''))
       const response = await page()
       expect(response.messages).toHaveLength(300)
@@ -118,6 +124,71 @@ describe('live sends and the transcript read together', () => {
     await append(tail.slice(-10))
     await sends.confirmWritten()
     expect(await pending()).toHaveLength(0)
+  })
+
+  it('finds a recent receipt in one tail read with no viewer, even on a cold session', async () => {
+    const { add, append, pending, sends, watchNextRead } = session()
+    await append(user('old', { padding: 'x'.repeat(8 * READ_CHUNK_MIN) }))
+    add('new')
+    add('discarded')
+    sends.discard('discarded')
+    await append(attachment('new') + user('later'))
+    const read = await watchNextRead()
+    await sends.confirmWritten()
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(read.mock.calls[0]![0]).toBeGreaterThan(0)
+    expect(await pending()).toMatchObject([{ uuid: 'discarded', discarded: true }])
+  })
+
+  it('reuses the previous page boundary to stop before the old history while queued', async () => {
+    const { add, append, page, pending, sends, watchNextRead, store } = session()
+    await append(user('old', { padding: 'x'.repeat(8 * READ_CHUNK_MIN) }) + user('one') + user('two') + user('three'))
+    const open = vi.spyOn(store.files, 'open')
+    expect((await page(2)).nextCursor).toBeTruthy()
+    const normalPageOpens = open.mock.calls.length
+    add('queued')
+    open.mockClear()
+    expect((await page(2)).pendingMessages).toHaveLength(1)
+    expect(open).toHaveBeenCalledTimes(normalPageOpens)
+    const read = await watchNextRead()
+    await sends.confirmWritten()
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(await pending()).toMatchObject([{ uuid: 'queued' }])
+  })
+
+  it('does not advance past a send both added and pushed above the page during a read', async () => {
+    const { add, append, page, store, sends } = session()
+    await append(user('before'))
+    const first = await sends.withMessages(async () => {
+      add('late')
+      await append(attachment('late') + user('one') + user('two') + user('three'))
+      return getSessionMessagesPage(store, 's', { limit: 2 })
+    })
+    expect(first.nextCursor).toBeTruthy()
+    expect(first.pendingMessages).toEqual([])
+    expect(sends.get('late')).toBeDefined()
+    expect((await page(2)).pendingMessages).toEqual([])
+    expect(sends.get('late')).toBeUndefined()
+  })
+
+  it.each([false, true])('validates the earlier row ID after a rewrite at the same byte offset (longer=%s)', async (longer) => {
+    const { add, append, page, store, path } = session()
+    await append(user('old1') + user('old2') + user('old3') + user('old4'))
+    expect((await page(2)).nextCursor).toMatch(/^old3:/)
+    add('mine')
+    const rewritten = user('mine') + user('new2') + user('new3') + user('new4') + (longer ? user('new5') : '')
+    await store.files.write(path, Buffer.from(rewritten))
+    const refreshed = await page(2)
+    expect(refreshed.messages.map((row) => row.id)).not.toContain('mine')
+    expect(refreshed.pendingMessages).toEqual([])
+  })
+
+  it('skips malformed rows and ignores meta rows with a matching ID', async () => {
+    const { add, append, sends, pending } = session()
+    add('missing')
+    await append(attachment('missing').slice(0, -10) + '\n"stray text"\nnull\n' + user('missing', { isMeta: true }))
+    await sends.confirmWritten()
+    expect(await pending()).toMatchObject([{ uuid: 'missing' }])
   })
 
   it('the read that lost the race to another reader still has a copy', async () => {

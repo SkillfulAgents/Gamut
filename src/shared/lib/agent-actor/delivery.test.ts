@@ -111,6 +111,18 @@ describe('deliver', () => {
     const frame = (state: string, uuid = 'u') =>
       client.emit({ type: 'command_lifecycle', command_uuid: uuid, state })
 
+    it('does not stat or open the transcript before delivering a fresh or queued send', async () => {
+      const stat = vi.spyOn(store().files, 'stat')
+      const open = vi.spyOn(store().files, 'open')
+      await deliver('first')
+      await deliver('second')
+      expect(send()).toHaveBeenCalledTimes(2)
+      expect(pending('first')).toMatchObject({ queued: false })
+      expect(pending('second')).toMatchObject({ queued: true })
+      expect(stat).not.toHaveBeenCalled()
+      expect(open).not.toHaveBeenCalled()
+    })
+
     it('registers the display copy before the container can emit pickup and keeps it through reattach', async () => {
       send().mockImplementationOnce(async () => {
         expect(pending('u')).toMatchObject({ content: 'visible text', queued: false, sender: { id: 'author' } })

@@ -5787,7 +5787,7 @@ describe('message author attribution — GET /:id/sessions/:sessionId/messages',
 
     it('includes the initial send on an otherwise empty first page', async () => {
       const queue = await liveQueue()
-      queue.add('first', { content: 'hello' }, false, 0)
+      queue.add('first', { content: 'hello' }, false)
       mockLiveSessions.pendingSends.mockReturnValueOnce(queue)
       vi.mocked(getSessionMessagesPage).mockResolvedValueOnce({ messages: [], nextCursor: null })
       const res = await getReq(app, `${URL}?limit=50&media=ref`)
@@ -6070,9 +6070,9 @@ describe('GET /:id/sessions/:sessionId/messages pagination', () => {
       const queue = await liveQueue()
       const own = { id: 'test-user-id', name: 'Alice' }
       const other = { id: 'other', name: 'Bob' }
-      queue.add('q', { content: 'line\n"two" 📨', sender: other }, true, 0)
-      queue.add('u', { content: 'my draft', sender: own }, true, 0)
-      queue.add('hidden', { content: 'their draft', sender: other }, true, 0)
+      queue.add('q', { content: 'line\n"two" 📨', sender: other }, true)
+      queue.add('u', { content: 'my draft', sender: own }, true)
+      queue.add('hidden', { content: 'their draft', sender: other }, true)
       queue.discard('hidden')
       queue.discard('u')
       mockLiveSessions.pendingSends.mockReturnValueOnce(queue)
@@ -8350,7 +8350,7 @@ describe('cancel queued message — DELETE /:id/sessions/:sessionId/queued-messa
 
   it.each(['discarded', 'queued', 'unknown'])('can never cancel on behalf of another sender (%s)', async (state) => {
     const queue = await liveQueue()
-    queue.add(UUID, { content: 'another sender', sender: { id: 'other', name: 'Alex' } }, true, 0)
+    queue.add(UUID, { content: 'another sender', sender: { id: 'other', name: 'Alex' } }, true)
     if (state === 'discarded') queue.discard(UUID)
     if (state === 'unknown') queue.remove(UUID)
     mockLiveSessions.pendingSends.mockReturnValueOnce(queue)
@@ -8362,7 +8362,7 @@ describe('cancel queued message — DELETE /:id/sessions/:sessionId/queued-messa
 
   it('lets only one window restore the text when a manual cancel and a discard overlap', async () => {
     const queue = await liveQueue()
-    queue.add(UUID, { content: 'only once', sender: { id: 'test-user-id', name: 'Alice' } }, true, 0)
+    queue.add(UUID, { content: 'only once', sender: { id: 'test-user-id', name: 'Alice' } }, true)
     const started = Promise.withResolvers<void>()
     const finish = Promise.withResolvers<boolean>()
     mockCancelQueuedMessage.mockImplementationOnce(() => {
@@ -8386,7 +8386,7 @@ describe('cancel queued message — DELETE /:id/sessions/:sessionId/queued-messa
 
   it('a stale attempt to recover cannot cancel a live message by the same author', async () => {
     const queue = await liveQueue()
-    queue.add(UUID, { content: 'still queued', sender: { id: 'test-user-id', name: 'Alice' } }, true, 0)
+    queue.add(UUID, { content: 'still queued', sender: { id: 'test-user-id', name: 'Alice' } }, true)
     mockLiveSessions.pendingSends.mockReturnValueOnce(queue)
     const res = await deleteReq(app, URL + '?discarded=true')
     expect(await res.json()).toEqual({ cancelled: false })
