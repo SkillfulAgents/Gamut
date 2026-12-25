@@ -8,7 +8,7 @@
  * - update_trigger: blocking — updates a trigger prompt without replacing it
  * - setup_trigger: blocking — the host's tool handler does the dual-write, resolves with result
  * - cancel_trigger: blocking — the host's tool handler does the dual-delete, resolves with result
- * - create_webhook_endpoint: blocking — mints a public webhook URL on the platform
+ * - create_webhook_endpoint: blocking — mints a public webhook URL on the host's webhook relay
  * - update_webhook_endpoint: blocking — attaches/updates signature verification
  */
 
@@ -54,7 +54,7 @@ const verificationProfileSchema = z.object({
 })
 
 /**
- * CEL filter expression — evaluated platform-side per delivery. The teaching
+ * CEL filter expression — evaluated by the webhook relay per delivery. The teaching
  * text lives in one place so create/update stay in sync.
  */
 const FILTER_EXP_DESCRIPTION = `Optional CEL filter expression evaluated against every delivery at the edge; only events where it returns true start a session. Use it whenever the service's webhook subscription is coarser than the actual trigger condition (e.g. Linear sends ALL Issue events — filter to "assigned to me changed") so irrelevant events never wake you. Filtered events are still logged (see inspect_webhook_events), never lost silently.

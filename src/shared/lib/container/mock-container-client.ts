@@ -1108,6 +1108,26 @@ export function stepsInOrder(): (delayMs: number, step: () => void) => void {
 }
 
 /**
+ * Calls one of the host's tools with input given in the message, so an E2E
+ * run can drive any host tool through a real session:
+ * `run host tool <name> <json input>`, e.g.
+ * `run host tool create_webhook_endpoint {"name":"Pushes","prompt":"Summarize it"}`.
+ */
+export class HostToolFromMessageScenario implements MockScenario {
+  execute(sessionId: string, client: MockContainerClient, userMessage: string): void {
+    const match = /run host tool ([a-z_]+)\s+(\{[\s\S]*\})\s*$/i.exec(userMessage)
+    let input: Record<string, unknown> = {}
+    try {
+      if (match) input = JSON.parse(match[2]) as Record<string, unknown>
+    } catch {
+      // Sent as {}: the host tool rejects it, as it would a malformed call.
+    }
+    const name = match?.[1] ?? 'unknown_tool'
+    new ToolUseScenario(`mcp__user-input__${name}`, input, `Called ${name}.`, `Called ${name}.`).execute(sessionId, client, userMessage)
+  }
+}
+
+/**
  * User input request scenario - simulates the agent emitting tool calls that
  * request user input (secrets, questions, etc.). The session stays active until
  * all inputs are resolved/rejected via fetch().
@@ -2182,6 +2202,8 @@ if (process.env.E2E_MOCK === 'true' && process.env.E2E_CHROMIUM_PATH) {
 export class MockContainerClient extends EventEmitter implements ContainerClient {
   // Global scenario registry - tests can register scenarios by message pattern
   static scenarios = new Map<string, MockScenario>([
+    // First, so a phrase inside the JSON input never picks another scenario.
+    ['run host tool ', new HostToolFromMessageScenario()],
     // Slow response window for message-queueing tests (send mid-turn → queued)
     ['work slowly', new SlowWorkScenario()],
     // Wide enough to fork a running turn before it finishes, even on a slow runner

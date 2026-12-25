@@ -1,0 +1,10 @@
+{
+  "method": "POST",
+  "path": "/v1/hooks/whep_4f0ddc80-7746-43be-81a0-091a77ac9c92",
+  "headers": {
+    "content-type": "application/json",
+    "x-harness-signature": "9db8e7713f504e7c6d1654c764ed5d3e8a6e6ab0b29b24dcc74010f11610bece"
+  },
+  "bodyBase64": "eyJhbW91bnQiOjkwMH0=",
+  "nowSecs": 1720000000
+}

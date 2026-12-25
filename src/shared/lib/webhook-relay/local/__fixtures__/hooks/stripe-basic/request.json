@@ -1,0 +1,10 @@
+{
+  "method": "POST",
+  "path": "/v1/hooks/whep_1a458c99-3aea-463e-82f2-ca7147e6b99f",
+  "headers": {
+    "content-type": "application/json",
+    "stripe-signature": "t=1719999970,v1=4ce64fc70f5c5ae92cd80c32175f477bf2151e757e815ef824a715bb37f579ee"
+  },
+  "bodyBase64": "eyJpZCI6ImV2dF9oYXJuZXNzXzAwMDEiLCJvYmplY3QiOiJldmVudCIsInR5cGUiOiJwYXltZW50X2ludGVudC5zdWNjZWVkZWQifQ==",
+  "nowSecs": 1720000000
+}

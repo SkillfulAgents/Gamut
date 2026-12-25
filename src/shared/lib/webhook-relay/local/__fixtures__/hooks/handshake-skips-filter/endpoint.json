@@ -1,0 +1,9 @@
+{
+  "id": "whep_a50966cc-8b15-48d3-8b58-b037e8df2e2c",
+  "member_id": "sub_00000000-0000-4000-8000-000000000001",
+  "org_id": "org_00000000-0000-4000-8000-000000000001",
+  "name": "harness: handshake-skips-filter",
+  "status": "active",
+  "verification": null,
+  "filter_exp": "body.type == \"never_matches_anything\""
+}

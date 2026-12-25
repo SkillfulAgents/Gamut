@@ -1,0 +1,9 @@
+{
+  "method": "POST",
+  "path": "/v1/hooks/whep_00000000-dead-4bee-8fee-000000000000",
+  "headers": {
+    "content-type": "application/json"
+  },
+  "bodyBase64": "eyJwcm9iZSI6dHJ1ZX0=",
+  "nowSecs": 1720000000
+}

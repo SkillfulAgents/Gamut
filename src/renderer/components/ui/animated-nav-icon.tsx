@@ -4,7 +4,7 @@ import {
   createLucideIcon, Cuboid, FlaskConical, KeyRound, Layers,
   LayoutGrid, ListTodo, LogOut, Logs, Mic, Mouse, MousePointer2, Plug, Plus,
   Route, Scale, ScrollText, Search, Settings, Shapes, Shield, Smartphone, Sparkle,
-  Users, Workflow, type LucideIcon, type LucideProps,
+  Users, Webhook, Workflow, type LucideIcon, type LucideProps,
 } from 'lucide-react'
 import { cn } from '@shared/lib/utils/cn'
 import './animated-nav-icon.css'
@@ -188,6 +188,10 @@ const icons = {
   route: {
     icon: Route,
     motion: [move(['scale(1)', 'scale(.5)', 'scale(1)'], 'circle', 'center', 220)],
+  },
+  webhook: {
+    icon: Webhook,
+    motion: [turn([0, -18, 10, 0], undefined, 'center')],
   },
   runtime: {
     icon: Cuboid,

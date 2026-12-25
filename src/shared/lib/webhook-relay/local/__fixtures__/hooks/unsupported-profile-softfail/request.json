@@ -1,0 +1,10 @@
+{
+  "method": "POST",
+  "path": "/v1/hooks/whep_37ece65e-74ab-4c1a-8f21-ca98dcaa5af9",
+  "headers": {
+    "content-type": "application/json",
+    "x-twilio-email-event-webhook-signature": "MEUCIQDdoc-not-hmac"
+  },
+  "bodyBase64": "eyJldmVudCI6InByb2Nlc3NlZCJ9",
+  "nowSecs": 1720000000
+}

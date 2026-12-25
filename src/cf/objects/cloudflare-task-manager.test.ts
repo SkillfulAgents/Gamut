@@ -641,6 +641,15 @@ describe('requests that need the live chat connections', () => {
     ]) expect(needsLiveConnections(path, 'DELETE'), path).toBe(false)
   })
 
+  it('routes only webhook trigger cancellation to the live relay', () => {
+    const path = '/api/webhook-triggers/trigger-1'
+    expect(needsLiveConnections(path, 'DELETE')).toBe(true)
+    expect(needsLiveConnections(path, 'GET')).toBe(false)
+    expect(needsLiveConnections(`${path}/pause`, 'POST')).toBe(false)
+    expect(needsLiveConnections(`${path}/sessions`, 'DELETE')).toBe(false)
+    expect(needsLiveConnections('/api/webhook-triggers', 'DELETE')).toBe(false)
+  })
+
   it('names the deletes that end the watches saving to an account, and none of its other requests', () => {
     for (const path of [
       '/api/browser-accounts/account-1',

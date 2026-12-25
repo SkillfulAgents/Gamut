@@ -1,0 +1,11 @@
+{
+  "status": 200,
+  "responseBody": "1158201444",
+  "insert": {
+    "count": 1,
+    "envelope": {
+      "kind": "handshake",
+      "handshake_type": "meta_hub_challenge"
+    }
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "id": "whep_cf9f1ddb-4701-45f2-8085-6e5af0249a49",
+  "member_id": "sub_00000000-0000-4000-8000-000000000001",
+  "org_id": "org_00000000-0000-4000-8000-000000000001",
+  "name": "harness: linear-filter-missing-field-fail-open",
+  "status": "active",
+  "verification": {
+    "algorithm": "hmac-sha256",
+    "encoding": "hex",
+    "header": "linear-signature",
+    "template": "{body}",
+    "secret": "harness_linear_signing_secret"
+  },
+  "filter_exp": "body.data.parent.id == \"some-parent\""
+}

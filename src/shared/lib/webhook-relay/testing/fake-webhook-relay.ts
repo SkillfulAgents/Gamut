@@ -40,6 +40,7 @@ export function createFakeWebhookRelay(): FakeWebhookRelay {
   return {
     id: 'webhook-relay',
     kind: 'platform',
+    receivesComposioTriggers: true,
     consumers,
     log,
     snapshot: () => snapshot,

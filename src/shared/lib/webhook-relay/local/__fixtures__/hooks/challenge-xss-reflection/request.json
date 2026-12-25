@@ -1,0 +1,7 @@
+{
+  "method": "GET",
+  "path": "/v1/hooks/whep_b89815ec-96e1-4df3-885b-5ac8be0ce945?challenge=%3Cscript%3Ealert(1)%3C%2Fscript%3E",
+  "headers": {},
+  "bodyBase64": "",
+  "nowSecs": 1720000000
+}

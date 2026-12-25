@@ -32,7 +32,7 @@ import { useUser } from '@renderer/context/user-context'
 import { useUnreadNotificationCount } from '@renderer/hooks/use-notifications'
 import { usePlatformUnreadCount } from '@renderer/hooks/use-platform-notifications'
 import { useUserSettings } from '@renderer/hooks/use-user-settings'
-import { WEBHOOK_RELAY_QUERY_KEY } from '@renderer/hooks/use-webhook-relay'
+import { WEBHOOK_RELAY_QUERY_KEY, WEBHOOK_RELAY_SETTINGS_QUERY_KEY } from '@renderer/hooks/use-webhook-relay'
 import { VOICE_CONNECTIONS_QUERY_KEY } from '@renderer/hooks/use-voice-connections'
 import { VOICE_CONNECTIONS_CHANGED } from '@shared/lib/voice/connection-types'
 import {
@@ -807,6 +807,8 @@ export function GlobalNotificationHandler() {
 
           case 'webhook_relay_changed':
             queryClient.setQueryData(WEBHOOK_RELAY_QUERY_KEY, data.status)
+            // Settings → Webhook Relay shows the same status, with more.
+            void queryClient.invalidateQueries({ queryKey: WEBHOOK_RELAY_SETTINGS_QUERY_KEY })
             break
 
           case LLM_CONNECTIONS_CHANGED_EVENT:

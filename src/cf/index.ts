@@ -14,6 +14,7 @@ import { serveContainerCall, type AgentDurableObject } from './objects/cloudflar
 import { DeployStepNotReady, needsLiveConnections, prepareDeploy, serveInTaskManager, type TaskManagerDurableObject } from './objects/cloudflare-task-manager'
 import { logErrorsAsText } from './lib/cloudflare-error-reporting'
 import { nearStorage } from './lib/object-location'
+import { isWebhookPath } from './lib/webhook-path'
 import type { VersionMetadata } from './lib/object-version'
 import type { RuleWorkerLoader } from './lib/cloudflare-rule-runner'
 
@@ -115,6 +116,8 @@ export default {
       return Response.json({ version: env.VERSION?.id ?? null })
     }
     if (pathname === ANTHROPIC_SDK_PATH) return serveAnthropicSdk(request, env.ASSETS)
+    // A webhook for a local relay, which runs in the task manager object with the other services.
+    if (isWebhookPath(pathname)) return await serveWebhookInTaskManager(request, env)
     if (!servedByApi(pathname)) return serveAppShell(request, env.ASSETS)
     try {
       // Before this isolate boots: the task manager object serves the request whole.
@@ -148,6 +151,20 @@ export default {
     }
   },
 } satisfies ExportedHandler<Env>
+
+/**
+ * A webhook delivery, served where the relay runs. A failure to reach it is
+ * reported and answered 503, which senders treat as "try again later".
+ */
+export async function serveWebhookInTaskManager(request: Request, env: Pick<Env, 'TASK_MANAGER' | 'VERSION'>): Promise<Response> {
+  try {
+    return await serveInTaskManager(withClientAddress(request), env)
+  } catch (error) {
+    console.error('[cloudflare] delivering a webhook to the task manager failed:', error)
+    captureException(error, { tags: { component: 'cloudflare', operation: 'serve-webhook' } })
+    return Response.json({ message: 'Webhook processing failed' }, { status: 503, headers: { 'retry-after': '60' } })
+  }
+}
 
 /**
  * True for a path the API answers rather than the UI: everything under /api/, and what the API

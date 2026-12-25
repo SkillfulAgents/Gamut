@@ -103,6 +103,8 @@ export type WebhookRelayUnavailableReason =
   /** The relay isn't running: startup hasn't reached it yet, or the host is shutting down. */
   | 'stopped'
   | 'platform_disconnected'
+  /** The host's own webhook listener is not accepting connections (its port could not be opened). */
+  | 'listener_unavailable'
 
 /**
  * - idle: nothing is registered that this identity can claim, so nothing is fetched
@@ -110,8 +112,9 @@ export type WebhookRelayUnavailableReason =
  * - realtime: claims succeed and the realtime wake-up channel is open
  * - polling: claims succeed, realtime is down, so the relay polls on a timer
  * - unreachable: every claim in the last round failed
+ * - direct: webhooks arrive at this host's own listener, with nothing to claim
  */
-export type WebhookRelayTransport = 'idle' | 'connecting' | 'realtime' | 'polling' | 'unreachable'
+export type WebhookRelayTransport = 'idle' | 'connecting' | 'realtime' | 'polling' | 'unreachable' | 'direct'
 
 export interface WebhookRelaySnapshot {
   /** Webhooks can be received: endpoints can be registered and their events are delivered. */
@@ -123,8 +126,21 @@ export interface WebhookRelaySnapshot {
   lastError: string | null
 }
 
+/**
+ * - platform: the platform proxy receives webhooks and queues them until this host claims them
+ * - local: this host receives webhooks itself, at a public URL its operator configured
+ * - unavailable: this host can't receive webhooks
+ */
+export type WebhookRelayKind = 'platform' | 'local' | 'unavailable'
+
 export interface WebhookRelayService extends Service {
-  readonly kind: 'platform' | 'unavailable'
+  readonly kind: WebhookRelayKind
+  /**
+   * Whether events of Composio trigger instances (`ti_…`) reach this relay.
+   * Composio posts them to the platform, so only the platform relay has them;
+   * any relay receives what is posted to the endpoints it mints.
+   */
+  readonly receivesComposioTriggers: boolean
   snapshot(): WebhookRelaySnapshot
   /** Called on availability/transport/error changes, not on every claim. */
   onChange(listener: (snapshot: WebhookRelaySnapshot) => void): () => void
@@ -133,7 +149,8 @@ export interface WebhookRelayService extends Service {
 
   // Endpoint provisioning. Each endpoint belongs to the scope that minted it,
   // and every call about it must use that scope. These reject with
-  // WebhookRelayUnavailableError while the relay is unavailable.
+  // WebhookRelayUnavailableError while the relay is unavailable, and with
+  // WebhookEndpointError when the relay refuses the request itself.
   createEndpoint(scope: RelayScope, spec: RelayEndpointSpec): Promise<RelayEndpoint>
   updateEndpoint(scope: RelayScope, endpointId: string, changes: RelayEndpointChanges): Promise<RelayEndpoint>
   /** The URL stops accepting deliveries. */
@@ -149,8 +166,8 @@ export interface WebhookRelayService extends Service {
 
   /** Claim soon, e.g. right after minting a new endpoint. Coalesced. */
   wake(): void
-  start(): void
-  stop(): void
+  start(): void | Promise<void>
+  stop(): void | Promise<void>
   /** Re-read platform auth: go (un)available, and reset the connection when the token changed. */
   onAuthChanged(): void
 }

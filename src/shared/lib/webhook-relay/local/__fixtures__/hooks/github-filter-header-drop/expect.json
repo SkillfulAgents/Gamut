@@ -1,0 +1,14 @@
+{
+  "status": 200,
+  "insert": {
+    "count": 1,
+    "status": "filtered",
+    "envelope": {
+      "kind": "event",
+      "verified": false,
+      "filter": {
+        "outcome": "filtered"
+      }
+    }
+  }
+}

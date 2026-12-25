@@ -67,6 +67,7 @@ const SETTINGS_TAB_TITLES = {
   'mcp-server': 'MCP Server',
   'computer-use': 'Computer Use',
   'account-provider': 'Account Provider',
+  'webhook-relay': 'Webhook Relay',
   voice: 'Voice',
   decision: 'Decision Model',
   skillsets: 'Skillsets',

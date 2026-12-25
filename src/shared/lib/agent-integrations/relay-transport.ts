@@ -9,12 +9,12 @@ import {
   LOCAL_RELAY_SCOPE,
   WebhookRelayUnavailableError,
   getWebhookRelay,
+  isEndpointLimitError,
   type RelayAcceptResult,
   type RelayConsumerHandle,
   type RelayEvent,
   type WebhookRelayService,
 } from '../webhook-relay'
-import { WebhookEndpointsApiError } from '../webhook-relay/platform-endpoints-client'
 import { webhookEnvelopeSchema, type VerificationProfile } from '../services/webhook-endpoint-schema'
 import { IntegrationSetupError } from './setup-types'
 import {
@@ -53,7 +53,7 @@ export async function provisionIntegrationRelay(name: string, userId?: string, v
     return integrationRelayBindingSchema.parse({ endpointId: endpoint.id, url: endpoint.url, scope })
   } catch (error) {
     if (error instanceof WebhookRelayUnavailableError) throw new IntegrationSetupError(error.message)
-    if (error instanceof WebhookEndpointsApiError && error.statusCode === 409) {
+    if (isEndpointLimitError(error)) {
       throw new IntegrationSetupError('This workspace has reached its limit of active webhook endpoints. Remove an unused integration or webhook trigger first.')
     }
     throw error
@@ -68,6 +68,13 @@ export async function updateIntegrationRelayVerification(binding: IntegrationRel
 
 export async function disableIntegrationRelay(binding: IntegrationRelayBinding): Promise<void> {
   await getWebhookRelay().disableEndpoint(binding.scope, binding.endpointId)
+}
+
+/** Installations whose webhooks are set up: each stores an endpoint of the relay that minted it. */
+export async function countIntegrationsWithWebhooks(): Promise<number> {
+  const row = await db.select({ total: sql<number>`count(*)` }).from(chatIntegrations)
+    .where(sql`json_extract(${chatIntegrations.config}, '$.relay.endpointId') IS NOT NULL`).get()
+  return Number(row?.total ?? 0)
 }
 
 /** Another installation receives through this endpoint too (Email's mailboxes share one per scope). */

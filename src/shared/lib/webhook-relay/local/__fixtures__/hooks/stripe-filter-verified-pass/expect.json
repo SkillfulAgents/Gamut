@@ -1,0 +1,13 @@
+{
+  "status": 200,
+  "insert": {
+    "count": 1,
+    "envelope": {
+      "kind": "event",
+      "verified": true,
+      "filter": {
+        "outcome": "passed"
+      }
+    }
+  }
+}

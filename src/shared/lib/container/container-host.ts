@@ -34,6 +34,7 @@ import { ensureLimaReady } from './lima-container-client'
 import { CONTAINER_RUNNER_IDS, type ImagePullProgress, type RuntimeReadiness } from './types'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { WEBHOOK_RELAY_CHANGED_EVENT, getWebhookRelay, watchWebhookRelay, type WebhookRelayService } from '@shared/lib/webhook-relay'
+import { webhookRelayConfiguredFrom } from '@shared/lib/webhook-relay/selection'
 import { getSettings, mutateSettings, type AppSettings } from '@shared/lib/config/settings'
 import type { ResourceLevel, ResourceLevelsResponse } from './resource-levels'
 import path from 'path'
@@ -68,7 +69,12 @@ export class ContainerHost {
 
   /** A runtime for the agent whose actor hands over `agent`, for this machine's runner. Never does I/O. */
   createRuntime(slug: string, agent: RuntimeAgent): ContainerRuntime {
-    const runtime = new ContainerRuntime(slug, this.hooks, agent, getWebhookRelay().kind !== 'unavailable')
+    const runtime = new ContainerRuntime(slug, this.hooks, agent, (settings) => {
+      const relay = getWebhookRelay()
+      if (relay.kind !== 'unavailable') return true
+      // Where the relay runs in another process, this one keeps the stopped placeholder.
+      return relay.snapshot().unavailableReason === 'stopped' && webhookRelayConfiguredFrom(settings)
+    })
     this.runtimes.add(runtime)
     return runtime
   }

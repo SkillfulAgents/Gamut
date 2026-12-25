@@ -1,0 +1,7 @@
+{
+  "method": "GET",
+  "path": "/v1/hooks/whep_eec2c708-ec4b-425b-8bd6-887ffc20abd9?challenge=abc123harness456",
+  "headers": {},
+  "bodyBase64": "",
+  "nowSecs": 1720000000
+}
