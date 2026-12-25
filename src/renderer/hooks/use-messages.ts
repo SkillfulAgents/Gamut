@@ -1,4 +1,6 @@
 import { apiFetch } from '@renderer/lib/api'
+import { nextMessageOrder, waitForMessageIds } from '@renderer/lib/message-refresh'
+import type { PendingMessagesSnapshot } from '@shared/lib/agent-actor'
 import type { RuntimeOptions } from '@shared/lib/container/runtime-options'
 import { readAgentRuntimeError } from '@shared/lib/agent-runtime-errors/agent-runtime-request-error'
 import { captureRendererException } from '@renderer/lib/error-reporting'
@@ -33,9 +35,11 @@ export class TranscriptNotFoundError extends Error {
   }
 }
 
-export interface MessagesPage {
+export interface MessagesPage extends PendingMessagesSnapshot {
   messages: ApiMessageOrBoundary[]
   nextCursor: string | null
+  /** Client-only order at request start. A late response can predate a send. */
+  pendingRead?: number
   /** Client-only bookkeeping: when this cache entry was last built from a full
    * page fetch (delta merges carry it forward). Drives the periodic full
    * refetch that repairs drift and re-bounds the delta-grown page. */
@@ -47,7 +51,7 @@ export interface MessagesPage {
   resyncedAt?: number
 }
 
-interface MessagesDelta {
+interface MessagesDelta extends PendingMessagesSnapshot {
   messages: ApiMessageOrBoundary[]
   anchor: string | null
   resync?: true
@@ -120,6 +124,13 @@ export function messagesQueryFn(queryClient: QueryClient, queryKey: QueryKey, ur
   // superseded /messages responses (multi-MB on long sessions) keep being
   // produced and buffered server-side while the client has already moved on.
   return async ({ signal }: { signal: AbortSignal }): Promise<MessagesPage> => {
+    const pendingRead = nextMessageOrder()
+    const publish = async (page: MessagesPage): Promise<MessagesPage> => {
+      if (queryKey[0] === 'messages' && typeof queryKey[1] === 'string') {
+        await waitForMessageIds(queryKey[1], signal)
+      }
+      return page.pendingMessages ? { ...page, pendingRead } : page
+    }
     // Forward delta when possible: SSE-driven refetches only care about
     // lines appended since the last read, so ask for upserts at-or-after the
     // last settled item instead of re-reading the whole trailing page
@@ -143,7 +154,7 @@ export function messagesQueryFn(queryClient: QueryClient, queryKey: QueryKey, ur
       const body = await fetchMessagesDelta(url, { after: anchor, signal })
       if (!isDeltaResponse(body)) {
         // Pre-delta server answered with a plain trailing page — a full fetch.
-        return { ...body, fetchedFullAt: Date.now() }
+        return publish({ ...body, fetchedFullAt: Date.now() })
       }
       if (body.resync) {
         // Only a rewrite invalidates the older pages already loaded; an anchor
@@ -152,11 +163,12 @@ export function messagesQueryFn(queryClient: QueryClient, queryKey: QueryKey, ur
       } else {
         const merged = mergeDeltaMessages(cached.messages, body.messages)
         if (merged) {
-          return {
+          return publish({
             messages: merged,
+            pendingMessages: body.pendingMessages,
             nextCursor: cached.nextCursor,
             fetchedFullAt: cached.fetchedFullAt,
-          }
+          })
         }
       }
     }
@@ -164,11 +176,11 @@ export function messagesQueryFn(queryClient: QueryClient, queryKey: QueryKey, ur
       limit: MESSAGES_PAGE_LIMIT,
       signal,
     })
-    return {
+    return publish({
       ...page,
       fetchedFullAt: Date.now(),
       ...(sawResync ? { resyncedAt: Date.now() } : {}),
-    }
+    })
   }
 }
 
@@ -397,6 +409,8 @@ function useTranscriptMessages({ queryKey, url, refetchInterval, deleted = NONE_
   return {
     ...latest,
     data,
+    pendingMessages: latest.data?.pendingMessages,
+    pendingRead: latest.data?.pendingRead,
     fetchOlder,
     hasOlder,
     isFetchingOlder,
@@ -441,11 +455,12 @@ export function useSendMessage(options: {
       return res.json() as Promise<{ success: boolean; uuid: string; queued: boolean; credentialSource?: string }>
     },
     onSuccess: (result, variables) => {
+      // The stream may have disconnected while the POST was in flight.
+      void queryClient.invalidateQueries({ queryKey: ['messages', variables.sessionId] })
       if (variables.shouldQuery === false) {
         // No turn follows an append, so no stream frame triggers the refetch
         // that shows it. The CLI writes the entry within moments of the POST.
         const invalidate = () => queryClient.invalidateQueries({ queryKey: ['messages', variables.sessionId, variables.agentSlug] })
-        invalidate()
         setTimeout(invalidate, 1500)
         return
       }
@@ -473,16 +488,33 @@ export function useSendMessage(options: {
 }
 
 export function useCancelQueuedMessage() {
+  const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: async (data: { sessionId: string; agentSlug: string; uuid: string }) => {
+    mutationFn: async (data: { sessionId: string; agentSlug: string; uuid: string; discardedOnly?: boolean }) => {
+      const query = data.discardedOnly ? '?discarded=true' : ''
       const res = await apiFetch(
-        `/api/agents/${data.agentSlug}/sessions/${data.sessionId}/queued-messages/${encodeURIComponent(data.uuid)}`,
+        `/api/agents/${data.agentSlug}/sessions/${data.sessionId}/queued-messages/${encodeURIComponent(data.uuid)}${query}`,
         { method: 'DELETE' }
       )
       if (!res.ok) throw new Error('Failed to cancel queued message')
       // cancelled: false = the agent already picked the message up; the
       // caller leaves the ghost alone and lets it materialize normally.
       return res.json() as Promise<{ cancelled: boolean }>
+    },
+    onSuccess: async ({ cancelled }, { sessionId, uuid, discardedOnly }) => {
+      // A late GET must not resurrect a withdrawn row, including after a remount.
+      const queryKey = ['messages', sessionId]
+      await queryClient.cancelQueries({ queryKey })
+      queryClient.setQueriesData<MessagesPage>({ queryKey }, (page) => {
+        if (!page?.pendingMessages?.some((p) => p.uuid === uuid)) return page
+        return {
+          ...page,
+          pendingMessages: cancelled || discardedOnly
+            ? page.pendingMessages.filter((p) => p.uuid !== uuid)
+            : page.pendingMessages.map((p) => p.uuid === uuid ? { ...p, pickedUp: true } : p),
+        }
+      })
+      void queryClient.invalidateQueries({ queryKey })
     },
   })
 }

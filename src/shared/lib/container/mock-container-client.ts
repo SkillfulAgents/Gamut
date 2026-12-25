@@ -3104,7 +3104,7 @@ West</textarea></label>
 
   // Pending steering injections by message uuid, so queued messages can be
   // cancelled before pickup (mirrors the CLI's cancel_async_message).
-  private queuedSteeringTimers = new Map<string, Map<string, ReturnType<typeof setTimeout>>>()
+  private queuedSteeringTimers = new Map<string, Map<string, ReturnType<typeof setTimeout> | undefined>>()
 
   // Interrupt epoch per session — bumped by interruptSession() to supersede
   // the in-flight scenario (see scenarioView).
@@ -4108,8 +4108,8 @@ West</textarea></label>
 
     // Mid-turn send — mirror the real CLI's steering behavior: no user entry
     // is written; after a pickup delay the message lands in the JSONL as a
-    // queued_command attachment with a CLI-generated source_uuid (the sender
-    // uuid is NOT preserved there), followed by assistant output whose stream
+    // queued_command attachment with the send's uuid as source_uuid (the
+    // attachment itself has a different uuid), followed by output whose stream
     // message triggers the refetch that materializes the ghost. Until pickup
     // the injection is cancellable by uuid (cancel_async_message semantics).
     if (this.busySessions.has(sessionId)) {
@@ -4119,8 +4119,12 @@ West</textarea></label>
       // late-window settle path no matter when the message was queued.
       const steeringDelayMs = content.includes('pickup after turn') ? 8000 : 1200
       const steeringUuid = uuid ?? randomUUID()
-      const timer = setTimeout(() => {
+      const pickup = () => {
         this.queuedSteeringTimers.get(sessionId)?.delete(steeringUuid)
+        this.emitStreamMessage(sessionId, {
+          type: 'command_lifecycle',
+          content: { type: 'command_lifecycle', command_uuid: steeringUuid, state: 'started' },
+        })
         // The drain signal: the real CLI emits status 'requesting' when it
         // picks queued messages up — the live session broadcasts a refetch
         // on it.
@@ -4134,7 +4138,7 @@ West</textarea></label>
           attachment: {
             type: 'queued_command',
             prompt: [{ type: 'text', text: content }],
-            source_uuid: randomUUID(),
+            source_uuid: steeringUuid,
             commandMode: 'prompt',
           },
         })
@@ -4154,7 +4158,10 @@ West</textarea></label>
         if (!this.busySessions.has(sessionId) && (!remaining || remaining.size === 0)) {
           this.emitSessionState(sessionId, 'idle')
         }
-      }, steeringDelayMs)
+      }
+      // Cancellation and interruption tests can hold the queue through
+      // arbitrarily slow navigation or a reload without racing a timer.
+      const timer = content.includes('hold until cancelled') ? undefined : setTimeout(pickup, steeringDelayMs)
       const timers = this.queuedSteeringTimers.get(sessionId) ?? new Map()
       timers.set(steeringUuid, timer)
       this.queuedSteeringTimers.set(sessionId, timers)
@@ -4189,16 +4196,22 @@ West</textarea></label>
     // publish — so emitting 'running' here mirrors the runtime.
     this.busySessions.add(sessionId)
     this.emitSessionState(sessionId, 'running')
+    // The CLI names the send it took, a turn-starting one too.
+    if (uuid) {
+      this.emitStreamMessage(sessionId, {
+        type: 'command_lifecycle',
+        content: { type: 'command_lifecycle', command_uuid: uuid, state: 'started' },
+      })
+    }
     scenario.execute(sessionId, this.scenarioView(sessionId), content)
     return result
   }
 
   async cancelQueuedMessage(sessionId: string, uuid: string): Promise<boolean> {
     const timers = this.queuedSteeringTimers.get(sessionId)
-    const timer = timers?.get(uuid)
-    if (!timer) return false
-    clearTimeout(timer)
-    timers!.delete(uuid)
+    if (!timers?.has(uuid)) return false
+    clearTimeout(timers.get(uuid))
+    timers.delete(uuid)
     console.log(`[MockContainerClient] Cancelled queued message ${uuid} in session ${sessionId}`)
     return true
   }

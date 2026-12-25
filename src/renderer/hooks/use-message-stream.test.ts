@@ -2981,7 +2981,7 @@ describe('useMessageStream', () => {
       })
 
       expect(result.current.peerUserMessages).toEqual([
-        { uuid: 'peer-uuid-1', content: 'Hello from Alice', sender: { id: 'u2', name: 'Alice' }, queued: true, receivedAt: expect.any(Number) },
+        { uuid: 'peer-uuid-1', content: 'Hello from Alice', sender: { id: 'u2', name: 'Alice' }, queued: true, receivedAt: expect.any(Number), receivedOrder: expect.any(Number) },
       ])
     })
 
@@ -3254,6 +3254,22 @@ describe('useMessageStream', () => {
         es.simulateMessage({ type: 'stream_start' })
       })
       expect(invalidateSpy).not.toHaveBeenCalled()
+    })
+
+    it.each([true, false])('refreshes a discard without a second restoration from the stream (recoverable=%s)', async (recoverable) => {
+      vi.useFakeTimers()
+      try {
+        const { result, es, queryClient, mod } = await setupHook('cmd-recoverable')
+        const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
+        await act(async () => {
+          es.simulateMessage({ type: 'command_lifecycle', commandUuid: 'u1', state: 'discarded', recoverable })
+          await vi.advanceTimersByTimeAsync(mod.MESSAGES_REFETCH_THROTTLE_MS)
+        })
+        expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['messages', 'cmd-recoverable'] })
+        expect(result.current.discardedCommandUuids).toEqual([])
+      } finally {
+        vi.useRealTimers()
+      }
     })
 
     it('consumeDiscardedCommand removes a single uuid once acted upon', async () => {

@@ -1,10 +1,11 @@
 import { Outlet, useParams, useNavigate } from '@tanstack/react-router'
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react'
 import { useUser } from '@renderer/context/user-context'
 import { getUserImage } from '@shared/lib/user-profile-schema'
 import { personColorOf } from '@shared/lib/person-color'
 import { useMessageStream } from '@renderer/hooks/use-message-stream'
 import { requestVoiceMode } from '@renderer/lib/voice-mode-handoff'
+import { nextMessageOrder } from '@renderer/lib/message-refresh'
 import { useStartAgent, useStopAgent } from '@renderer/hooks/use-agents'
 import { useSidebar } from '@renderer/components/ui/sidebar'
 import { useFullScreen } from '@renderer/hooks/use-fullscreen'
@@ -12,6 +13,7 @@ import { isElectron, getPlatform } from '@renderer/lib/env'
 import { ErrorBoundary } from '@renderer/components/ui/error-boundary'
 import {
   PendingMessagesProvider,
+  useOutgoingMessages,
   StreamContextUsageProvider,
   type PendingMessagesContextValue,
 } from '@renderer/context/pending-messages-context'
@@ -26,10 +28,8 @@ import { AgentBanners } from './agent-banners'
 const EMPTY_PENDING_MESSAGES: PendingMessage[] = []
 
 /**
- * The `/agents/$slug` layout route. It stays mounted across the agent's
- * sub-views, so it owns the optimistic `pendingMessagesRef` and
- * `useMessageStream` (holder #1), exposing them to the agent body via
- * PendingMessagesContext.
+ * The agent layout binds the window's outgoing messages to the current
+ * session and holds the session stream across the agent's sub-views.
  *
  * It is also the shared layout — it owns the agent header chrome (`AgentHeader`)
  * and agent-level banners (`AgentBanners`) above a single `<Outlet/>`, so every
@@ -56,20 +56,19 @@ export function AgentShell() {
   const isFullScreen = useFullScreen()
   const needsTrafficLightPadding =
     isElectron() && getPlatform() === 'darwin' && sidebarState === 'collapsed' && !isFullScreen
-  const pendingMessagesRef = useRef(new Map<string, PendingMessage[]>())
+  const { pendingBySession, pendingVersion, notify } = useOutgoingMessages()
   const copiedSeedSessionIdsRef = useRef(new Set<string>())
   const committedRef = useRef(false)
-  const [pendingVersion, forceUpdate] = useState(0)
 
   const getPendingMessages = useCallback(
     (sessionId: string | null) => {
       if (!sessionId) return EMPTY_PENDING_MESSAGES
-      const existing = pendingMessagesRef.current.get(sessionId)
+      const existing = pendingBySession.get(sessionId)
       if (existing) return existing
       // Read without consuming while this shell is still mounting. StrictMode
-      // and concurrent React may discard that render and its ref with it, so
+      // and concurrent React can discard a render before it commits, so
       // the module-level seed is cleared by the mount effect below. Once the
-      // shell has committed its ref is kept, so a copy made later (a session
+      // shell has committed, a copy made later (a session
       // route that loads after the shell) takes the seed there and then: no
       // render of the shell is due to clear it, and a seed left behind would
       // be copied again after the transcript has replaced the row.
@@ -81,14 +80,14 @@ export function AgentShell() {
             sender: isAuthMode && user ? { id: user.id, name: user.name, email: user.email, image: getUserImage(user), avatarColor: personColorOf(user.avatarColor) } : seeded.sender,
           },
         ]
-        pendingMessagesRef.current.set(sessionId, arr)
+        pendingBySession.set(sessionId, arr)
         if (committedRef.current) clearPendingSessionSeed(sessionId)
         else copiedSeedSessionIdsRef.current.add(sessionId)
         return arr
       }
       return EMPTY_PENDING_MESSAGES
     },
-    [isAuthMode, user],
+    [isAuthMode, user, pendingBySession],
   )
 
   useEffect(() => {
@@ -102,8 +101,8 @@ export function AgentShell() {
   const onMessageSent = useCallback(
     (content: string, localId: string, queued: boolean) => {
       if (!activeSessionId) return
-      const existing = pendingMessagesRef.current.get(activeSessionId) ?? []
-      pendingMessagesRef.current.set(activeSessionId, [
+      const existing = pendingBySession.get(activeSessionId) ?? []
+      pendingBySession.set(activeSessionId, [
         ...existing,
         {
           localId,
@@ -113,9 +112,9 @@ export function AgentShell() {
           sender: isAuthMode && user ? { id: user.id, name: user.name, email: user.email, image: getUserImage(user), avatarColor: personColorOf(user.avatarColor) } : undefined,
         },
       ])
-      forceUpdate((n) => n + 1)
+      notify()
     },
-    [activeSessionId, isAuthMode, user],
+    [activeSessionId, isAuthMode, user, pendingBySession, notify],
   )
 
   // The POST response carries the server-assigned uuid and authoritative queued
@@ -124,37 +123,37 @@ export function AgentShell() {
   const onMessageUuidAssigned = useCallback(
     (localId: string, uuid: string, queued: boolean) => {
       if (!activeSessionId) return
-      const existing = pendingMessagesRef.current.get(activeSessionId)
+      const existing = pendingBySession.get(activeSessionId)
       if (!existing?.some((m) => m.localId === localId)) return
-      pendingMessagesRef.current.set(
+      pendingBySession.set(
         activeSessionId,
-        existing.map((m) => (m.localId === localId ? { ...m, uuid, queued } : m)),
+        existing.map((m) => (m.localId === localId ? { ...m, uuid, queued, acknowledged: nextMessageOrder() } : m)),
       )
-      forceUpdate((n) => n + 1)
+      notify()
     },
-    [activeSessionId],
+    [activeSessionId, pendingBySession, notify],
   )
 
   const onPendingMessageAppeared = useCallback(
     (localId: string) => {
       if (!activeSessionId) return
-      const existing = pendingMessagesRef.current.get(activeSessionId)
+      const existing = pendingBySession.get(activeSessionId)
       if (!existing?.some((m) => m.localId === localId)) return
       const remaining = existing.filter((m) => m.localId !== localId)
       if (remaining.length > 0) {
-        pendingMessagesRef.current.set(activeSessionId, remaining)
+        pendingBySession.set(activeSessionId, remaining)
       } else {
-        pendingMessagesRef.current.delete(activeSessionId)
+        pendingBySession.delete(activeSessionId)
       }
-      forceUpdate((n) => n + 1)
+      notify()
     },
-    [activeSessionId],
+    [activeSessionId, pendingBySession, notify],
   )
 
   // New session created with an initial message: the uuid is server-assigned
   // (from the create response), so it's known up-front — no re-keying needed.
-  // Seed the optimistic ghost into the ref (which lives here, so it survives the
-  // index→session-leaf swap), then navigate to the session route. AgentShell
+  // Seed the outgoing copy before navigation so it survives the
+  // index→session-leaf swap. AgentShell
   // stays mounted across that navigation, so the ghost is intact when the leaf
   // reads it via getPendingMessages.
   const onSessionCreated = useCallback(
@@ -165,10 +164,11 @@ export function AgentShell() {
         // session composer comes up in voice mode instead.
         requestVoiceMode(newSessionId)
       } else {
-        pendingMessagesRef.current.set(newSessionId, [
+        pendingBySession.set(newSessionId, [
           {
             localId: messageUuid,
             uuid: messageUuid,
+            acknowledged: nextMessageOrder(),
             text: initialMessage,
             sentAt: Date.now(),
             sender: isAuthMode && user ? { id: user.id, name: user.name, email: user.email, image: getUserImage(user), avatarColor: personColorOf(user.avatarColor) } : undefined,
@@ -183,19 +183,19 @@ export function AgentShell() {
         })
       }
     },
-    [navigate, slug, isAuthMode, user],
+    [navigate, slug, isAuthMode, user, pendingBySession],
   )
 
   // Orphan cleanup: drop a deleted session's optimistic entry.
   const clearPendingMessagesForSession = useCallback((sessionId: string) => {
-    if (pendingMessagesRef.current.delete(sessionId)) forceUpdate((n) => n + 1)
-  }, [])
+    if (pendingBySession.delete(sessionId)) notify()
+  }, [pendingBySession, notify])
 
   // One object until a callback or the store's content changes. This shell
   // also renders for reasons no consumer cares about (the start/stop mutations,
   // the sidebar, full screen), and a new object each time re-rendered the whole
   // session view with it. `pendingVersion` is what tells consumers to read
-  // `getPendingMessages` again: the store is a ref, so nothing else would.
+  // `getPendingMessages` again: the map stays the same, so nothing else would.
   const value = useMemo<PendingMessagesContextValue>(
     () => ({
       getPendingMessages,
@@ -205,7 +205,7 @@ export function AgentShell() {
       onSessionCreated,
       clearPendingMessagesForSession,
     }),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- pendingVersion stands for the ref's content
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- pendingVersion stands for the map's content
     [getPendingMessages, onMessageSent, onMessageUuidAssigned, onPendingMessageAppeared, onSessionCreated, clearPendingMessagesForSession, pendingVersion],
   )
 

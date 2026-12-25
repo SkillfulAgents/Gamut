@@ -310,6 +310,8 @@ const mockLiveSessions = vi.hoisted(() => {
   }) as unknown as ReturnType<typeof vi.fn<LiveAnswer<'inDeliveryTurn'>>>
   return {
   emit: vi.fn<LiveAnswer<'emit'>>(),
+  pendingSends: vi.fn<LiveAnswer<'pendingSends'>>(),
+  withdrawSend: vi.fn<LiveAnswer<'withdrawSend'>>(),
   isActive,
   isAwaitingInput,
   recoverAwaitingInput,
@@ -1084,6 +1086,12 @@ async function postJson(app: Hono, url: string, body: unknown): Promise<Response
 
 async function deleteReq(app: Hono, url: string): Promise<Response> {
   return app.request(`http://localhost${url}`, { method: 'DELETE' })
+}
+
+async function liveQueue() {
+  const { PendingSends } = await import('@shared/lib/agent-actor/live/pending-sends')
+  const { createInMemorySessionStore } = await import('@shared/lib/agent-actor/testing/in-memory-session-store')
+  return new PendingSends(createInMemorySessionStore('test-agent'), 'sess-1')
 }
 
 async function getReq(app: Hono, url: string): Promise<Response> {
@@ -5777,11 +5785,17 @@ describe('message author attribution — GET /:id/sessions/:sessionId/messages',
       mockLiveSessions.isActive.mockReturnValue(true)
     })
 
-    it('answers an empty page on the paginated path', async () => {
+    it('includes the initial send on an otherwise empty first page', async () => {
+      const queue = await liveQueue()
+      queue.add('first', { content: 'hello' }, false)
+      mockLiveSessions.pendingSends.mockReturnValueOnce(queue)
+      vi.mocked(getSessionMessagesPage).mockResolvedValueOnce({ messages: [], nextCursor: null })
       const res = await getReq(app, `${URL}?limit=50&media=ref`)
       expect(res.status).toBe(200)
-      expect(await res.json()).toEqual({ messages: [], nextCursor: null })
-      expect(getSessionMessagesPage).not.toHaveBeenCalled()
+      expect(await res.json()).toEqual({
+        messages: [], nextCursor: null,
+        pendingMessages: [{ uuid: 'first', content: 'hello', queued: false, wroteAt: expect.any(String) }],
+      })
     })
 
     it('answers an empty array on the legacy unpaginated path', async () => {
@@ -6049,6 +6063,48 @@ describe('GET /:id/sessions/:sessionId/messages pagination', () => {
   afterEach(async () => {
     delete process.env.MESSAGES_PAGE_LIMIT
     delete process.env.MESSAGES_PAGE_OLDER_LIMIT
+  })
+
+  it.each(['?limit=300&media=ref', '?limit=300&after=m1&media=ref'])(
+    'returns shared pending sends and only the reader’s own undelivered drafts on %s', async (query) => {
+      const queue = await liveQueue()
+      const own = { id: 'test-user-id', name: 'Alice' }
+      const other = { id: 'other', name: 'Bob' }
+      queue.add('q', { content: 'line\n"two" 📨', sender: other }, true)
+      queue.add('u', { content: 'my draft', sender: own }, true)
+      queue.add('hidden', { content: 'their draft', sender: other }, true)
+      queue.discard('hidden')
+      queue.discard('u')
+      mockLiveSessions.pendingSends.mockReturnValueOnce(queue)
+      if (query.includes('after=')) vi.mocked(getSessionMessagesDelta).mockResolvedValueOnce({ messages: [], anchor: 'm1' })
+      else vi.mocked(getSessionMessagesPage).mockResolvedValueOnce({ messages: [], nextCursor: null })
+      const res = await getReq(app, URL + query)
+      expect(res.status).toBe(200)
+      expect(await res.json()).toMatchObject({
+        messages: [],
+        pendingMessages: [
+          { uuid: 'q', content: 'line\n"two" 📨', sender: other, queued: true },
+          { uuid: 'u', content: 'my draft', sender: own, discarded: true },
+        ],
+      })
+      expect(queue.get('hidden')?.discarded).toBe(true)
+    },
+  )
+
+  it('does not attach a live queue to a history page', async () => {
+    vi.mocked(getSessionMessagesPage).mockResolvedValueOnce({ messages: [], nextCursor: null })
+    const res = await getReq(app, URL + '?limit=2&cursor=old')
+    expect(await res.json()).toEqual({ messages: [], nextCursor: null })
+    expect(mockLiveSessions.pendingSends).not.toHaveBeenCalled()
+  })
+
+  it('distinguishes a known empty queue from an unavailable actor snapshot', async () => {
+    mockLiveSessions.pendingSends.mockReturnValueOnce(await liveQueue())
+    vi.mocked(getSessionMessagesPage).mockResolvedValue({ messages: [], nextCursor: null })
+    const live = await getReq(app, URL + '?limit=5')
+    expect(await live.json()).toHaveProperty('pendingMessages', [])
+    const absent = await getReq(app, URL + '?limit=5')
+    expect(await absent.json()).not.toHaveProperty('pendingMessages')
   })
 
   it('returns a JSON array when no pagination query is set', async () => {
@@ -8291,6 +8347,52 @@ describe('cancel queued message — DELETE /:id/sessions/:sessionId/queued-messa
     withdrawSessionMentions = vi.spyOn(notificationManager, 'withdrawSessionMentions').mockResolvedValue()
   })
   afterEach(() => withdrawSessionMentions.mockRestore())
+
+  it.each(['discarded', 'queued', 'unknown'])('can never cancel on behalf of another sender (%s)', async (state) => {
+    const queue = await liveQueue()
+    queue.add(UUID, { content: 'another sender', sender: { id: 'other', name: 'Alex' } }, true)
+    if (state === 'discarded') queue.discard(UUID)
+    if (state === 'unknown') queue.remove(UUID)
+    mockLiveSessions.pendingSends.mockReturnValueOnce(queue)
+    const res = await deleteReq(app, state === 'queued' ? URL : URL + '?discarded=true')
+    expect(await res.json()).toEqual({ cancelled: false })
+    expect(mockCancelQueuedMessage).not.toHaveBeenCalled()
+    expect(withdrawSessionMentions).not.toHaveBeenCalled()
+  })
+
+  it('lets only one window restore the text when a manual cancel and a discard overlap', async () => {
+    const queue = await liveQueue()
+    queue.add(UUID, { content: 'only once', sender: { id: 'test-user-id', name: 'Alice' } }, true)
+    const started = Promise.withResolvers<void>()
+    const finish = Promise.withResolvers<boolean>()
+    mockCancelQueuedMessage.mockImplementationOnce(() => {
+      started.resolve()
+      return finish.promise
+    })
+    mockLiveSessions.pendingSends.mockReturnValueOnce(queue).mockReturnValueOnce(queue)
+    const remove = () => queue.remove(UUID)
+    mockLiveSessions.withdrawSend.mockImplementationOnce(remove).mockImplementationOnce(remove)
+    const manual = deleteReq(app, URL)
+    await started.promise
+    queue.discard(UUID)
+    const recovered = await deleteReq(app, URL + '?discarded=true')
+    finish.resolve(true)
+    expect(await recovered.json()).toEqual({ cancelled: true })
+    expect(await (await manual).json()).toEqual({ cancelled: false })
+    expect(queue.get(UUID)).toBeUndefined()
+    expect(mockCancelQueuedMessage).toHaveBeenCalledTimes(1)
+    expect(withdrawSessionMentions).toHaveBeenCalledTimes(1)
+  })
+
+  it('a stale attempt to recover cannot cancel a live message by the same author', async () => {
+    const queue = await liveQueue()
+    queue.add(UUID, { content: 'still queued', sender: { id: 'test-user-id', name: 'Alice' } }, true)
+    mockLiveSessions.pendingSends.mockReturnValueOnce(queue)
+    const res = await deleteReq(app, URL + '?discarded=true')
+    expect(await res.json()).toEqual({ cancelled: false })
+    expect(mockCancelQueuedMessage).not.toHaveBeenCalled()
+    expect(queue.get(UUID)?.queued).toBe(true)
+  })
 
   it('forwards to the container and returns cancelled: true', async () => {
     mockCancelQueuedMessage.mockResolvedValue(true)

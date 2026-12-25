@@ -13,13 +13,8 @@ import {
 } from '../helpers/agents'
 
 function userMessage(sessionPage: SessionPage, text: string) {
-  // `.first()` is deliberate: during reconciliation the optimistic
-  // pending-user-message ghost and the persisted message-user briefly coexist
-  // (both carry data-testid="message-user"), so a bare toBeVisible() on the
-  // unscoped match trips Playwright strict mode under CI load. These checks only
-  // assert the message is PRESENT; the isolation guarantee is asserted by the
-  // getMessageList().not.toContainText(...) lines below.
-  return sessionPage.getUserMessages().filter({ hasText: text }).first()
+  // Strict locator: the optimistic copy and the saved row cannot coexist.
+  return sessionPage.getUserMessages().filter({ hasText: text })
 }
 
 async function currentSession(page: Page, agent: Pick<TestAgent, 'slug'>): Promise<TestSession> {

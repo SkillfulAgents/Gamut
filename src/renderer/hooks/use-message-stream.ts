@@ -7,6 +7,7 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import { useQueryClient, QueryClient } from '@tanstack/react-query'
 import { getApiBaseUrl } from '@renderer/lib/env'
 import { noteTurnStarted } from '@renderer/lib/session-turns'
+import { nextMessageOrder } from '@renderer/lib/message-refresh'
 import { sessionTurnOutcomeSchema, type SessionTurnOutcome } from '@shared/lib/container/session-turn-outcome-schema'
 import type { SessionUsage } from '@shared/lib/types/agent'
 import type { SlashCommandInfo } from '@shared/lib/container/types'
@@ -58,8 +59,9 @@ export interface PeerUserMessage {
   integration?: IntegrationMessageDisplay
   /** Sent while the agent was mid-turn — rendered as a queued ghost. */
   queued?: boolean
-  /** Local arrival time — bounds the text-fallback match so an old identical-text message can't claim this ghost. */
   receivedAt: number
+  /** A GET started before this echo cannot retire it by omission. */
+  receivedOrder: number
 }
 
 interface StreamState {
@@ -859,11 +861,15 @@ function getOrCreateEventSource(
           (data.state === 'completed' || data.state === 'discarded' || data.state === 'cancelled')
         ) {
           startedCommandsAwaitingTranscript.delete(commandUuid)
+          if (data.state !== 'cancelled') invalidateMessagesThrottled(queryClient, sessionId)
         }
         // Stop also cancels the command that is running, so 'cancelled' is no answer.
         if (
           current &&
           data.state === 'discarded' &&
+          // Only older hosts rely on the stream for recovery. A current
+          // host can also say false if another window already took it.
+          data.recoverable === undefined &&
           commandUuid &&
           !current.discardedCommandUuids.includes(commandUuid)
         ) {
@@ -1153,6 +1159,7 @@ function getOrCreateEventSource(
               ? existing
               : [...existing, {
                   uuid: data.uuid, content: data.content, sender: data.sender, queued: data.queued, receivedAt: Date.now(),
+                  receivedOrder: nextMessageOrder(),
                   // Host-written, but a malformed card must fall back to text, not break the list.
                   integration: integrationMessageDisplaySchema.safeParse(data.integration).data,
                 }],

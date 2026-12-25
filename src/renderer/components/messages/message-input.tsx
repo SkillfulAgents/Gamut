@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { getApiBaseUrl } from '@renderer/lib/env'
+import { beginMessageSend } from '@renderer/lib/message-refresh'
 import { useMessages, useSendMessage, useUploadFile, useUploadFolder, useInterruptSession } from '@renderer/hooks/use-messages'
 import { useMessageStream } from '@renderer/hooks/use-message-stream'
 import { labelBackgroundTasks } from '@renderer/lib/background-task-label'
@@ -212,6 +213,7 @@ export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessage
       const queued = !silent && isActive && !isWaitingBackground
       const runtimeOptions = queued || silent ? {} : composerOptions.toRuntimeOptions()
       onMessageSent?.(content, localId, queued)
+      const finish = beginMessageSend(sessionId)
       let credentialSource: string | undefined
       try {
         const result = await sendMessage.mutateAsync({
@@ -225,16 +227,14 @@ export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessage
         // queued decision is authoritative and may differ from our SSE-based
         // guess, so keep a user pick dirty when the server stripped it.
         if (!result.queued && !silent) composerOptions.markSubmitted(runtimeOptions)
-        // Reconcile against the server's authoritative decision: our local
-        // `queued` guess is derived from SSE state that can be stale (reconnect,
-        // a peer's turn, background-task flag), and a mismatch otherwise strands
-        // the ghost — a server-queued message is re-id'd by the CLI, so it never
-        // matches our uuid and never materializes.
+        // The server decides whether this joined a running turn.
         onMessageUuidAssigned?.(localId, result.uuid, result.queued)
         credentialSource = result.credentialSource
       } catch (error) {
         onMessageFailed?.(localId)
         throw error
+      } finally {
+        finish()
       }
       track('message_sent', {
         origin: 'user', input_mode: inputMode,
