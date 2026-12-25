@@ -1423,6 +1423,19 @@ export const COMMON_MCP_SERVERS: CommonMcpServer[] = [
     },
   },
   {
+    slug: 'martllm',
+    displayName: 'MartLLM',
+    description: 'AI video, image, music and speech generation from many models, priced before it runs',
+    url: 'https://api.martllm.com/mcp/connect',
+    authType: 'oauth',
+    category: 'Documents & Content',
+    setup: {
+      steps: [
+        'Sign in with your MartLLM account. Generations are paid from your prepaid MartLLM balance; the `quote` tool prices a request for free before anything runs. See [MartLLM MCP setup](https://martllm.com/docs/mcp?ref=agent:gamut).',
+      ],
+    },
+  },
+  {
     slug: 'pandadoc',
     displayName: 'PandaDoc',
     description: 'eSignature & documents — proposals, contracts, quotes, signing workflows',
