@@ -22,10 +22,14 @@ function fileTab(page: import('@playwright/test').Page, fileName: string) {
   return page.getByTestId('file-tab').filter({ hasText: fileName })
 }
 
-function wordReviewDocument() {
+function wordReviewDocument({ trackedChanges = false } = {}) {
   const w = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
   const office = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
   const paragraph = (text: string) => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`
+  const revision = trackedChanges ? `<w:p>
+    <w:del w:id="1" w:author="Reviewer"><w:r><w:delText>Monday</w:delText></w:r></w:del>
+    <w:ins w:id="2" w:author="Reviewer"><w:r><w:rPr><w:shd w:val="clear" w:fill="FFFFFF"/></w:rPr><w:t>Friday</w:t></w:r></w:ins>
+  </w:p>` : ''
   const secondTitle = '<w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:rPr><w:b/><w:color w:val="006D77"/><w:sz w:val="36"/></w:rPr><w:t>Second review</w:t></w:r></w:p>'
   const table = '<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="5000" w:type="dxa"/><w:shd w:fill="006D77"/></w:tcPr>' + paragraph('Approved') + '</w:tc></w:tr></w:tbl>'
   const section = (landscape: boolean) => `<w:sectPr><w:pgSz ${landscape ? 'w:w="15840" w:h="12240" w:orient="landscape"' : 'w:w="12240" w:h="15840"'}/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>`
@@ -33,7 +37,7 @@ function wordReviewDocument() {
   return zipSync({
     '[Content_Types].xml': strToU8('<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'),
     '_rels/.rels': strToU8(`<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${office}/officeDocument" Target="word/document.xml"/></Relationships>`),
-    'word/document.xml': strToU8(`<w:document xmlns:w="${w}"><w:body>${paragraph('First review')}${paragraph('Shared language')}${secondTitle}${paragraph('Shared language')}${table}<w:p><w:pPr>${section(false)}</w:pPr></w:p>${appendix}${section(true)}</w:body></w:document>`),
+    'word/document.xml': strToU8(`<w:document xmlns:w="${w}"><w:body>${paragraph('First review')}${paragraph('Shared language')}${revision}${secondTitle}${paragraph('Shared language')}${table}<w:p><w:pPr>${section(false)}</w:pPr></w:p>${appendix}${section(true)}</w:body></w:document>`),
   })
 }
 
@@ -162,10 +166,10 @@ test.describe('File Preview', () => {
     await expect(composer).toBeFocused()
   })
 
-  test('Word pages preserve layout, selected text and page-specific pins after navigation and resize', async ({ page }) => {
+  test('Word pages show tracked changes and preserve layout, selected text and page-specific pins after navigation and resize', async ({ page }) => {
     await agentPage.createAgent(`Word review ${Date.now()}`)
     const slug = await getLatestAgentSlug(page)
-    seedWorkspaceFile(slug, 'review.docx', Buffer.from(wordReviewDocument()))
+    seedWorkspaceFile(slug, 'review.docx', Buffer.from(wordReviewDocument({ trackedChanges: true })))
     seedWorkspaceFile(slug, 'broken.docx', 'Damaged file')
     seedWorkspaceFile(slug, 'large.docx', '')
     fs.truncateSync(path.join(e2eDataDir, 'agents', slug, 'workspace/large.docx'), 32 * 1024 * 1024 + 1)
@@ -182,12 +186,7 @@ test.describe('File Preview', () => {
     await expect(pageNumber).toHaveValue('1')
     await expect(pageNumber).toHaveAttribute('max', '12')
     const paper = doc.getByTestId('docx-page')
-    await doc.getByRole('button', { name: 'Next page' }).click()
-    await expect(pageNumber).toHaveValue('2')
-
-    // Select the repeated phrase on the second page through its browser text layer.
-    const phrase = 'Shared language'
-    const phraseBounds = () => paper.evaluate((el, words) => {
+    const phraseBounds = (phrase: string) => paper.evaluate((el, words) => {
       const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
       const nodes: { node: Node; start: number }[] = []
       let text = ''
@@ -205,7 +204,27 @@ test.describe('File Preview', () => {
       const rects = Array.from(range.getClientRects()).filter(r => r.width > 0)
       return { x1: rects[0].left + 0.2, x2: rects.at(-1)!.right - 0.2, y: (rects[0].top + rects[0].bottom) / 2, bottom: rects[0].bottom }
     }, phrase)
-    const selected = await phraseBounds()
+    // Mark both sides of the replacement, even when Word's run shading obscures the underline.
+    const checkRevisions = async () => {
+      for (const [kind, word] of [['deletion', 'Monday'], ['insertion', 'Friday']]) {
+        await expect(paper).toContainText(word)
+        const mark = paper.locator(`[data-revision="${kind}"]`)
+        await expect(mark).toBeVisible()
+        await expect(mark).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+        const text = await phraseBounds(word)
+        const box = (await mark.boundingBox())!
+        expect(Math.abs(box.x + box.width / 2 - (text.x1 + text.x2) / 2)).toBeLessThan(2)
+        expect(Math.abs(box.y + box.height / 2 - text.y)).toBeLessThan(2)
+      }
+    }
+    await checkRevisions()
+    await doc.getByRole('button', { name: 'Next page' }).click()
+    await expect(pageNumber).toHaveValue('2')
+    await expect(paper.locator('[data-revision]')).toHaveCount(0)
+
+    // Select the repeated phrase on the second page through its browser text layer.
+    const phrase = 'Shared language'
+    const selected = await phraseBounds(phrase)
     await page.mouse.move(selected.x1, selected.y)
     await page.mouse.down()
     await page.mouse.move(selected.x2, selected.y, { steps: 10 })
@@ -226,6 +245,7 @@ test.describe('File Preview', () => {
       fits: Math.abs(el.clientWidth - el.closest('[data-testid="docx-page"]')!.parentElement!.clientWidth) <= 1,
     }))
     await expect.poll(dimensions).toEqual({ landscape: false, fits: true })
+    await checkRevisions()
     const scroller = page.getByTestId('file-preview-content')
     await scroller.evaluate(el => { el.scrollTop = el.scrollHeight })
     await expect.poll(() => scroller.evaluate(el => el.scrollTop)).toBeGreaterThan(0)
@@ -242,7 +262,7 @@ test.describe('File Preview', () => {
     await expect.poll(dimensions).toEqual({ landscape: false, fits: true })
     await expect(pin).toHaveAttribute('style', saved!)
     await expect.poll(async () => {
-      const bounds = await phraseBounds()
+      const bounds = await phraseBounds(phrase)
       const mark = await pin.boundingBox()
       return mark ? Math.hypot(mark.x + mark.width / 2 - bounds.x1, mark.y + mark.height / 2 - bounds.bottom) : Infinity
     }).toBeLessThan(3)
@@ -273,6 +293,8 @@ test.describe('File Preview', () => {
     await archive.locator('[data-entry-path="review.docx"]').click()
     const number = archive.getByRole('spinbutton', { name: 'Go to page' })
     await expect(number).toHaveValue('1')
+    await expect(archive.getByTestId('docx-page')).toContainText('First review')
+    await expect(archive.locator('[data-revision]')).toHaveCount(0)
     await page.setViewportSize({ width: 760, height: 520 })
 
     // Give the archive and the Word page independent overflow, then navigate using the focused control.

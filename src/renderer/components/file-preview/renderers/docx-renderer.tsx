@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { ChevronLeft, ChevronRight, Loader2 } from 'lucide-react'
-import { DocxViewer } from '@silurus/ooxml/docx'
+import { DocxDocument, DocxViewer } from '@silurus/ooxml/docx'
 import { MAX_OFFICE_BYTES } from '@renderer/lib/file-types'
 import { downloadZip } from './zip-archive'
+import { DocxRevisions } from './docx-revisions'
 import { useCommentBox } from '../comments/use-comment-box'
 
 type FileIdentity = { filePath: string; agentSlug: string }
@@ -18,10 +19,11 @@ export function DocxRenderer({ url, filePath, agentSlug, scrollPane }: DocxRende
   const viewport = useRef<HTMLDivElement>(null)
   const paper = useRef<HTMLDivElement>(null)
   const mount = useRef<HTMLDivElement>(null)
-  const viewer = useRef<DocxViewer | null>(null)
+  const viewer = useRef<ReturnType<typeof DocxViewer.fromDocument> | null>(null)
   const [page, setPage] = useState({ number: 1, count: 0 })
   const [requestedPage, setRequestedPage] = useState<string | null>(null)
-  const [ready, setReady] = useState(false)
+  const [documentModel, setDocumentModel] = useState<DocxDocument | null>(null)
+  const ready = documentModel !== null
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -29,56 +31,60 @@ export function DocxRenderer({ url, filePath, agentSlug, scrollPane }: DocxRende
     const host = mount.current!
     const canvas = document.createElement('canvas')
     host.appendChild(canvas)
-    let active = true
-    let previousPage: number | null = null
-    const fail = () => { if (active) setError('Unable to preview this Word document.') }
-    const doc = new DocxViewer(canvas, {
-      mode: 'worker',
-      container,
-      width: Math.max(1, container.clientWidth),
-      fonts: [],
-      enableTextSelection: true,
-      onPageChange: (index, count) => {
-        if (!active) return
-        if (index !== previousPage) {
-          if (previousPage !== null) scrollPane?.current?.scrollTo({ top: 0 })
-          previousPage = index
-          // A width fit latches the previous section's scale. Refit a wider or narrower page.
-          if (container.clientWidth && Math.abs(canvas.clientWidth - container.clientWidth) > 1) {
-            void doc.fitWidth().catch(fail)
-          }
-        }
-        setPage({ number: index + 1, count })
-      },
-      onError: fail,
-    })
-    viewer.current = doc
     const controller = new AbortController()
+    const { signal } = controller
+    let model: DocxDocument | undefined
+    let previousPage: number | null = null
+    const fail = () => { if (!signal.aborted) setError('Unable to preview this Word document.') }
+    function onPageChange(index: number, count: number) {
+      if (signal.aborted) return
+      if (index !== previousPage) {
+        if (previousPage !== null) scrollPane?.current?.scrollTo({ top: 0 })
+        previousPage = index
+        // A width fit latches the previous section's scale. Refit a wider or narrower page.
+        if (container.clientWidth && Math.abs(canvas.clientWidth - container.clientWidth) > 1) {
+          void viewer.current?.fitWidth().catch(fail)
+        }
+      }
+      setPage({ number: index + 1, count })
+    }
     let width = container.clientWidth
     const observer = new ResizeObserver(() => {
       if (container.clientWidth === width) return
       width = container.clientWidth
-      void doc.fitWidth().catch(fail)
+      void viewer.current?.fitWidth().catch(fail)
     })
     observer.observe(container)
     async function load() {
-      const bytes = await downloadZip(url, controller.signal, MAX_OFFICE_BYTES)
-      if (!active) return
+      const bytes = await downloadZip(url, signal, MAX_OFFICE_BYTES)
+      if (signal.aborted) return
       if (!bytes) {
         setError('This Word document exceeds the 32 MB preview limit.')
         return
       }
-      await doc.load(bytes.buffer)
-      if (!active) return
-      setReady(true)
+      // Share one worker parse between the paginated viewer and the revision highlights.
+      model = await DocxDocument.load(bytes.buffer, { mode: 'worker', fonts: [], showTrackedChanges: true })
+      if (signal.aborted) {
+        model.destroy()
+        return
+      }
+      viewer.current = DocxViewer.fromDocument(canvas, model, {
+        container,
+        width: Math.max(1, container.clientWidth),
+        enableTextSelection: true,
+        onPageChange,
+        onError: fail,
+      })
+      await viewer.current.goToPage(0)
+      if (!signal.aborted) setDocumentModel(model)
     }
     void load().catch(fail)
     return () => {
-      active = false
       controller.abort()
       observer.disconnect()
+      viewer.current?.destroy()
       viewer.current = null
-      doc.destroy()
+      model?.destroy()
       host.replaceChildren()
     }
   }, [url, scrollPane])
@@ -124,7 +130,12 @@ export function DocxRenderer({ url, filePath, agentSlug, scrollPane }: DocxRende
       <div ref={viewport} className="mx-auto w-full max-w-[960px]">
         <div ref={paper} data-testid="docx-page" className={`relative w-fit max-w-full bg-white leading-none shadow-sm ${ready && !error ? '' : 'invisible h-0 overflow-hidden'}`}>
           <div ref={mount} className="[&_span]:select-text" />
-          {ready && !error && <PageComments key={page.number} paper={paper} number={page.number} filePath={filePath} agentSlug={agentSlug} />}
+          {ready && !error && (
+            <Fragment key={page.number}>
+              {documentModel.revisions.length > 0 && <DocxRevisions model={documentModel} pageIndex={page.number - 1} />}
+              <PageComments paper={paper} number={page.number} filePath={filePath} agentSlug={agentSlug} />
+            </Fragment>
+          )}
         </div>
       </div>
     </div>
