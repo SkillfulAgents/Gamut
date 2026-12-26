@@ -2275,6 +2275,14 @@ export const COMMON_MCP_SERVERS: CommonMcpServer[] = [
     category: 'Developer Tools',
   },
   {
+    slug: 'depot',
+    displayName: 'Depot',
+    description: 'CI runs, container builds, failure logs, and build usage',
+    url: 'https://mcp.depot.dev/mcp',
+    authType: 'oauth',
+    category: 'Developer Tools',
+  },
+  {
     slug: 'parallel-task',
     displayName: 'Parallel Task',
     description: 'Run web research and data enrichment tasks',
