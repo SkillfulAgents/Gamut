@@ -4,7 +4,7 @@ import '../agent-actor/local-agent-registry'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { SessionInfo } from '@shared/lib/types/agent'
 import { perTestDatabase } from '@shared/lib/db/testing/per-test-database'
-import { messageAuthor, notifications } from '@shared/lib/db/schema'
+import { messageAuthor, notifications, webhookTriggers, webhookTriggerSkips } from '@shared/lib/db/schema'
 import { createNotification } from '@shared/lib/services/notification-service'
 
 const database = perTestDatabase()
@@ -184,6 +184,25 @@ describe('SessionAutoDeleteMonitor', () => {
     await startAndTrigger()
 
     expect(mockListSessions).not.toHaveBeenCalled()
+  })
+
+  it('deletes skipped trigger runs older than the cutoff, like sessions', async () => {
+    const now = Date.now()
+    await database.db.insert(webhookTriggers).values({
+      id: 'trigger-1', agentSlug: 'test-agent', triggerType: 'CUSTOM_WEBHOOK', prompt: 'Handle refunds', createdAt: new Date(now - 60 * 86_400_000),
+    })
+    await database.db.insert(webhookTriggerSkips).values([
+      { id: 'skip-old', triggerId: 'trigger-1', skippedAt: new Date(now - 31 * 86_400_000), events: '[]' },
+      { id: 'skip-new', triggerId: 'trigger-1', skippedAt: new Date(now - 5 * 86_400_000), events: '[]' },
+    ])
+    mockGetSettings.mockReturnValue({ app: { autoDeleteInactiveDays: 30 } })
+    mockListAgents.mockResolvedValue([agentFixture('test-agent')])
+    mockListSessions.mockResolvedValue([])
+
+    await startAndTrigger()
+
+    const left = await database.db.select({ id: webhookTriggerSkips.id }).from(webhookTriggerSkips)
+    expect(left.map(row => row.id)).toEqual(['skip-new'])
   })
 
   it('uses global default when no per-agent override', async () => {
