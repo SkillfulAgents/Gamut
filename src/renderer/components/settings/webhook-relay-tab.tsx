@@ -14,6 +14,8 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
+import { useUser } from '@renderer/context/user-context'
+import { canTestWebhookUrl } from '@renderer/lib/capabilities'
 import { useSaveWebhookRelaySettings, useTestWebhookRelayUrl, useWebhookRelaySettings } from '@renderer/hooks/use-webhook-relay'
 import type {
   WebhookRelayProvider,
@@ -40,28 +42,21 @@ const PROVIDER_HELP: Record<WebhookRelayProvider, string> = {
 interface Draft {
   provider: WebhookRelayProvider
   publicUrl: string
-  port: string
-  host: string
 }
 
 function draftOf(settings: WebhookRelaySettingsResponse, origin: string): Draft {
   return {
     provider: settings.provider,
-    // Where the routes are this workspace's own, its own address is the natural one.
-    publicUrl: settings.local.publicUrl ?? (settings.listener.mode === 'mounted' ? origin : ''),
-    port: String(settings.local.port),
-    host: settings.local.host,
+    // The address this page is open at receives webhooks too. Without HTTPS it is likely a private one.
+    publicUrl: settings.local.publicUrl ?? (origin.startsWith('https://') ? origin : ''),
   }
 }
 
-function requestOf(draft: Draft, mounted: boolean): WebhookRelaySettings {
+function requestOf(draft: Draft): WebhookRelaySettings {
   const publicUrl = draft.publicUrl.trim()
-  const port = Number(draft.port)
   return {
     provider: draft.provider,
     ...(publicUrl ? { publicUrl } : {}),
-    ...(!mounted && Number.isInteger(port) && port > 0 ? { port } : {}),
-    ...(!mounted && draft.host.trim() ? { host: draft.host.trim() } : {}),
   }
 }
 
@@ -84,8 +79,6 @@ function statusSentence(settings: WebhookRelaySettingsResponse): string {
       return 'The Gamut platform is not connected. Connect your Gamut account in Settings → Account.'
     case 'stopped':
       return 'The relay is not running.'
-    case 'listener_unavailable':
-      return `The listener could not start${lastError ? `: ${lastError}` : ''}. It keeps trying.`
     case null:
       break
   }
@@ -149,8 +142,7 @@ function StatusCard({ settings }: { settings: WebhookRelaySettingsResponse }) {
           <SettingRow
             name="Webhook URLs"
             status={<span className="break-all font-mono" data-testid="webhook-relay-public-url">{settings.local.publicUrl}/hooks/…</span>}
-            right={settings.listener.mode === 'port' ? (
-              // Served at this workspace's own address, the URL is reached the way this page is.
+            right={canTestWebhookUrl() ? (
               <Button variant="soft" size="sm" onClick={() => test.mutate()} disabled={test.isPending} data-testid="webhook-relay-test">
                 {test.isPending && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
                 Test public URL
@@ -161,17 +153,6 @@ function StatusCard({ settings }: { settings: WebhookRelaySettingsResponse }) {
             {test.error && <div className="mt-2 text-[11px] text-destructive">{test.error.message}</div>}
           </SettingRow>
         )}
-        {local && settings.listener.mode === 'port' && (
-          <SettingRow
-            name="Listener"
-            status={
-              <span className="font-mono" data-testid="webhook-relay-listener">
-                {settings.listener.address ? `${settings.listener.address.host}:${settings.listener.address.port}` : 'Not listening'}
-              </span>
-            }
-            right={null}
-          />
-        )}
         <SettingRow name="Last webhook" status={formatWhen(settings.status.lastClaimAt)} right={null} />
       </SettingsCard>
     </SettingsSection>
@@ -180,6 +161,7 @@ function StatusCard({ settings }: { settings: WebhookRelaySettingsResponse }) {
 
 function ChoiceCard({ settings }: { settings: WebhookRelaySettingsResponse }) {
   const save = useSaveWebhookRelaySettings()
+  const { isAuthMode } = useUser()
   const origin = typeof window === 'undefined' ? '' : window.location.origin
   const [edits, setEdits] = useState<Draft | null>(null)
   const [pending, setPending] = useState<{
@@ -187,11 +169,10 @@ function ChoiceCard({ settings }: { settings: WebhookRelaySettingsResponse }) {
     dependents: WebhookRelaySettingsResponse['dependents']
   } | null>(null)
   const locked = settings.source === 'environment'
-  const mounted = settings.listener.mode === 'mounted'
   const saved = draftOf(settings, origin)
   const draft = edits ?? saved
-  const request = requestOf(draft, mounted)
-  const dirty = JSON.stringify(request) !== JSON.stringify(requestOf(saved, mounted))
+  const request = requestOf(draft)
+  const dirty = JSON.stringify(request) !== JSON.stringify(requestOf(saved))
   // Follow refetches again when the user reverts the edits or the server catches up.
   useEffect(() => {
     if (edits && (locked || (!dirty && !pending))) setEdits(null)
@@ -219,12 +200,6 @@ function ChoiceCard({ settings }: { settings: WebhookRelaySettingsResponse }) {
     if (cutsOff && affected > 0) setPending({ request, dependents: settings.dependents })
     else submit(request)
   }
-
-  const field = (key: 'publicUrl' | 'port' | 'host') => ({
-    value: draft[key],
-    onChange: (event: React.ChangeEvent<HTMLInputElement>) => setEdits({ ...draft, [key]: event.target.value }),
-    disabled: locked || save.isPending,
-  })
 
   return (
     <SettingsSection title="Relay">
@@ -254,33 +229,28 @@ function ChoiceCard({ settings }: { settings: WebhookRelaySettingsResponse }) {
           )}
         </div>
         {draft.provider === 'local' && (
-          <>
-            <SettingRow
-              name="Public URL"
-              help={mounted
-                ? 'The address senders reach this workspace at. Webhook URLs are this address followed by /hooks/ and the endpoint id.'
-                : 'The address that reaches this host\'s listener, through your domain, reverse proxy or tunnel. Webhook URLs are this address followed by /hooks/ and the endpoint id.'}
-              htmlFor="webhook-relay-public-url"
-              stack
-              right={<Input id="webhook-relay-public-url" placeholder="https://hooks.example.com" className="h-8 w-full text-xs md:w-[300px]" {...field('publicUrl')} />}
-            />
-            {!mounted && (
-              <>
-                <SettingRow
-                  name="Listener port"
-                  help="The port this host listens on for webhooks, apart from the app. Point your proxy or tunnel at it."
-                  htmlFor="webhook-relay-port"
-                  right={<Input id="webhook-relay-port" inputMode="numeric" className="h-8 w-24 text-xs" {...field('port')} />}
-                />
-                <SettingRow
-                  name="Listen on address"
-                  help="0.0.0.0 accepts connections on every network interface; 127.0.0.1 only from this machine, such as a tunnel running on it."
-                  htmlFor="webhook-relay-host"
-                  right={<Input id="webhook-relay-host" className="h-8 w-32 text-xs" {...field('host')} />}
-                />
-              </>
+          <SettingRow
+            name="Public URL"
+            help="The address senders reach this workspace at, through your domain, reverse proxy or tunnel. Webhook URLs are this address followed by /hooks/ and the endpoint id."
+            htmlFor="webhook-relay-public-url"
+            stack
+            right={
+              <Input
+                id="webhook-relay-public-url"
+                placeholder="https://hooks.example.com"
+                className="h-8 w-full text-xs md:w-[300px]"
+                value={draft.publicUrl}
+                onChange={(event) => setEdits({ ...draft, publicUrl: event.target.value })}
+                disabled={locked || save.isPending}
+              />
+            }
+          >
+            {!isAuthMode && (
+              <div className="mt-2 text-[11px] leading-relaxed text-amber-700 dark:text-amber-400" data-testid="webhook-relay-no-sign-in">
+                This workspace has no sign-in, so anyone who can open it can use it. Have your proxy or tunnel forward only /hooks/ from this address.
+              </div>
             )}
-          </>
+          </SettingRow>
         )}
         {!locked && (
           <div className="flex items-center justify-end gap-2 px-4 py-3">

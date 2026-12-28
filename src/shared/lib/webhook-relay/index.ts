@@ -26,7 +26,6 @@ export * from './types'
 export { WebhookEndpointError, WebhookRelayUnavailableError, describeWebhookRelayUnavailable, isEndpointLimitError } from './errors'
 export * from './status'
 
-export { installWebhookInbound, type WebhookInbound } from './local'
 export { SwitchableWebhookRelay } from './switchable-webhook-relay'
 
 /** Which relay this host should run now: the environment's, the saved setting's, or the platform's. */

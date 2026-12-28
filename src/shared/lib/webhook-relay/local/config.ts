@@ -1,14 +1,8 @@
 /** The local relay's configuration; which relay a host runs is decided in selection.ts. */
 
-export const DEFAULT_LOCAL_RELAY_PORT = 47901
-export const DEFAULT_LOCAL_RELAY_HOST = '0.0.0.0'
-
 export interface LocalWebhookRelayConfig {
   /** Origin plus optional path, without a trailing slash. */
   publicUrl: string
-  /** Where the listener opens its port; unused where the deployment serves its routes itself. */
-  port: number
-  host: string
 }
 
 /** The public URL, normalized, or why it can't be one. */

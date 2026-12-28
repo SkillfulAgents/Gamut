@@ -64,6 +64,8 @@ export const serverCapabilitiesSchema = z.object({
    * provider). Absent from an older server's facts, which had no such provider.
    */
   canRunVoiceModels: z.boolean().default(false),
+  /** Fetch the server's own public address, to check that it reaches the server. */
+  canFetchOwnAddress: z.boolean().default(false),
 })
 export type ServerCapabilities = z.infer<typeof serverCapabilitiesSchema>
 

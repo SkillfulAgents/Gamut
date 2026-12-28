@@ -9,9 +9,9 @@ describe('resolveWebhookRelay', () => {
 
   it('runs what the admin saved', () => {
     expect(resolveWebhookRelay({}, { provider: 'none' })).toEqual({ source: 'settings', selection: { provider: 'none' } })
-    expect(resolveWebhookRelay({}, { provider: 'local', publicUrl: 'https://hooks.example.com/', port: 9000 })).toEqual({
+    expect(resolveWebhookRelay({}, { provider: 'local', publicUrl: 'https://hooks.example.com/' })).toEqual({
       source: 'settings',
-      selection: { provider: 'local', config: { publicUrl: 'https://hooks.example.com', port: 9000, host: '0.0.0.0' } },
+      selection: { provider: 'local', config: { publicUrl: 'https://hooks.example.com' } },
     })
   })
 
@@ -19,7 +19,7 @@ describe('resolveWebhookRelay', () => {
     const env = { WEBHOOK_RELAY_PROVIDER: 'local', WEBHOOK_RELAY_PUBLIC_URL: 'https://env.example.com' }
     expect(resolveWebhookRelay(env, { provider: 'none' })).toEqual({
       source: 'environment',
-      selection: { provider: 'local', config: { publicUrl: 'https://env.example.com', port: 47901, host: '0.0.0.0' } },
+      selection: { provider: 'local', config: { publicUrl: 'https://env.example.com' } },
     })
     expect(resolveWebhookRelay({ WEBHOOK_RELAY_PROVIDER: 'platform' }, { provider: 'local', publicUrl: 'https://x.test' }))
       .toEqual({ source: 'environment', selection: { provider: 'platform' } })
@@ -36,10 +36,10 @@ describe('resolveWebhookRelay', () => {
 })
 
 describe('webhookRelaySelectionFromEnv', () => {
-  it('reads the local relay\'s listener settings, normalizing the URL', () => {
+  it('reads the local relay\'s public URL, normalized', () => {
     expect(webhookRelaySelectionFromEnv({
-      WEBHOOK_RELAY_PROVIDER: 'Local', WEBHOOK_RELAY_PUBLIC_URL: ' https://example.com/gamut/hooks-in//', WEBHOOK_RELAY_PORT: '8080', WEBHOOK_RELAY_HOST: '127.0.0.1',
-    })).toEqual({ provider: 'local', config: { publicUrl: 'https://example.com/gamut/hooks-in', port: 8080, host: '127.0.0.1' } })
+      WEBHOOK_RELAY_PROVIDER: 'Local', WEBHOOK_RELAY_PUBLIC_URL: ' https://example.com/gamut/hooks-in//',
+    })).toEqual({ provider: 'local', config: { publicUrl: 'https://example.com/gamut/hooks-in' } })
   })
 
   it.each([
@@ -48,7 +48,6 @@ describe('webhookRelaySelectionFromEnv', () => {
     [{ WEBHOOK_RELAY_PROVIDER: 'local', WEBHOOK_RELAY_PUBLIC_URL: 'ftp://hooks.example.com' }, 'http(s)'],
     [{ WEBHOOK_RELAY_PROVIDER: 'local', WEBHOOK_RELAY_PUBLIC_URL: 'https://u:p@hooks.example.com' }, 'credentials'],
     [{ WEBHOOK_RELAY_PROVIDER: 'local', WEBHOOK_RELAY_PUBLIC_URL: 'https://hooks.example.com/?a=1' }, 'query or fragment'],
-    [{ WEBHOOK_RELAY_PROVIDER: 'local', WEBHOOK_RELAY_PUBLIC_URL: 'https://hooks.example.com', WEBHOOK_RELAY_PORT: '70000' }, 'WEBHOOK_RELAY_PORT'],
     [{ WEBHOOK_RELAY_PROVIDER: 'ngrok' }, 'WEBHOOK_RELAY_PROVIDER'],
   ])('refuses %o, saying why', (env, why) => {
     const selection = webhookRelaySelectionFromEnv(env)
@@ -59,9 +58,9 @@ describe('webhookRelaySelectionFromEnv', () => {
 
 describe('sameSelection', () => {
   it('tells a change that needs a new relay from one that doesn\'t', () => {
-    const local = { provider: 'local' as const, config: { publicUrl: 'https://a.test', port: 1, host: 'h' } }
-    expect(sameSelection(local, { provider: 'local', config: { publicUrl: 'https://a.test', port: 1, host: 'h' } })).toBe(true)
-    expect(sameSelection(local, { provider: 'local', config: { publicUrl: 'https://a.test', port: 2, host: 'h' } })).toBe(false)
+    const local = { provider: 'local' as const, config: { publicUrl: 'https://a.test' } }
+    expect(sameSelection(local, { provider: 'local', config: { publicUrl: 'https://a.test' } })).toBe(true)
+    expect(sameSelection(local, { provider: 'local', config: { publicUrl: 'https://b.test' } })).toBe(false)
     expect(sameSelection({ provider: 'platform' }, { provider: 'none' })).toBe(false)
   })
 })

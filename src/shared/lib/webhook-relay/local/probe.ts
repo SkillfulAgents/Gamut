@@ -1,7 +1,7 @@
 /**
- * Whether the public URL reaches this host's listener: the host issues a
- * one-time code, fetches `<public URL>/hooks/_probe?nonce=<code>`, and the
- * listener says whether it issued that code. Something else answering at the
+ * Whether the public URL reaches this host: the host issues a one-time code,
+ * fetches `<public URL>/hooks/_probe?nonce=<code>`, and whatever answers says
+ * whether it issued that code. Something else answering at the
  * URL (another server, another Gamut host, a proxy's error page) can't, so a
  * pass proves webhooks posted there arrive here.
  */
@@ -68,10 +68,10 @@ export async function probePublicUrl(publicUrl: string, probes: UrlProbes, fetch
   }
   const answer = probeAnswerSchema.safeParse(await response.json().catch(() => null))
   if (!answer.success || answer.data.service !== PROBE_SERVICE) {
-    return { ok: false, url, reason: 'other_host', detail: 'Something answered at this URL, but not a Gamut webhook listener.' }
+    return { ok: false, url, reason: 'other_host', detail: 'Something answered at this URL, but not Gamut.' }
   }
   if (answer.data.probe !== 'recognized') {
-    return { ok: false, url, reason: 'other_host', detail: 'A Gamut webhook listener answered, but not this host\'s.' }
+    return { ok: false, url, reason: 'other_host', detail: 'Gamut answered, but not this host, or this host is not receiving webhooks there.' }
   }
   return { ok: true, url, latencyMs }
 }

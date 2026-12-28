@@ -49,6 +49,7 @@ import policies from './routes/policies'
 import proxyRulesRoutes from './routes/proxy-rules'
 import runtimeStatusRouter from './routes/runtime-status'
 import webhookRelayRouter from './routes/webhook-relay'
+import hooks from './routes/hooks'
 import firewallRouter from './routes/firewall'
 import voiceRouter from './routes/voice'
 import voiceConnectionsRouter from './routes/voice-connections'
@@ -335,6 +336,8 @@ app.route('/api/debug', debugRouter)
 // mode), which `/api/*` never accepts, and the local-mode loopback check does
 // not cover it. See routes/mcp.ts.
 app.route(MCP_ROUTE_PATH, mcpRoute)
+// Third-party webhooks, for a host that receives them itself. See routes/hooks.ts.
+app.route('/hooks', hooks)
 if (isAuthMode()) {
   // The MCP OAuth discovery documents (RFC 9728, RFC 8414), at the root as
   // the RFCs place them. See routes/mcp-oauth-discovery.ts.

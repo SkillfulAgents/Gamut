@@ -61,9 +61,9 @@ platform relay. Any Worker can receive them itself instead: in Settings → Webh
 chooses "This host" and enters the Worker's own address (`https://agents.example.com`). Deployments
 can set this with the variables below instead, which lock the setting.
 
-The relay runs in the org's task manager object, with the other background services. The Worker
-sends `/hooks/*` there (`src/cf/lib/webhook-inbound.ts`). It opens no port, so Settings shows no
-port, address or URL test. Webhooks waiting for an agent's integration or trigger are kept in that
+The relay runs in the org's task manager object, with the other background services, and `/hooks/*`
+is among the requests that object serves (`LIVE_CONNECTION_ROUTES`). Settings offers no URL test,
+because Cloudflare may refuse a Worker's request to its own address. Webhooks waiting for an agent's integration or trigger are kept in that
 object's memory, so a deploy loses those not yet handed over: senders retry what failed. How the
 relay checks and delivers webhooks is in [webhook-relay.md](webhook-relay.md).
 

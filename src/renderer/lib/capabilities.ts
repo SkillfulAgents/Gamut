@@ -186,6 +186,14 @@ export function mcpServerRunsOnThisComputer(): boolean {
 }
 
 /**
+ * Whether Settings offers to test the public URL webhooks arrive at, which the
+ * server does by fetching it. Unknown server facts read as no.
+ */
+export function canTestWebhookUrl(): boolean {
+  return serverCapabilities()?.canFetchOwnAddress ?? false
+}
+
+/**
  * Whether Settings offers who can reach the MCP server (this computer only, or
  * other devices on the network): the API runs inside the desktop app, the one
  * server that checks where a request comes from (`checksLoopbackSource()`). A

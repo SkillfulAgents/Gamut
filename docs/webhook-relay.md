@@ -44,7 +44,7 @@ the selection, builds that provider, registers the provider's tasks and
 starts it. `reconfigure()`, which the settings route calls after saving,
 resolves again. If the selection changed, it does these steps in order:
 
-1. stops the old provider, so a listener on the same port closes first;
+1. stops the old provider;
 2. builds the new one and hands it every registration the features made, with
    each one's latest scope and endpoints;
 3. starts it, and publishes its status.
@@ -69,21 +69,22 @@ An admin-only page (`webhook-relay-tab.tsx`) backed by `admin.ts` and
 - `GET /settings` describes the relay:
   - the relay in use, where it came from (environment, settings or default),
     its status and last error, and any configuration error;
-  - the local relay's settings, and whether its routes are on a port of their
-    own or on the deployment's own address;
+  - the local relay's public URL;
   - whether the platform is configured and connected;
   - what depends on the relay: custom webhook triggers and integrations with
     webhooks set up.
 - `PUT /settings` saves the choice and switches. It is refused with 409 while
   the environment chooses, and with 400 for a local relay without a usable
-  public URL. The local fields are kept when switching away, so choosing "This
-  host" again starts from them.
+  public URL. The public URL is kept when switching away, so choosing "This
+  host" again starts from it.
 - `POST /test` checks the public URL (`local/probe.ts`). The host issues a
   one-time code (AppState `webhook-relay:probe`, two minutes) and fetches
-  `<public URL>/hooks/_probe?nonce=<code>`. The listener answers whether it
+  `<public URL>/hooks/_probe?nonce=<code>`. The host that answers says whether it
   issued that code. A pass proves webhooks posted to the URL arrive at this
   host. A failure says what answered instead: nothing, a timeout, an HTTP
-  error or redirect, another server, or another Gamut host.
+  error or redirect, another server, or another Gamut host. It is offered where
+  the server can fetch its own address (`canFetchOwnAddress`,
+  [facts.md](facts.md)), so not on Cloudflare.
 
 Before a switch that would cut off existing URLs, the page lists what depends
 on the relay and asks.
@@ -121,31 +122,45 @@ In Settings → Webhook Relay ("This host"), or in the environment:
 | Variable | Default | |
 | -- | -- | -- |
 | `WEBHOOK_RELAY_PROVIDER` | (unset) | `local` selects it, and locks the choice in Settings |
-| `WEBHOOK_RELAY_PUBLIC_URL` | (required) | The public URL that reaches the listener, e.g. `https://hooks.example.com` or `https://example.com/gamut`. Endpoints are `<public URL>/hooks/<id>`. |
-| `WEBHOOK_RELAY_PORT` | `47901` | The listener's port |
-| `WEBHOOK_RELAY_HOST` | `0.0.0.0` | The address it binds |
+| `WEBHOOK_RELAY_PUBLIC_URL` | (required) | The public URL that reaches this host, e.g. `https://hooks.example.com` or `https://example.com/gamut`. Endpoints are `<public URL>/hooks/<id>`. |
 
-By default the listener is a separate HTTP server, not a route on the app's API. Expose
-only this port to the internet, through a reverse proxy, a load balancer or a
-tunnel. It answers `/hooks/<id>`, with or without the public URL's own path in
-front (a proxy may strip it or not), and `GET /healthz`. Everything else is 404.
-It is available once the listener is open. If the port can't be opened, the
-relay reports `listener_unavailable` and tries again (5 s, 30 s, 2 min, then
-every 10 min). Its start never fails, because the relay is critical to boot.
+### Where webhooks arrive
+
+The app answers `/hooks/<id>` on its own port, beside its UI and API
+(`src/api/routes/hooks.ts`), and hands each request to the relay
+(`handleRequest`). It is outside `/api`, and no session applies: the id in the
+URL is unguessable, and the relay checks signatures.
+
+- **With sign-in** (auth mode), the workspace's own address works as the public
+  URL.
+- **Without sign-in**, anyone who can open the app can use it. Forward only
+  `/hooks/` from the public address, for example in nginx:
+
+  ```nginx
+  location /hooks/ { proxy_pass http://127.0.0.1:47891; }
+  location / { return 404; }
+  ```
+
+  Settings says so next to the public URL.
+
+A public URL can have a path of its own (`https://example.com/gamut`). The
+proxy has to strip it, so the app sees `/hooks/<id>`.
+
+The app takes requests a moment before its services start. Until the relay
+runs, and while it switches or shuts down, `/hooks/` answers 503 with
+`retry-after`, because some senders give up on a webhook after a 404. While
+another relay runs, every id is 404.
+
 Endpoints are kept in the database, so one can be disabled at any time. They
-are minted only while the relay can receive (`requireAvailable`), as on the
-platform.
-
-A deployment whose own address is already public answers the routes there
-instead of on a port. Its entry point calls `installWebhookInbound({ mode:
-'mounted', listen })` once, before the relay starts (`local/inbound.ts`), and
-Settings then offers no port or address. Cloudflare does this; see
+are minted only while the relay runs (`requireAvailable`), as on the platform.
+On Cloudflare the requests reach the relay the way other live requests do; see
 [cloudflare.md](cloudflare.md).
 
 For development, a Cloudflare quick tunnel gives a public URL with no account:
-`docker run --rm cloudflare/cloudflared:latest tunnel --no-autoupdate --url http://host.docker.internal:47901`.
+`docker run --rm cloudflare/cloudflared:latest tunnel --no-autoupdate --url http://host.docker.internal:47891`.
 Enter the `https://….trycloudflare.com` URL it prints in Settings → Webhook
-Relay, then use "Test public URL". `e2e/live/local-webhook-relay/run.mjs`
+Relay, then use "Test public URL". Such a tunnel exposes the whole app, so use
+one only with a throwaway data directory. `e2e/live/local-webhook-relay/run.mjs`
 runs the whole relay through such a tunnel against a mock-agent app. It
 covers signatures, filters, handshakes, Teams tokens against Microsoft's live
 keys, limits, and switching off and back on.
@@ -209,7 +224,7 @@ with the platform's rules and words. A host has at most 100 active endpoints.
 ### What it doesn't do
 
 - Composio trigger instances (`ti_…`). See `receivesComposioTriggers` above.
-- Durable deliveries across restarts, or across processes. The listener and
+- Durable deliveries across restarts, or across processes. The relay and
   the consumers live in one process, as in every deployment that uses it.
 - Per-IP limits. Behind a proxy or a tunnel every request has the same address,
-  so put IP limits in front of the listener.
+  so put IP limits in front of it.

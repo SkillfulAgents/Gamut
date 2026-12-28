@@ -37,6 +37,7 @@ describe('the Mac App Store build', () => {
       canFindHostApps: false,
       canRunHostGit: false,
       canRunVoiceModels: true,
+      canFetchOwnAddress: true,
     })
   })
 })
@@ -64,6 +65,7 @@ describe.each(['direct', 'windows-store'] as const)('the %s desktop app', (distr
       canFindHostApps: true,
       canRunHostGit: true,
       canRunVoiceModels: true,
+      canFetchOwnAddress: true,
     })
   })
 

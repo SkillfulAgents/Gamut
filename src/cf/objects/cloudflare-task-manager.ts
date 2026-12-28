@@ -37,7 +37,6 @@ import { nearStorage } from '../lib/object-location'
 import { isOlder, reachCurrentCode, restartIfOlder, type VersionMetadata } from '../lib/object-version'
 import { Task, TaskManager, type PeriodicOptions, type RetryPolicy, type TaskContext, type TaskSpec } from '@shared/lib/background-work'
 import { captureException } from '@shared/lib/error-reporting'
-import { isWebhookPath } from '../lib/webhook-path'
 import type { HostToolRequest, HostToolResult, LoginDecision, LoginRequestCall } from '@shared/lib/agent-actor/host-port'
 
 /** The name of the org's one task manager object. */
@@ -109,6 +108,8 @@ const LIVE_CONNECTION_ROUTES = [
   /^\/api\/home-graph(\/|$)/,
   // The relay's connection is one of them: its status is read where the relay runs.
   /^\/api\/webhook-relay(\/|$)/,
+  // The webhooks it receives, when this host receives its own.
+  /^\/hooks\//,
   // An agent's search of the ways to connect a service: GitHub and the other integrations that
   // receive webhooks are offered only while the relay is available.
   /^\/api\/x-agent\/connections(\/|$)/,
@@ -381,14 +382,9 @@ export class TaskManagerDurableObject extends DurableObject<Env> {
     return serving.run(this, async () => (await import('@shared/lib/browser-vault/login-host')).decideLoginRequest(request))
   }
 
-  /** An API request that needs the services running here (serveInTaskManager), or a webhook for the relay running here. */
+  /** An API request that needs the services running here (serveInTaskManager). */
   async fetch(request: Request): Promise<Response> {
     await this.start()
-    // eslint-disable-next-line local-rules/no-unhandled-throwing-builtins -- a served request's URL always parses
-    if (isWebhookPath(new URL(request.url).pathname)) {
-      const { serveWebhook } = await import('../lib/webhook-inbound')
-      return serving.run(this, () => serveWebhook(request))
-    }
     const app = await import('../boot')
     return serving.run(this, () => app.serveInObject(request, this.env))
   }

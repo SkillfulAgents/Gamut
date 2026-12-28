@@ -17,12 +17,13 @@ function relayOf(kind: WebhookRelayKind, name: string, journal: string[]): FakeW
     disableEndpoint: async () => { journal.push(`disable ${name}`) },
     start: async () => { journal.push(`start ${name}`) },
     stop: async () => { journal.push(`stop ${name}`) },
+    ...(kind === 'local' ? { handleRequest: async () => new Response(name) } : {}),
     createEndpoint: async () => ({ id: `whep_${name}`, url: `https://${name}.test/hooks/whep_${name}`, name, status: 'active' }),
   })
   return relay
 }
 
-const LOCAL: WebhookRelaySelection = { provider: 'local', config: { publicUrl: 'https://hooks.test', port: 47892, host: '0.0.0.0' } }
+const LOCAL: WebhookRelaySelection = { provider: 'local', config: { publicUrl: 'https://hooks.test' } }
 
 let journal: string[]
 let built: FakeWebhookRelay[]
@@ -136,8 +137,8 @@ describe('SwitchableWebhookRelay', () => {
 
     built[0].setSnapshot({ available: false, unavailableReason: 'platform_disconnected', transport: 'idle', lastClaimAt: null, lastError: null })
     expect(seen).toHaveLength(1)
-    built[1].setSnapshot({ available: false, unavailableReason: 'listener_unavailable', transport: 'idle', lastClaimAt: null, lastError: 'EADDRINUSE' })
-    expect(seen.at(-1)).toMatchObject({ kind: 'local', snapshot: { unavailableReason: 'listener_unavailable' } })
+    built[1].setSnapshot({ available: false, unavailableReason: 'stopped', transport: 'idle', lastClaimAt: null, lastError: null })
+    expect(seen.at(-1)).toMatchObject({ kind: 'local', snapshot: { unavailableReason: 'stopped' } })
   })
 
   it('sends endpoint calls to the relay running now', async () => {
@@ -147,6 +148,30 @@ describe('SwitchableWebhookRelay', () => {
     resolved = { source: 'settings', selection: LOCAL }
     await relay.reconfigure()
     expect((await relay.createEndpoint('local', { name: 'a' })).id).toBe('whep_local2')
+  })
+
+  it('answers webhooks through the relay that receives them here, and tells senders to retry while none runs', async () => {
+    create()
+    const post = () => relay.handleRequest(new Request('https://hooks.test/hooks/whep_a', { method: 'POST' }))
+    // The app takes requests before its services start.
+    const early = await post()
+    expect(early.status).toBe(503)
+    expect(early.headers.get('retry-after')).toBe('60')
+
+    await relay.start()
+    expect((await post()).status).toBe(404)
+
+    resolved = { source: 'settings', selection: LOCAL }
+    const stopping = Promise.withResolvers<void>()
+    Object.assign(built[0], { stop: () => stopping.promise })
+    const switching = relay.reconfigure()
+    await vi.waitFor(async () => expect((await post()).status).toBe(503))
+    stopping.resolve()
+    await switching
+    expect(await (await post()).text()).toBe('local2')
+
+    await relay.stop()
+    expect((await post()).status).toBe(503)
   })
 
   it('switches without starting anything while stopped, and starts what it switched to when started again', async () => {

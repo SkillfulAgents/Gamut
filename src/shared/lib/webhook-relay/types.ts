@@ -103,8 +103,6 @@ export type WebhookRelayUnavailableReason =
   /** The relay isn't running: startup hasn't reached it yet, or the host is shutting down. */
   | 'stopped'
   | 'platform_disconnected'
-  /** The host's own webhook listener is not accepting connections (its port could not be opened). */
-  | 'listener_unavailable'
 
 /**
  * - idle: nothing is registered that this identity can claim, so nothing is fetched
@@ -112,7 +110,7 @@ export type WebhookRelayUnavailableReason =
  * - realtime: claims succeed and the realtime wake-up channel is open
  * - polling: claims succeed, realtime is down, so the relay polls on a timer
  * - unreachable: every claim in the last round failed
- * - direct: webhooks arrive at this host's own listener, with nothing to claim
+ * - direct: webhooks arrive at this host's own address, with nothing to claim
  */
 export type WebhookRelayTransport = 'idle' | 'connecting' | 'realtime' | 'polling' | 'unreachable' | 'direct'
 
@@ -166,6 +164,11 @@ export interface WebhookRelayService extends Service {
 
   /** Claim soon, e.g. right after minting a new endpoint. Coalesced. */
   wake(): void
+  /**
+   * Answers a request to `/hooks/…` at this host's own address. Only a relay
+   * whose webhooks arrive there has it.
+   */
+  handleRequest?(request: Request): Promise<Response>
   start(): void | Promise<void>
   stop(): void | Promise<void>
   /** Re-read platform auth: go (un)available, and reset the connection when the token changed. */

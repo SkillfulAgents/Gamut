@@ -150,7 +150,6 @@ export class SwitchableWebhookRelay implements WebhookRelayService {
     const next = this.deps.build(resolved.selection)
     this.deps.registerTasks(next.tasks ?? [])
     if (this.resolved) console.log(`[WebhookRelay] Switching from the ${this.inner.kind} relay to ${resolved.selection.provider}`)
-    // The old relay lets go first: a listener on the same port must close before the new one opens it.
     this.unwatchInner()
     await this.stopInner()
     this.inner = next
@@ -257,6 +256,19 @@ export class SwitchableWebhookRelay implements WebhookRelayService {
 
   testEndpointFilter(scope: RelayScope, endpointId: string, filterExp: string, limit?: number): Promise<WebhookFilterTestResult> {
     return this.inner.testEndpointFilter(scope, endpointId, filterExp, limit)
+  }
+
+  /**
+   * Answers a request to `/hooks/…` (api/routes/hooks.ts). The app takes
+   * requests a moment before its services start, and while a switch or a
+   * shutdown runs: the sender is told to try again, since a 404 would make
+   * some give up on the webhook. Any other relay has no endpoints here.
+   */
+  async handleRequest(request: Request): Promise<Response> {
+    if (!this.innerRunning) {
+      return Response.json({ message: 'Not receiving webhooks right now; retry later' }, { status: 503, headers: { 'retry-after': '60' } })
+    }
+    return await this.inner.handleRequest?.(request) ?? Response.json({ message: 'Not found' }, { status: 404 })
   }
 
   wake(): void {

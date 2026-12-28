@@ -3,8 +3,8 @@
  * Live probe: the local webhook relay, end to end through the public internet.
  *
  * The relay is switched to "this host" through Settings' own API, then every
- * webhook is posted to the PUBLIC URL (a Cloudflare quick tunnel to the
- * relay's listener), so it crosses Cloudflare's edge before it reaches the
+ * webhook is posted to the PUBLIC URL (a Cloudflare quick tunnel to the app,
+ * say), so it crosses the internet before it reaches the
  * host. A mock agent calls the real host tools (`run host tool …`, the mock
  * container's scenario) to mint endpoints, and the assertions read the API the
  * app's own UI reads. It covers what needs the live app: signed and filtered
@@ -13,11 +13,11 @@
  * relay off and back on, and the public URL check. How each service's requests
  * are verified, answered and filtered is tested in the webhook-ingest package.
  *
- * Run (no auth mode, mock containers). Without a tunnel, give the listener's own
- * address (http://127.0.0.1:47898) as the public URL:
+ * Run (no auth mode, mock containers). Without a tunnel, give the app's own
+ * address as the public URL:
  *
- *   docker run --rm cloudflare/cloudflared:latest tunnel --no-autoupdate --url http://host.docker.internal:47898
  *   SUPERAGENT_DATA_DIR=/tmp/relay-probe E2E_MOCK=true PORT=47897 npm run dev:web
+ *   docker run --rm cloudflare/cloudflared:latest tunnel --no-autoupdate --url http://host.docker.internal:47897
  *   node e2e/live/local-webhook-relay/run.mjs http://localhost:47897 https://<name>.trycloudflare.com /tmp/relay-probe
  *
  * The data dir is the app's: the probe seeds one Teams endpoint record into its
@@ -33,7 +33,6 @@ if (!PUBLIC_ARG || !DATA_DIR) {
   process.exit(2)
 }
 const PUBLIC = PUBLIC_ARG.replace(/\/+$/, '')
-const LISTENER = { host: '127.0.0.1', port: 47898 }
 const results = []
 let failures = 0
 
@@ -75,13 +74,7 @@ async function hostTool(slug, name, input) {
 }
 
 async function send(url, { method = 'POST', body = '', headers = {} } = {}) {
-  let response
-  try {
-    response = await fetch(url, { method, headers, body: method === 'GET' || method === 'HEAD' ? undefined : body })
-  } catch {
-    // No tunnel in front to answer for a listener that is closed.
-    return { status: 0, type: null, nosniff: null, text: '' }
-  }
+  const response = await fetch(url, { method, headers, body: method === 'GET' || method === 'HEAD' ? undefined : body })
   return { status: response.status, type: response.headers.get('content-type'), nosniff: response.headers.get('x-content-type-options'), text: await response.text() }
 }
 
@@ -97,14 +90,12 @@ async function main() {
   console.log(`App ${APP}\nPublic URL ${PUBLIC}\n`)
 
   // ── Settings → Webhook Relay: switch to this host, then check the URL ─────
-  const switched = await api('PUT', '/api/webhook-relay/settings', { provider: 'local', publicUrl: PUBLIC, port: LISTENER.port, host: LISTENER.host })
+  const switched = await api('PUT', '/api/webhook-relay/settings', { provider: 'local', publicUrl: PUBLIC })
   check('Settings switch the running relay to this host, with no restart',
-    switched.status.kind === 'local' && switched.status.available && switched.source === 'settings' && switched.listener.address?.port === LISTENER.port,
+    switched.status.kind === 'local' && switched.status.available && switched.source === 'settings',
     JSON.stringify(switched.status))
   const urlTest = await api('POST', '/api/webhook-relay/test')
-  check('the public URL check passes through the tunnel', urlTest.ok === true, JSON.stringify(urlTest))
-  const health = await send(`${PUBLIC}/healthz`, { method: 'GET' })
-  check('listener health check answers through the public tunnel', health.status === 200 && health.text.includes('gamut-webhook-relay'))
+  check('the public URL check passes', urlTest.ok === true, JSON.stringify(urlTest))
 
   const agent = await api('POST', '/api/agents', { name: `Relay probe ${Date.now().toString(36)}` })
   console.log(`Agent ${agent.slug}`)
@@ -208,10 +199,10 @@ async function main() {
   // ── Settings: what a switch would cut off, then switching off and back ────
   const described = await api('GET', '/api/webhook-relay/settings')
   check('Settings count the webhook triggers a switch would cut off', described.dependents.webhookTriggers >= 3, JSON.stringify(described.dependents))
-  const off = await api('PUT', '/api/webhook-relay/settings', { provider: 'none', publicUrl: PUBLIC, port: LISTENER.port, host: LISTENER.host })
+  const off = await api('PUT', '/api/webhook-relay/settings', { provider: 'none', publicUrl: PUBLIC })
   const offHook = await send(slackUrl, { body: slackBody, headers: slackSign(Math.floor(Date.now() / 1000)) })
-  check('switched off, the relay stops receiving and its listener closes', off.status.kind === 'unavailable' && offHook.status !== 200, `kind ${off.status.kind}, delivery ${offHook.status}`)
-  const backOn = await api('PUT', '/api/webhook-relay/settings', { provider: 'local', publicUrl: PUBLIC, port: LISTENER.port, host: LISTENER.host })
+  check('switched off, the same URLs answer 404', off.status.kind === 'unavailable' && offHook.status === 404, `kind ${off.status.kind}, delivery ${offHook.status}`)
+  const backOn = await api('PUT', '/api/webhook-relay/settings', { provider: 'local', publicUrl: PUBLIC })
   const restored = await poll('deliveries after switching back', async () => (await send(slackUrl, { body: slackBody, headers: slackSign(Math.floor(Date.now() / 1000)) })).status, (s) => s === 200, 20_000)
   check('switched back, the same endpoint URLs receive again', backOn.status.available && restored === 200)
 
@@ -220,12 +211,11 @@ async function main() {
   const gone = await poll('the disabled endpoint', async () => (await send(hookUrl, { body: mainPush, headers: githubHeaders(SECRET_2, mainPush) })).status, (s) => s === 404, 20_000)
   check('a cancelled trigger\'s URL answers 404', gone === 404)
   const unknown = await send(`${PUBLIC}/hooks/whep_${randomUUID()}`, { body: '{}' })
-  const appRoute = await send(`${PUBLIC}/api/agents`, { method: 'GET' })
-  check('unknown endpoints and app routes → 404 through the tunnel (the app API is not exposed)', unknown.status === 404 && appRoute.status === 404)
-  // Cloudflare's edge refuses encoded traversal itself (400); the listener answers 404.
-  const malformedEdge = await send(`${PUBLIC}/hooks/..%2f..%2fapi%2fagents`, { body: '{}' })
-  const malformedDirect = await send(`http://${LISTENER.host}:${LISTENER.port}/hooks/..%2f..%2fapi%2fagents`, { body: '{}' })
-  check('encoded path traversal never reaches the app', [400, 404].includes(malformedEdge.status) && malformedDirect.status === 404, `edge ${malformedEdge.status}, listener ${malformedDirect.status}`)
+  check('an unknown endpoint → 404', unknown.status === 404)
+  // Cloudflare's edge refuses encoded traversal itself (400); the app answers 404.
+  const malformedEdge = await send(`${PUBLIC}/hooks/whep_x%2f..%2f..%2fapi%2fagents`, { body: '{}' })
+  const malformedDirect = await send(`${APP}/hooks/whep_x%2f..%2f..%2fapi%2fagents`, { body: '{}' })
+  check('encoded path traversal never reaches the API', [400, 404].includes(malformedEdge.status) && malformedDirect.status === 404, `edge ${malformedEdge.status}, app ${malformedDirect.status}`)
 
   console.log(`\n${results.length - failures}/${results.length} checks passed`)
   process.exit(failures ? 1 : 0)

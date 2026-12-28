@@ -1,9 +1,10 @@
 /**
  * The webhook relay for a host that receives webhooks itself.
  *
- * The operator gives the host a public URL that reaches its webhook listener
- * (a reverse proxy, a load balancer, a tunnel). Endpoints are minted at
- * `<public URL>/hooks/<id>`, kept in the app database, and checked on every
+ * The operator gives the host a public URL that reaches the app (its own
+ * domain, a reverse proxy, a load balancer, a tunnel). The app answers
+ * `/hooks/<id>` there and hands each request to this relay
+ * (api/routes/hooks.ts). Endpoints are minted at `<public URL>/hooks/<id>`, kept in the app database, and checked on every
  * delivery by the `webhook-ingest` package, as the platform proxy checks its
  * own (handshake replies, signatures, Teams tokens, filters). Where the platform
  * stores a delivery for the host to claim, this relay hands it straight to
@@ -34,7 +35,6 @@ import {
   type VerificationProfile,
 } from 'webhook-ingest'
 import { background } from '@shared/lib/background'
-import { PassTask, taskManager } from '@shared/lib/background-work'
 import { captureException } from '@shared/lib/error-reporting'
 import {
   CUSTOM_WEBHOOK_TRIGGER_TYPE,
@@ -60,17 +60,13 @@ import type { LocalWebhookRelayConfig } from './config'
 import { deliveryBytes, DeliveryLog, type DeliveryLogOptions, type LoggedDelivery } from './delivery-log'
 import type { LocalWebhookEndpoint } from './endpoint-schema'
 import { disableLocalEndpoint, type LocalEndpointStore } from './endpoint-store'
-import type { WebhookInbound } from './inbound'
-import type { WebhookListener } from './listener'
 import { PROBE_PATH, PROBE_SERVICE, probePublicUrl, type UrlProbes } from './probe'
 import type { WebhookRelayUrlTestResult } from '../settings-schema'
 
 export interface LocalWebhookRelayDeps {
   store: LocalEndpointStore
-  /** How the relay's routes are served: a port of its own, or the deployment's own address. */
-  inbound: WebhookInbound
   teamsKeys: TeamsSigningKeys
-  /** The one-time codes that prove a public URL reaches this listener. */
+  /** The one-time codes that prove a public URL reaches this host. */
   probes: UrlProbes
   /** Counts a delivery against its endpoint's rate limit; false when it is over. */
   admit(endpointId: string): Promise<boolean>
@@ -91,8 +87,6 @@ export interface LocalWebhookRelayOptions {
   maxActiveEndpoints?: number
   retryDelaysMs?: readonly number[]
   acceptConcurrency?: number
-  /** Waits between attempts to open the listener after it failed to. */
-  listenRetryDelaysMs?: readonly number[]
   deliveryLog?: DeliveryLogOptions
 }
 
@@ -102,6 +96,7 @@ interface PendingEvent {
   receivedAt: number
 }
 
+const HOOKS_PREFIX = '/hooks/'
 const BATCH_SIZE = 50
 
 function notFound(): Response {
@@ -111,10 +106,6 @@ function notFound(): Response {
 /** Nothing can take a delivery now: the sender tries again later, as after any transient failure. */
 function backlogged(): Response {
   return Response.json({ message: 'Webhook backlog is full; retry later' }, { status: 503, headers: { 'retry-after': '60' } })
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
 }
 
 export class LocalWebhookRelayService implements WebhookRelayService {
@@ -130,10 +121,7 @@ export class LocalWebhookRelayService implements WebhookRelayService {
   private readonly maxPending: number
   private readonly pendingTtlMs: number
   private readonly maxActiveEndpoints: number
-  private readonly listenRetryDelaysMs: readonly number[]
   private readonly now: () => number
-  /** The public URL's own path, which a proxy may or may not strip before forwarding. */
-  private readonly basePath: string
 
   private readonly listeners = new Set<(snapshot: WebhookRelaySnapshot) => void>()
   /** Events waiting for a consumer to own their endpoint, or for room in its queue; oldest first per endpoint. */
@@ -147,18 +135,9 @@ export class LocalWebhookRelayService implements WebhookRelayService {
   private readonly audited = new Set<string>()
 
   private started = false
-  private listener: WebhookListener | null = null
-  private listening: Promise<void> | null = null
-  private listenAttempts = 0
-  private listenRetryScheduled = false
-  private lastError: string | null = null
   private lastClaimAt: string | null = null
   private lastEmitted = ''
 
-  private readonly listenRetryTask = new PassTask('webhook-relay.listen-retry', async () => {
-    this.listenRetryScheduled = false
-    await this.listen()
-  })
   readonly tasks
 
   constructor(
@@ -171,9 +150,7 @@ export class LocalWebhookRelayService implements WebhookRelayService {
     this.maxQueuedBytes = options.maxQueuedBytes ?? 32 * 1024 * 1024
     this.pendingTtlMs = options.pendingTtlMs ?? 24 * 60 * 60_000
     this.maxActiveEndpoints = options.maxActiveEndpoints ?? 100
-    this.listenRetryDelaysMs = options.listenRetryDelaysMs ?? [5_000, 30_000, 2 * 60_000, 10 * 60_000]
     this.now = deps.now ?? Date.now
-    this.basePath = config.publicUrl.replace(/^https?:\/\/[^/]+/i, '')
     this.log = new DeliveryLog(options.deliveryLog)
     this.delivery = new RelayDelivery(
       {
@@ -199,7 +176,7 @@ export class LocalWebhookRelayService implements WebhookRelayService {
         acceptConcurrency: options.acceptConcurrency ?? 4,
       },
     )
-    this.tasks = [this.listenRetryTask, this.delivery.retryTask]
+    this.tasks = [this.delivery.retryTask]
   }
 
   // ==========================================================================
@@ -209,9 +186,6 @@ export class LocalWebhookRelayService implements WebhookRelayService {
   snapshot(): WebhookRelaySnapshot {
     if (!this.started) {
       return { available: false, unavailableReason: 'stopped', transport: 'idle', lastClaimAt: this.lastClaimAt, lastError: null }
-    }
-    if (!this.listener) {
-      return { available: false, unavailableReason: 'listener_unavailable', transport: 'idle', lastClaimAt: this.lastClaimAt, lastError: this.lastError }
     }
     return { available: true, unavailableReason: null, transport: 'direct', lastClaimAt: this.lastClaimAt, lastError: null }
   }
@@ -223,7 +197,7 @@ export class LocalWebhookRelayService implements WebhookRelayService {
 
   private emit(): void {
     const snapshot = this.snapshot()
-    const key = [snapshot.available, snapshot.unavailableReason, snapshot.transport, snapshot.lastError].join('|')
+    const key = [snapshot.available, snapshot.unavailableReason, snapshot.transport].join('|')
     if (key === this.lastEmitted) return
     this.lastEmitted = key
     for (const listener of this.listeners) {
@@ -235,26 +209,13 @@ export class LocalWebhookRelayService implements WebhookRelayService {
     }
   }
 
-  /** Where the listener is accepting connections, or null while it isn't. */
-  listenerAddress(): { host: string; port: number } | null {
-    return this.listener ? { host: this.listener.host, port: this.listener.port } : null
-  }
-
   /** The public URL endpoints are minted under. */
   get publicUrl(): string {
     return this.config.publicUrl
   }
 
-  /** Whether the routes are served on a port of the relay's own or on the deployment's own address. */
-  get inboundMode(): WebhookInbound['mode'] {
-    return this.deps.inbound.mode
-  }
-
-  /** Whether the public URL reaches this listener, by fetching it from here. */
+  /** Whether the public URL reaches this host, by fetching it from here. */
   async testPublicUrl(fetchImpl?: typeof fetch): Promise<WebhookRelayUrlTestResult> {
-    if (!this.listener) {
-      return { ok: false, url: `${this.config.publicUrl}/hooks/${PROBE_PATH}`, reason: 'listener_down', detail: this.lastError ?? 'The listener is not running.' }
-    }
     return probePublicUrl(this.config.publicUrl, this.deps.probes, fetchImpl)
   }
 
@@ -267,78 +228,30 @@ export class LocalWebhookRelayService implements WebhookRelayService {
   // Lifecycle
   // ==========================================================================
 
-  async start(): Promise<void> {
+  start(): void {
     if (this.started) return
     this.started = true
+    console.log(`[WebhookRelay] Receiving webhooks at ${this.config.publicUrl}${HOOKS_PREFIX}`)
     this.delivery.resume()
     this.wake()
-    await this.listen()
+    this.emit()
   }
 
-  async stop(): Promise<void> {
+  stop(): void {
     if (!this.started) return
     this.started = false
     this.delivery.suspend()
-    if (this.listenRetryScheduled) {
-      this.listenRetryScheduled = false
-      background(taskManager().cancel(this.listenRetryTask.type), { name: 'webhook-relay.cancel-listen-retry' })
-    }
-    await this.listening
-    const listener = this.listener
-    this.listener = null
     this.emit()
-    await listener?.close()
   }
 
   /** The relay doesn't depend on platform auth. */
   onAuthChanged(): void {}
 
-  /** Opens the listener, and schedules another attempt if it can't. Never throws: the relay is critical to boot. */
-  private listen(): Promise<void> {
-    if (this.listening) return this.listening
-    this.listening = this.openListener().finally(() => {
-      this.listening = null
-    })
-    return this.listening
-  }
-
-  private async openListener(): Promise<void> {
-    if (!this.started || this.listener) return
-    const { host, port } = this.config
-    try {
-      const listener = await this.deps.inbound.listen({ host, port, handle: (request) => this.handleRequest(request) })
-      if (!this.started) {
-        await listener.close()
-        return
-      }
-      this.listener = listener
-      this.listenAttempts = 0
-      this.lastError = null
-      console.log(this.deps.inbound.mode === 'port'
-        ? `[WebhookRelay] Listening for webhooks on ${listener.host}:${listener.port} (public URL ${this.config.publicUrl})`
-        : `[WebhookRelay] Receiving webhooks at ${this.config.publicUrl}/hooks/`)
-    } catch (error) {
-      this.lastError = errorMessage(error)
-      const delay = this.listenRetryDelaysMs[Math.min(this.listenAttempts, this.listenRetryDelaysMs.length - 1)]
-      this.listenAttempts++
-      console.warn(`[WebhookRelay] Can't listen for webhooks on ${host}:${port}; trying again in ${delay}ms: ${this.lastError}`)
-      if (this.listenAttempts === 1) captureException(error, { level: 'warning', tags: { area: 'webhook-relay', op: 'listen' } })
-      this.listenRetryScheduled = true
-      background(taskManager().at(this.now() + delay, this.listenRetryTask.type, this.listenRetryTask.spec), { name: 'webhook-relay.schedule-listen-retry' })
-    } finally {
-      this.emit()
-    }
-  }
-
   // ==========================================================================
   // HTTP
   // ==========================================================================
 
-  /**
-   * Answers one request to the listener: `/healthz`, or a delivery to
-   * `/hooks/<id>`, with or without the public URL's own path in front (a
-   * proxy may forward either).
-   */
+  /** Answers one request to `/hooks/<id>`, or the public URL check's to `/hooks/_probe`. */
   async handleRequest(request: Request): Promise<Response> {
     let pathname: string
     try {
@@ -346,14 +259,11 @@ export class LocalWebhookRelayService implements WebhookRelayService {
     } catch {
       return notFound()
     }
-    if (pathname === '/healthz' && (request.method === 'GET' || request.method === 'HEAD')) {
-      return Response.json({ ok: true, service: 'gamut-webhook-relay' })
-    }
-    const prefix = [`${this.basePath}/hooks/`, '/hooks/'].find((candidate) => pathname.startsWith(candidate))
-    if (!prefix) return notFound()
-    if (pathname.slice(prefix.length) === PROBE_PATH && request.method === 'GET') return this.answerProbe(request)
+    if (!pathname.startsWith(HOOKS_PREFIX)) return notFound()
+    const id = pathname.slice(HOOKS_PREFIX.length)
+    if (id === PROBE_PATH && request.method === 'GET') return this.answerProbe(request)
 
-    const { response } = await ingestWebhook<LocalWebhookEndpoint>(request, pathname.slice(prefix.length), {
+    const { response } = await ingestWebhook<LocalWebhookEndpoint>(request, id, {
       lookupEndpoint: (id) => this.deps.store.get(id),
       rateLimit: { admit: (id) => this.deps.admit(id) },
       keep: (delivery) => this.keep(delivery) || backlogged(),
@@ -585,7 +495,7 @@ export class LocalWebhookRelayService implements WebhookRelayService {
   }
 
   // Endpoints live in this host's database, so one can be taken down whether
-  // or not the listener is up.
+  // or not the relay runs.
   async disableEndpoint(_scope: RelayScope, endpointId: string): Promise<void> {
     const updated = ENDPOINT_ID.test(endpointId) &&
       await disableLocalEndpoint(this.deps.store, endpointId, new Date(this.now()).toISOString())

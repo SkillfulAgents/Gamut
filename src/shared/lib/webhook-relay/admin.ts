@@ -8,8 +8,6 @@ import { getSettings, updateSettings } from '@shared/lib/config/settings'
 import { getPlatformProxyBaseUrl } from '@shared/lib/platform-auth/config'
 import { getPlatformAccessToken } from '@shared/lib/services/platform-auth-service'
 import { resolveCurrentWebhookRelay, switchableWebhookRelay } from './index'
-import { DEFAULT_LOCAL_RELAY_HOST, DEFAULT_LOCAL_RELAY_PORT } from './local/config'
-import { webhookInbound } from './local/inbound'
 import { LocalWebhookRelayService } from './local/local-webhook-relay-service'
 import { environmentChoosesRelay, webhookRelaySelectionFromSettings } from './selection'
 import {
@@ -37,9 +35,6 @@ export async function describeWebhookRelaySettings(dependents: WebhookRelayDepen
   const relay = switchableWebhookRelay()
   const resolved = relay.resolution() ?? await resolveCurrentWebhookRelay()
   const { selection } = resolved
-  const savedLocal = (await getSettings()).webhookRelay
-  const running = relay.current()
-  const local = running instanceof LocalWebhookRelayService ? running : null
   const snapshot = relay.snapshot()
   return {
     status: toWebhookRelayStatus(snapshot, relay.kind),
@@ -48,14 +43,9 @@ export async function describeWebhookRelaySettings(dependents: WebhookRelayDepen
     source: resolved.source,
     configError: selection.provider === 'invalid' ? selection.error : null,
     // What runs, else what was saved for it, so choosing "this host" again starts from it.
-    local: selection.provider === 'local'
-      ? { publicUrl: selection.config.publicUrl, port: selection.config.port, host: selection.config.host }
-      : {
-          publicUrl: savedLocal?.publicUrl ?? null,
-          port: savedLocal?.port ?? DEFAULT_LOCAL_RELAY_PORT,
-          host: savedLocal?.host ?? DEFAULT_LOCAL_RELAY_HOST,
-        },
-    listener: { mode: webhookInbound().mode, address: local?.listenerAddress() ?? null },
+    local: {
+      publicUrl: selection.provider === 'local' ? selection.config.publicUrl : (await getSettings()).webhookRelay?.publicUrl ?? null,
+    },
     platform: { configured: !!getPlatformProxyBaseUrl(), connected: !!(await getPlatformAccessToken()) },
     dependents,
   }
@@ -84,10 +74,6 @@ export async function saveWebhookRelaySettings(next: WebhookRelaySettings): Prom
   const relay = switchableWebhookRelay()
   try {
     await relay.reconfigure()
-    const status = relay.snapshot()
-    if (status.unavailableReason === 'listener_unavailable') {
-      throw new WebhookRelaySettingError(status.lastError ?? 'Cannot open the webhook listener.', 409)
-    }
   } catch (error) {
     if (written) {
       const rollback = await updateSettings((draft, current) => {
@@ -101,7 +87,7 @@ export async function saveWebhookRelaySettings(next: WebhookRelaySettings): Prom
   return { changed: written }
 }
 
-/** Whether the local relay's public URL reaches its listener. */
+/** Whether the local relay's public URL reaches this host. */
 export async function testWebhookRelayUrl(): Promise<WebhookRelayUrlTestResult> {
   const running = switchableWebhookRelay().current()
   if (!(running instanceof LocalWebhookRelayService)) {

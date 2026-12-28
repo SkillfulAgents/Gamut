@@ -3,7 +3,7 @@
  * `/api/webhook-relay`: the status everyone reads, and Settings → Webhook
  * Relay, which only an admin reads and changes. The settings run for real on
  * a test database; the relay is the real switchable one, building a real
- * local relay whose listener is captured instead of opened.
+ * local relay.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Hono } from 'hono'
@@ -43,8 +43,8 @@ import routes from './webhook-relay'
 
 const app = new Hono().route('/api/webhook-relay', routes)
 
-/** The local relay as the host builds it, minus the port: its request handler is reached directly. */
-function localRelay(config: { publicUrl: string; port: number; host: string }): LocalWebhookRelayService {
+/** The local relay as the host builds it, without endpoints. */
+function localRelay(config: { publicUrl: string }): LocalWebhookRelayService {
   const issued = new Set<string>()
   return new LocalWebhookRelayService(config, {
     store: {
@@ -53,7 +53,6 @@ function localRelay(config: { publicUrl: string; port: number; host: string }): 
       update: async () => null,
       countActive: async () => 0,
     },
-    inbound: { mode: 'port', listen: async (options) => ({ host: options.host, port: options.port, close: async () => {} }) },
     teamsKeys: { getKey: async () => { throw new Error('no keys') }, endorsementsOf: () => [] },
     probes: {
       issue: async () => {
@@ -133,8 +132,7 @@ describe('Settings → Webhook Relay', () => {
       source: 'default',
       configError: null,
       status: { kind: 'platform', available: true },
-      local: { publicUrl: null, port: 47901, host: '0.0.0.0' },
-      listener: { mode: 'port', address: null },
+      local: { publicUrl: null },
       platform: { connected: false },
       dependents: { webhookTriggers: 0, integrations: 2 },
     })
@@ -157,21 +155,20 @@ describe('Settings → Webhook Relay', () => {
   })
 
   it('switches to this host receiving webhooks, saving the URL as endpoints will carry it', async () => {
-    const res = await put({ provider: 'local', publicUrl: ' https://hooks.example.test/gamut/ ', port: 9010, host: '127.0.0.1' })
+    const res = await put({ provider: 'local', publicUrl: ' https://hooks.example.test/gamut/ ' })
     expect(res.status).toBe(200)
     expect(await res.json()).toMatchObject({
       provider: 'local',
       source: 'settings',
       status: { kind: 'local', available: true, transport: 'direct' },
-      local: { publicUrl: 'https://hooks.example.test/gamut', port: 9010, host: '127.0.0.1' },
-      listener: { mode: 'port', address: { host: '127.0.0.1', port: 9010 } },
+      local: { publicUrl: 'https://hooks.example.test/gamut' },
     })
-    expect((await getSettings()).webhookRelay).toEqual({ provider: 'local', publicUrl: 'https://hooks.example.test/gamut', port: 9010, host: '127.0.0.1' })
+    expect((await getSettings()).webhookRelay).toEqual({ provider: 'local', publicUrl: 'https://hooks.example.test/gamut' })
     expect(trackServerEvent).toHaveBeenCalledWith('webhook_relay_changed', { provider: 'local' })
 
     // Saving the same choice again changes nothing.
     vi.mocked(trackServerEvent).mockClear()
-    expect((await put({ provider: 'local', publicUrl: 'https://hooks.example.test/gamut', port: 9010, host: '127.0.0.1' })).status).toBe(200)
+    expect((await put({ provider: 'local', publicUrl: 'https://hooks.example.test/gamut' })).status).toBe(200)
     expect(trackServerEvent).not.toHaveBeenCalled()
   })
 
@@ -185,12 +182,9 @@ describe('Settings → Webhook Relay', () => {
     })
   })
 
-  it('rejects a failed listener and restores the previous choice', async () => {
-    const listen = vi.spyOn(LocalWebhookRelayService.prototype, 'snapshot')
-    listen.mockReturnValue({ available: false, unavailableReason: 'listener_unavailable', transport: 'idle', lastError: 'Port in use', lastClaimAt: null })
-    const res = await put({ provider: 'local', publicUrl: 'https://hooks.example.test' })
-    expect(res.status).toBe(409)
-    expect(await res.json()).toEqual({ error: 'Port in use' })
+  it('restores the previous choice when the relay can\'t switch', async () => {
+    vi.spyOn(LocalWebhookRelayService.prototype, 'start').mockImplementationOnce(() => { throw new Error('could not start') })
+    expect((await put({ provider: 'local', publicUrl: 'https://hooks.example.test' })).status).toBe(500)
     expect((await settings()).provider).toBe('platform')
     expect((await getSettings()).webhookRelay).toBeUndefined()
   })
@@ -202,7 +196,6 @@ describe('Settings → Webhook Relay', () => {
     const bad = await put({ provider: 'local', publicUrl: 'ftp://hooks.example.test' })
     expect(bad.status).toBe(400)
     expect((await bad.json()).error).toBe('The public URL must be an http(s) URL')
-    expect((await put({ provider: 'local', publicUrl: 'https://h.test', port: 0 })).status).toBe(400)
     expect((await put({ provider: 'local', publicUrl: 'https://h.test', extra: true })).status).toBe(400)
     expect((await getSettings()).webhookRelay).toBeUndefined()
     expect((await settings()).status.kind).toBe('platform')
@@ -228,12 +221,12 @@ describe('Settings → Webhook Relay', () => {
     })
   })
 
-  it('tests the public URL against this host\'s listener', async () => {
+  it('tests whether the public URL reaches this host', async () => {
     expect(await (await app.request('/api/webhook-relay/test', { method: 'POST' })).json()).toMatchObject({ ok: false, reason: 'not_local' })
 
     await put({ provider: 'local', publicUrl: 'https://hooks.example.test' })
     const running = relays.front!.current() as LocalWebhookRelayService
-    // The public URL reaches this listener.
+    // The public URL reaches this host.
     vi.stubGlobal('fetch', async (input: RequestInfo | URL) => running.handleRequest(new Request(String(input))))
     expect(await (await app.request('/api/webhook-relay/test', { method: 'POST' })).json())
       .toMatchObject({ ok: true, url: 'https://hooks.example.test/hooks/_probe' })

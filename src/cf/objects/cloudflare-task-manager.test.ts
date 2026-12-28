@@ -591,6 +591,7 @@ describe('requests that need the live chat connections', () => {
       '/api/agents/support-desk/chat-integrations',
       '/api/home-graph',
       '/api/webhook-relay',
+      '/hooks/whep_00000000-0000-4000-8000-000000000000',
       '/api/x-agent/connections/search',
       '/api/x-agent/chat/send',
       '/api/x-agent/meetings/join',

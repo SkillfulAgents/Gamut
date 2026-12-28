@@ -4,7 +4,6 @@ const REASONS: Record<WebhookRelayUnavailableReason, string> = {
   not_configured: 'this host has no webhook relay',
   stopped: 'the webhook relay is not running',
   platform_disconnected: 'the platform is not connected',
-  listener_unavailable: "this host's webhook listener is not running",
 }
 
 /** "<what> are unavailable: <why>", for tool results and errors. */

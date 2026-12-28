@@ -6,7 +6,7 @@ vi.mock('./objects/cloudflare-task-manager', async (importOriginal) => ({
   serveInTaskManager: (request: Request) => taskManager.serve(request),
 }))
 
-import { deployAuthorized, serveAnthropicSdk, serveAppShell, servedByApi, serveWebhookInTaskManager, withClientAddress, withoutClientAddress } from './index'
+import { deployAuthorized, serveAnthropicSdk, serveAppShell, servedByApi, withClientAddress, withoutClientAddress } from './index'
 
 describe('withClientAddress', () => {
   it("replaces the address a client sent with Cloudflare's", () => {
@@ -84,6 +84,12 @@ describe('servedByApi', () => {
     expect(servedByApi('/')).toBe(false)
   })
 
+  it('sends webhooks to the API, which hands them to the relay', () => {
+    expect(servedByApi('/hooks/whep_00000000-0000-4000-8000-000000000000')).toBe(true)
+    expect(servedByApi('/hooks')).toBe(false)
+    expect(servedByApi('/webhooks/x')).toBe(false)
+  })
+
   it('sends the MCP server and the documents its clients read before sign-in to the API', () => {
     expect(servedByApi('/mcp')).toBe(true)
     expect(servedByApi('/.well-known/oauth-protected-resource/mcp')).toBe(true)
@@ -91,26 +97,6 @@ describe('servedByApi', () => {
     // The UI's own pages whose paths only look alike.
     expect(servedByApi('/mcp-server')).toBe(false)
     expect(servedByApi('/settings/mcp-server')).toBe(false)
-  })
-})
-
-describe('serveWebhookInTaskManager', () => {
-  const env = {} as Parameters<typeof serveWebhookInTaskManager>[1]
-
-  it('delivers a webhook where the relay runs, with the sender\'s address as Cloudflare saw it', async () => {
-    taskManager.serve.mockImplementation(async (request) => Response.json({ ok: true, from: request.headers.get('x-forwarded-for') }))
-    const response = await serveWebhookInTaskManager(new Request('https://org.example.com/hooks/whep_x', {
-      method: 'POST', headers: { 'cf-connecting-ip': '203.0.113.7', 'x-forwarded-for': 'spoofed' }, body: '{}',
-    }), env)
-    expect(await response.json()).toEqual({ ok: true, from: '203.0.113.7' })
-  })
-
-  it('asks the sender to retry when the task manager can\'t be reached', async () => {
-    taskManager.serve.mockRejectedValue(new Error('Durable Object reset because its code was updated'))
-    vi.spyOn(console, 'error').mockImplementation(() => {})
-    const response = await serveWebhookInTaskManager(new Request('https://org.example.com/hooks/whep_x', { method: 'POST', body: '{}' }), env)
-    expect(response.status).toBe(503)
-    expect(response.headers.get('retry-after')).toBe('60')
   })
 })
 
@@ -187,6 +173,7 @@ describe('the server facts of a Worker', () => {
       canFindHostApps: false,
       canRunHostGit: false,
       canRunVoiceModels: false,
+      canFetchOwnAddress: false,
     })
     expect(getServerFacts().capabilities).toEqual(getServerCapabilities())
   })

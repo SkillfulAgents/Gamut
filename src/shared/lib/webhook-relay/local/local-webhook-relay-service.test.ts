@@ -9,8 +9,6 @@ import { WebhookEndpointError, WebhookRelayUnavailableError, isEndpointLimitErro
 import type { RelayAcceptResult, RelayConsumer, RelayEvent, WebhookRelaySnapshot } from '../types'
 import type { LocalWebhookEndpoint } from './endpoint-schema'
 import type { LocalEndpointStore } from './endpoint-store'
-import type { ListenForWebhooks, ListenOptions } from './listener'
-import { listenForWebhooks } from './listener'
 import { LocalWebhookRelayService, type LocalWebhookRelayDeps, type LocalWebhookRelayOptions } from './local-webhook-relay-service'
 import { probePublicUrl, type UrlProbes } from './probe'
 
@@ -43,21 +41,6 @@ function memoryStore(): LocalEndpointStore & { records: Map<string, LocalWebhook
   }
 }
 
-/** Captures the listener's request handler instead of opening a port; `fail` makes the next opens throw. */
-function fakeListen() {
-  const state = { handle: null as ListenOptions['handle'] | null, opens: 0, closes: 0, fail: 0 }
-  const listen: ListenForWebhooks = async (options) => {
-    state.opens++
-    if (state.fail > 0) {
-      state.fail--
-      throw new Error('listen EADDRINUSE: address already in use 0.0.0.0:47892')
-    }
-    state.handle = options.handle
-    return { host: options.host, port: options.port, close: async () => { state.closes++ } }
-  }
-  return { state, listen }
-}
-
 const noTeamsKeys: TeamsSigningKeys = { getKey: async () => { throw new Error('no keys') }, endorsementsOf: () => [] }
 
 /** One-time codes in memory, as AppState keeps them for the deployment. */
@@ -76,17 +59,15 @@ function memoryProbes(): UrlProbes & { issued: Set<string> } {
 }
 
 let store: ReturnType<typeof memoryStore>
-let listener: ReturnType<typeof fakeListen>
 let admitted: boolean
 let probes: ReturnType<typeof memoryProbes>
 let relay: LocalWebhookRelayService
 
 function createRelay(options: LocalWebhookRelayOptions = {}, overrides: Partial<LocalWebhookRelayDeps> = {}) {
   relay = new LocalWebhookRelayService(
-    { publicUrl: PUBLIC_URL, port: 47892, host: '0.0.0.0' },
+    { publicUrl: PUBLIC_URL },
     {
       store,
-      inbound: { mode: 'port', listen: listener.listen },
       teamsKeys: noTeamsKeys,
       probes,
       admit: async () => admitted,
@@ -122,8 +103,8 @@ function offered(c: { accept: ReturnType<typeof vi.fn> }): RelayEvent[] {
   return c.accept.mock.calls.flatMap(([events]) => events as RelayEvent[])
 }
 
-function post(endpointId: string, body: unknown, headers: Record<string, string> = {}, path = `/gamut/hooks/${endpointId}`): Promise<Response> {
-  return relay.handleRequest(new Request(`http://127.0.0.1:47892${path}`, {
+function post(endpointId: string, body: unknown, headers: Record<string, string> = {}, path = `/hooks/${endpointId}`): Promise<Response> {
+  return relay.handleRequest(new Request(`http://127.0.0.1:47891${path}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', ...headers },
     body: typeof body === 'string' ? body : JSON.stringify(body),
@@ -148,7 +129,6 @@ beforeEach(() => {
   vi.useFakeTimers()
   vi.setSystemTime(new Date('2026-12-04T12:00:00.000Z'))
   store = memoryStore()
-  listener = fakeListen()
   admitted = true
   probes = memoryProbes()
   vi.spyOn(console, 'log').mockImplementation(() => {})
@@ -167,60 +147,23 @@ afterEach(async () => {
 
 describe('LocalWebhookRelayService', () => {
   describe('status and lifecycle', () => {
-    it('is stopped until started, then receives directly once its listener is open', async () => {
-      createRelay()
+    it('is stopped until started, then receives directly until stopped', async () => {
+      const changes: Array<WebhookRelaySnapshot['unavailableReason']> = []
+      createRelay().onChange((snapshot) => changes.push(snapshot.unavailableReason))
       expect(relay.kind).toBe('local')
       expect(relay.receivesComposioTriggers).toBe(false)
       expect(relay.snapshot()).toMatchObject({ available: false, unavailableReason: 'stopped', transport: 'idle' })
-      await relay.start()
+      relay.start()
       expect(relay.snapshot()).toEqual({ available: true, unavailableReason: null, transport: 'direct', lastClaimAt: null, lastError: null })
-      expect(listener.state.opens).toBe(1)
+      relay.stop()
+      expect(changes).toEqual([null, 'stopped'])
     })
 
-    it('reports its listener down when the port cannot be opened, and keeps trying until it opens', async () => {
-      listener.state.fail = 2
-      const changes: WebhookRelaySnapshot[] = []
-      createRelay({ listenRetryDelaysMs: [5_000, 30_000] })
-      relay.onChange((snapshot) => changes.push(snapshot))
-      await relay.start()
-      expect(relay.snapshot()).toMatchObject({ available: false, unavailableReason: 'listener_unavailable', transport: 'idle' })
-      expect(relay.snapshot().lastError).toContain('EADDRINUSE')
-
-      await vi.advanceTimersByTimeAsync(5_000)
-      expect(listener.state.opens).toBe(2)
-      expect(relay.snapshot().available).toBe(false)
-      await vi.advanceTimersByTimeAsync(30_000)
-      expect(listener.state.opens).toBe(3)
-      expect(relay.snapshot()).toMatchObject({ available: true, transport: 'direct', lastError: null })
-      expect(changes.map((snapshot) => snapshot.unavailableReason)).toEqual(['listener_unavailable', null])
-    })
-
-    it('never fails its start (the relay is critical to boot) when it cannot listen', async () => {
-      listener.state.fail = 1
-      await expect(startRelay()).resolves.toBeDefined()
-    })
-
-    it('closes its listener and stops trying to open one on stop', async () => {
-      listener.state.fail = 1
-      await startRelay({ listenRetryDelaysMs: [5_000] })
-      await relay.stop()
-      await vi.advanceTimersByTimeAsync(60_000)
-      expect(listener.state.opens).toBe(1)
-      expect(relay.snapshot().unavailableReason).toBe('stopped')
-
-      await relay.start()
-      expect(relay.snapshot().available).toBe(true)
-      await relay.stop()
-      expect(listener.state.closes).toBe(1)
-    })
-
-    it('answers its health check and 404s anything that is not a hook', async () => {
+    it('404s anything that is not a hook', async () => {
       await startRelay()
-      const health = await relay.handleRequest(new Request('http://127.0.0.1/healthz'))
-      expect(health.status).toBe(200)
-      expect(await health.json()).toEqual({ ok: true, service: 'gamut-webhook-relay' })
-      expect((await relay.handleRequest(new Request('http://127.0.0.1/api/agents'))).status).toBe(404)
-      expect((await relay.handleRequest(new Request('http://127.0.0.1/gamut/hooks/'))).status).toBe(404)
+      for (const path of ['/', '/hooks', '/api/agents', '/other/hooks/whep_x', '/hooks/', '/hooks/../api/agents']) {
+        expect((await relay.handleRequest(new Request(`http://127.0.0.1${path}`))).status, path).toBe(404)
+      }
     })
   })
 
@@ -285,12 +228,9 @@ describe('LocalWebhookRelayService', () => {
       await expect(relay.disableEndpoint('local', 'whep_00000000-0000-4000-8000-000000000000')).rejects.toMatchObject({ statusCode: 404 })
     })
 
-    it('refuses to mint while it cannot receive, but takes an endpoint down whenever asked', async () => {
+    it('refuses to mint while it does not run, but takes an endpoint down whenever asked', async () => {
       createRelay()
       await expect(relay.createEndpoint('local', { name: 'a' })).rejects.toEqual(new WebhookRelayUnavailableError('stopped'))
-      listener.state.fail = 1
-      await relay.start()
-      await expect(relay.createEndpoint('local', { name: 'a' })).rejects.toEqual(new WebhookRelayUnavailableError('listener_unavailable'))
       await expect(relay.listEndpointEvents('local', 'whep_x')).rejects.toBeInstanceOf(WebhookRelayUnavailableError)
       store.records.set('whep_00000000-0000-4000-8000-000000000001', {
         id: 'whep_00000000-0000-4000-8000-000000000001', scope: 'local', name: 'a', status: 'active', verification: null,
@@ -320,18 +260,6 @@ describe('LocalWebhookRelayService', () => {
         content_type: 'application/json', received_at: '2026-12-04T12:00:00.000Z',
       })
       expect(relay.snapshot().lastClaimAt).toBe('2026-12-04T12:00:00.000Z')
-    })
-
-    it('accepts a delivery whether or not the proxy in front strips the public URL\'s path', async () => {
-      await startRelay()
-      const { id } = await relay.createEndpoint('local', { name: 'a' })
-      const c = consumer([id])
-      relay.register(c)
-      expect((await post(id, { n: 1 }, {}, `/hooks/${id}`)).status).toBe(200)
-      expect((await post(id, { n: 2 }, {}, `/gamut/hooks/${id}`)).status).toBe(200)
-      expect((await post(id, { n: 3 }, {}, `/other/hooks/${id}`)).status).toBe(404)
-      await settle()
-      expect(offered(c)).toHaveLength(2)
     })
 
     it('rejects a bad signature with 401 and delivers nothing', async () => {
@@ -549,24 +477,24 @@ describe('LocalWebhookRelayService', () => {
   })
 
   describe('public URL check', () => {
-    /** A fetch that reaches this relay's listener, as the public URL would. */
-    const throughListener: typeof fetch = async (input) => relay.handleRequest(new Request(String(input)))
+    /** A fetch that reaches this relay, as the public URL would once a proxy strips its path. */
+    const throughProxy: typeof fetch = async (input) => relay.handleRequest(new Request(String(input).replace(PUBLIC_URL, 'http://127.0.0.1')))
 
-    it('passes when the URL reaches this listener, which recognizes each code once', async () => {
+    it('passes when the URL reaches this host, which recognizes each code once', async () => {
       await startRelay()
-      const result = await relay.testPublicUrl(throughListener)
+      const result = await relay.testPublicUrl(throughProxy)
       expect(result).toMatchObject({ ok: true, url: `${PUBLIC_URL}/hooks/_probe` })
       const replay = await relay.handleRequest(new Request(`http://127.0.0.1/hooks/_probe?nonce=nonce-1`))
       expect(await replay.json()).toEqual({ ok: true, service: 'gamut-webhook-relay', probe: 'unknown' })
       expect(replay.headers.get('cache-control')).toBe('no-store')
     })
 
-    it('answers the probe under the public URL\'s path too, and only to GET', async () => {
+    it('answers the probe only to GET', async () => {
       await startRelay()
       const nonce = await probes.issue()
-      const post = await relay.handleRequest(new Request(`http://127.0.0.1/gamut/hooks/_probe?nonce=${nonce}`, { method: 'POST', body: '{}' }))
-      expect(post.status).toBe(404)
-      const get = await relay.handleRequest(new Request(`http://127.0.0.1/gamut/hooks/_probe?nonce=${nonce}`))
+      const posted = await relay.handleRequest(new Request(`http://127.0.0.1/hooks/_probe?nonce=${nonce}`, { method: 'POST', body: '{}' }))
+      expect(posted.status).toBe(404)
+      const get = await relay.handleRequest(new Request(`http://127.0.0.1/hooks/_probe?nonce=${nonce}`))
       expect(await get.json()).toMatchObject({ probe: 'recognized' })
     })
 
@@ -586,13 +514,6 @@ describe('LocalWebhookRelayService', () => {
       expect(await relay.testPublicUrl(slow)).toMatchObject({ ok: false, reason: 'timeout' })
     })
 
-    it('says the listener is down instead of fetching anything', async () => {
-      listener.state.fail = 1
-      await startRelay()
-      const fetchSpy = vi.fn<typeof fetch>()
-      expect(await relay.testPublicUrl(fetchSpy)).toMatchObject({ ok: false, reason: 'listener_down', detail: expect.stringContaining('EADDRINUSE') })
-      expect(fetchSpy).not.toHaveBeenCalled()
-    })
   })
 
   describe('inspection', () => {
@@ -619,50 +540,5 @@ describe('LocalWebhookRelayService', () => {
       expect(store.records.get(id)?.filterExp).toBeNull()
       await expect(relay.testEndpointFilter('local', id, 'body.a +')).rejects.toMatchObject({ statusCode: 400 })
     })
-  })
-})
-
-describe('LocalWebhookRelayService over a real listener', () => {
-  beforeEach(() => {
-    vi.useRealTimers()
-  })
-
-  it('receives over HTTP on its own port and closes it on stop', async () => {
-    relay = new LocalWebhookRelayService(
-      { publicUrl: 'https://hooks.example.test', port: 0, host: '127.0.0.1' },
-      { store, inbound: { mode: 'port', listen: listenForWebhooks }, teamsKeys: noTeamsKeys, probes, admit: async () => true, detach: (fn) => fn() },
-    )
-    registerTasks(relay)
-    await relay.start()
-    const port = relay.listenerAddress()!.port
-    expect(port).toBeGreaterThan(0)
-
-    const { id } = await relay.createEndpoint('local', { name: 'github', verification: githubProfile })
-    const received: RelayEvent[] = []
-    relay.register({ id: 'c', scope: 'local', endpointIds: [id], accept: async (events) => {
-      received.push(...events)
-      return 'accepted'
-    } })
-
-    const body = JSON.stringify({ ref: 'refs/heads/main', zen: 'Keep it logically awesome.' })
-    const signature = `sha256=${createHmac('sha256', GITHUB_SECRET).update(body).digest('hex')}`
-    const ok = await fetch(`http://127.0.0.1:${port}/hooks/${id}`, {
-      method: 'POST', headers: { 'content-type': 'application/json', 'x-hub-signature-256': signature, 'x-github-event': 'push' }, body,
-    })
-    expect(ok.status).toBe(200)
-    const bad = await fetch(`http://127.0.0.1:${port}/hooks/${id}`, {
-      method: 'POST', headers: { 'content-type': 'application/json', 'x-hub-signature-256': 'sha256=00' }, body,
-    })
-    expect(bad.status).toBe(401)
-
-    // The public URL check, over real HTTP: the listener recognizes the code this relay issued.
-    expect(await probePublicUrl(`http://127.0.0.1:${port}`, probes)).toMatchObject({ ok: true, url: `http://127.0.0.1:${port}/hooks/_probe` })
-
-    await vi.waitFor(() => expect(received).toHaveLength(1))
-    expect(received[0].payload).toMatchObject({ verified: true, headers: { 'x-github-event': 'push' }, url: `https://hooks.example.test/hooks/${id}` })
-
-    await relay.stop()
-    expect(relay.listenerAddress()).toBeNull()
-    await expect(fetch(`http://127.0.0.1:${port}/healthz`)).rejects.toThrow()
   })
 })
