@@ -27,7 +27,8 @@
     "download:agent-image": "tsx scripts/fetch-agent-image.ts build/agent-image",
     "build:mediaremote-adapter": "bash scripts/build-mediaremote-adapter.sh",
     "build:spotlight-bridge": "bash scripts/build-spotlight-bridge.sh",
-    "dist:mac": "PLATFORM_PROXY_URL=${PLATFORM_PROXY_URL:-https://platformproxy.gamutagents.com} concurrently --kill-others-on-fail --timings npm:download:lima npm:download:agent-image npm:build:mediaremote-adapter npm:build:spotlight-bridge npm:build:electron && electron-builder --mac --publish never",
+    "build:live-activity": "bash scripts/build-live-activity.sh",
+    "dist:mac": "PLATFORM_PROXY_URL=${PLATFORM_PROXY_URL:-https://platformproxy.gamutagents.com} concurrently --kill-others-on-fail --timings npm:download:lima npm:download:agent-image npm:build:mediaremote-adapter npm:build:spotlight-bridge npm:build:live-activity npm:build:electron && electron-builder --mac --publish never",
     "dist:mas": "PLATFORM_PROXY_URL=${PLATFORM_PROXY_URL:-https://platformproxy.gamutagents.com} AGENT_IMAGE_REQUIRED=${AGENT_IMAGE_REQUIRED:-true} concurrently --kill-others-on-fail --timings npm:download:lima:mas npm:download:agent-image npm:build:spotlight-bridge npm:build:electron && electron-builder --config electron-builder.mas.cjs --mac mas --publish never",
     "dist:mas-dev": "PLATFORM_PROXY_URL=${PLATFORM_PROXY_URL:-https://platformproxy.gamutagents.com} concurrently --kill-others-on-fail --timings npm:download:lima:mas npm:download:agent-image npm:build:spotlight-bridge npm:build:electron && electron-builder --config electron-builder.mas.cjs --mac mas-dev --publish never",
     "dist:win": "npm run download:wsl-rootfs && npm run build:electron && electron-builder --win --publish never",
@@ -357,6 +358,13 @@
           "to": "web-auth-bridge"
         },
         {
+          "from": "build/live-activity",
+          "to": "live-activity",
+          "filter": [
+            "libLiveActivityBridge.dylib"
+          ]
+        },
+        {
           "from": "build/agent-image",
           "to": "agent-image",
           "filter": [
@@ -402,11 +410,19 @@
               "public.content"
             ]
           }
-        ]
+        ],
+        "NSSupportsLiveActivities": true
       },
       "files": [
         "!node_modules/better-sqlite3/prebuilds/{linux,linuxmusl,win32}-*"
-      ]
+      ],
+      "extraFiles": [
+        {
+          "from": "build/live-activity/GamutLiveActivity.appex",
+          "to": "PlugIns/GamutLiveActivity.appex"
+        }
+      ],
+      "sign": "./scripts/electron-builder/sign-mac.cjs"
     },
     "win": {
       "target": [

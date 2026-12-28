@@ -7,6 +7,7 @@ import { startCloudBootPrefetch } from '@shared/lib/services/cloud-boot-prefetch
 import { closeQuickDispatchWindow } from './quick-dispatch-window'
 import { closeAllDashboardWindows } from './dashboard-window'
 import { agentStatusSource } from './agent-status-source'
+import { liveActivityTargetSwitched } from './live-activity'
 
 /**
  * Main-process side of "which Superagent is this app driving?".
@@ -78,4 +79,6 @@ export async function applyPreferredApiTarget(target: unknown): Promise<void> {
   // on screen until its next poll, or for as long as the window that pushed
   // them takes to reload. Drop that list and ask the new target now.
   agentStatusSource.targetSwitched()
+  // The menu bar Live Activity's rows link to the previous Superagent's agents.
+  liveActivityTargetSwitched()
 }

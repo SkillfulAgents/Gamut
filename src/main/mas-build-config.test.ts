@@ -10,6 +10,8 @@ interface MasConfig {
   protocols: { schemes: string[] }[]
   mac: {
     extraResources: Resource[]
+    extraFiles?: Resource[]
+    sign?: string
     files: string[]
     extendInfo: Record<string, unknown>
     bundleShortVersion: string
@@ -29,7 +31,7 @@ function loadConfig(env: Record<string, string | undefined> = {}): MasConfig {
 const regular = require('../../package.json') as {
   version: string
   scripts: Record<string, string>
-  build: { appId: string; files: string[]; mac: { extraResources: Resource[]; extendInfo: Record<string, unknown> } }
+  build: { appId: string; files: string[]; mac: { extraResources: Resource[]; extraFiles: Resource[]; sign: string; extendInfo: Record<string, unknown> } }
 }
 
 afterEach(() => {
@@ -37,8 +39,8 @@ afterEach(() => {
 })
 
 describe('the Mac App Store build config', () => {
-  it('ships what the regular build does, minus the private-framework music adapter, Spotlight and computer use', () => {
-    const leftOut = ['mediaremote-adapter', 'spotlight-bridge', 'agent-desktop/agent-desktop', 'agent-desktop/agent-desktop-macos-helper']
+  it('ships what the regular build does, minus the private-framework music adapter, Spotlight, the Live Activity and computer use', () => {
+    const leftOut = ['mediaremote-adapter', 'spotlight-bridge', 'live-activity', 'agent-desktop/agent-desktop', 'agent-desktop/agent-desktop-macos-helper']
     const shipped = loadConfig().mac.extraResources.map((resource) => resource.to)
     for (const to of leftOut) expect(shipped).not.toContain(to)
     // The Store build signs in through this bridge (App Review guideline 4).
@@ -46,6 +48,16 @@ describe('the Mac App Store build config', () => {
     expect(shipped).toEqual(
       regular.build.mac.extraResources.map((resource) => resource.to).filter((to) => !leftOut.includes(to)),
     )
+  })
+
+  it('leaves out the Live Activity extension, its signing step and its Info.plist key', () => {
+    const { mac } = loadConfig()
+    expect(regular.build.mac.extraFiles.map((file) => file.to)).toEqual(['PlugIns/GamutLiveActivity.appex'])
+    expect(regular.build.mac.sign).toBe('./scripts/electron-builder/sign-mac.cjs')
+    expect(regular.build.mac.extendInfo.NSSupportsLiveActivities).toBe(true)
+    expect(mac).not.toHaveProperty('extraFiles')
+    expect(mac).not.toHaveProperty('sign')
+    expect(mac.extendInfo).not.toHaveProperty('NSSupportsLiveActivities')
   })
 
   it('builds limactl from source for the Store build only', () => {
