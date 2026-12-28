@@ -6,7 +6,7 @@ import type { UseComposerOptionsArgs } from '@renderer/components/messages/compo
 import type { Attachment } from '@renderer/components/messages/attachment-preview'
 import { DraftsProvider, useDraftsStore, type ComposerDraft, type DraftsStore } from '@renderer/context/drafts-context'
 import { captureExcerpt, citationChipFor } from '@renderer/components/messages/citation'
-import { formatChipMarker } from '@renderer/lib/chip-marker'
+import { formatChipMarker } from '@shared/lib/user-message/chip-marker'
 import { parseCitations } from '@shared/lib/utils/citations'
 import { useNewSessionComposer } from './use-new-session-composer'
 

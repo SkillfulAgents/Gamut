@@ -1,10 +1,9 @@
-import type { ChipContext } from '@renderer/lib/chip-marker'
 import { UserMessage } from '@shared/lib/user-message'
 import { expect, it } from 'vitest'
 import { appendAttachedFiles } from '@shared/lib/utils/attached-files'
 import { appendDictationNote } from '@shared/lib/utils/dictation-note'
 import { parseCitations } from '@shared/lib/utils/citations'
-import { formatChipMarker } from '@renderer/lib/chip-marker'
+import { formatChipMarker, type ChipContext } from '@shared/lib/user-message/chip-marker'
 import { chipAt, draftFromAgentText } from './composer-chips'
 import { citationChipFor, locateExcerpt, captureExcerpt } from './citation'
 

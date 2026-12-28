@@ -13,8 +13,8 @@ import {
 } from './markdown-composer-editor'
 import { findPotentialSecrets } from '@renderer/lib/secret-detection'
 import { captureExcerpt, citationChipFor } from '@renderer/components/messages/citation'
-import { formatChipMarker } from '@renderer/lib/chip-marker'
-import { inspectComposerDraft, type ChipContext } from './composer-chips'
+import { formatChipMarker, type ChipContext } from '@shared/lib/user-message/chip-marker'
+import { inspectComposerDraft } from './composer-chips'
 import { secretMarker } from './secret-chip'
 
 function ControlledEditor({ initialValue = '', chipContext }: { initialValue?: string; chipContext?: ChipContext }) {
