@@ -665,6 +665,8 @@ export class ClaudeCodeProcess extends EventEmitter {
   private remoteMcpErrors: Record<string, string> = {};
   /** Questions the user answers later, by tool use: the note their result carries (`pendingNote`). */
   private readonly questionNotes = new Map<string, string>();
+  /** The main conversation's message streaming in now, if any (`trackMessageStream`). */
+  private messageStream: { ended: Promise<void>; end: () => void } | null = null;
   // The in-process (SDK) MCP servers handed to the live query. Kept so a
   // dynamic setMcpServers() call can name the same instances: the SDK leaves
   // an already-registered SDK server untouched, but disconnects any it does
@@ -1540,6 +1542,10 @@ export class ClaudeCodeProcess extends EventEmitter {
             // As an answer it would read "The user answered: Not answered yet".
             const note = pendingNote(answers);
             if (note !== null) {
+              // The host frees the question at once, often while the model still writes
+              // its next call. The CLI pauses the turn on an ended question, and skips
+              // a call that arrives after it: hold this one until the message is whole.
+              await this.messageStreamed(options.signal);
               this.questionNotes.set(requestId, note);
               return { behavior: 'allow' as const, updatedInput: { questions, answers: {} } };
             }
@@ -2016,6 +2022,7 @@ export class ClaudeCodeProcess extends EventEmitter {
           console.log(`[Session ${this.sessionId}] Query completed`);
         }
 
+        this.trackMessageStream(message);
         this.trackForLateJoinReplay(message);
         this.emit('message', message);
         const contextChange = contextUsageChange(message);
@@ -2074,9 +2081,34 @@ export class ClaudeCodeProcess extends EventEmitter {
         this.isReady = false;
         // The query's state ended with it: a late joiner must not hear its turn still runs.
         this.lastSessionState = null;
+        this.endMessageStream();
       }
       this.emit('exit', 0);
     }
+  }
+
+  private trackMessageStream(message: SDKMessage): void {
+    // A result ends whatever was streaming: an API error can cut a message short.
+    if (message.type === 'result') return this.endMessageStream();
+    if (message.type !== 'stream_event' || message.parent_tool_use_id) return;
+    if (message.event.type === 'message_stop') return this.endMessageStream();
+    if (message.event.type !== 'message_start') return;
+    this.endMessageStream();
+    let end = () => {};
+    const ended = new Promise<void>((resolve) => { end = resolve; });
+    this.messageStream = { ended, end };
+  }
+
+  private endMessageStream(): void {
+    this.messageStream?.end();
+    this.messageStream = null;
+  }
+
+  /** Resolves once the message streaming in now, if any, is whole, or the call that waits is aborted. */
+  private async messageStreamed(signal: AbortSignal): Promise<void> {
+    if (!this.messageStream || signal.aborted) return;
+    const aborted = new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve(), { once: true }));
+    await Promise.race([this.messageStream.ended, aborted]);
   }
 
   /** Rebuilds the menu without the unsupported built-ins; returns its runnable names. */

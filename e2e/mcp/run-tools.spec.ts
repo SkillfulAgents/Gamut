@@ -180,13 +180,14 @@ test.describe('sessions waiting on a person', () => {
       expect(answered.session_id).toBe(asked.session_id)
       expect(answered.status).toBe('completed')
       const messages = await api<Array<{ type: string; content?: unknown }>>(`/api/agents/${runner.slug}/sessions/${asked.session_id}/messages`)
-      expect(JSON.stringify(messages)).toContain('User provided input')
+      // The agent did not wait for it: the answer reached it as a message of its own.
+      expect(JSON.stringify(messages)).toContain('The user answered your question')
     } finally {
       await mcp.close()
     }
   })
 
-  test('another kind of request: pending_request with a link that opens the session in Gamut; a prompt is not delivered', async ({ page }) => {
+  test('another kind of request: pending_request with a link that opens the session in Gamut; a prompt reaches the agent, and the request stays open', async ({ page }) => {
     test.setTimeout(90_000)
     const mcp = await client('v1')
     try {
@@ -197,16 +198,16 @@ test.describe('sessions waiting on a person', () => {
       expect(asked.pending_request.open_in_gamut_url).toBe(`${baseUrl()}/agents/${runner.slug}/sessions/${asked.session_id}`)
       expect(asked.note).toMatch(/open_in_gamut_url/)
 
-      const before = (await api<unknown[]>(`/api/agents/${runner.slug}/sessions/${asked.session_id}/messages`)).length
-      const notDelivered = resultJson(await mcp.callTool('invoke_agent', { agent: runner.displaySlug, session_id: asked.session_id, prompt: 'here you go' }))
-      expect(notDelivered.status).toBe('awaiting_input')
-      expect(notDelivered.note).toMatch(/NOT delivered/)
-      expect((await api<unknown[]>(`/api/agents/${runner.slug}/sessions/${asked.session_id}/messages`)).length).toBe(before)
+      const next = resultJson(await mcp.callTool('invoke_agent', { agent: runner.displaySlug, session_id: asked.session_id, prompt: 'carry on without it' }))
+      expect(next).toMatchObject({ status: 'awaiting_input', pending_request: { kind: 'secret' } })
+      expect(next.note).not.toMatch(/NOT delivered/)
+      const messages = await api<unknown[]>(`/api/agents/${runner.slug}/sessions/${asked.session_id}/messages`)
+      expect(JSON.stringify(messages)).toContain('carry on without it')
 
       await page.goto(asked.pending_request.open_in_gamut_url)
       await expect(page.getByTestId('session-breadcrumb')).toBeVisible({ timeout: 30_000 })
       await expect(page.getByTestId('inbound-x-agent-breadcrumb')).toBeVisible()
-      await expect(page.getByText('OPENAI_API_KEY').first()).toBeVisible()
+      await expect(page.getByPlaceholder('Paste OPENAI_API_KEY')).toBeVisible()
     } finally {
       await mcp.close()
     }
@@ -225,8 +226,9 @@ test.describe('sessions MCP did not start', () => {
       }
       expect(asked.note).toMatch(/several questions/)
       const again = resultJson(await mcp.callTool('invoke_agent', { agent: runner.displaySlug, session_id: asked.session_id, prompt: 'PostgreSQL' }))
-      expect(again.status).toBe('awaiting_input')
-      expect(again.note).toMatch(/NOT delivered/)
+      // Delivered as a message, never as the card's answer: that stays open for the person.
+      expect(again).toMatchObject({ status: 'awaiting_input', pending_request: { kind: 'question' } })
+      expect(again.note).toMatch(/several questions/)
     } finally {
       await mcp.close()
     }
