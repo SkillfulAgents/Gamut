@@ -9,8 +9,6 @@ export interface References {
 
 export interface SendContext extends ChipContext {
   silent?: boolean
-  /** Includes attachment paths and any suffix. Read lazily when reserving tokens. */
-  authoredText: () => string
 }
 
 /** A format owns one transcript representation. Several kinds can share a
@@ -30,8 +28,6 @@ export interface ChipKind {
   /** Readable clipboard label, defaulting to the chip's presentation string. */
   clipboardText?: (chip: Chip) => string
   toDraft?: (chip: Chip, agentId: (slug: string) => string) => string
-  /** A chip holding user-visible prose must be checked for keys, even when truncated. */
-  literal?: { name: string; text: (chip: Chip) => string }
   opensSilently?: boolean
   isBacked?: (chip: Chip, context: ChipContext) => boolean
 }

@@ -1,7 +1,7 @@
 import { CircleStop } from 'lucide-react'
+import { isInterruptMarkerText } from '@shared/lib/user-message/authorship'
 import type { UserMessageKindSpec, UserMessageRenderProps } from './types'
 
-const INTERRUPT_PREFIX = '[Request interrupted by user'
 const INTERRUPT_FOR_TOOL_USE = '[Request interrupted by user for tool use]'
 
 /**
@@ -32,7 +32,7 @@ export function InterruptMarkerChip({ text, message }: UserMessageRenderProps) {
  */
 export const interruptMarker: UserMessageKindSpec = {
   kind: 'interrupt',
-  match: (text) => text.startsWith(INTERRUPT_PREFIX),
+  match: isInterruptMarkerText,
   hidden: false,
   Render: InterruptMarkerChip,
   chrome: 'bare',

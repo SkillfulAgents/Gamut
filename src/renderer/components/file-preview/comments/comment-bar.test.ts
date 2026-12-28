@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { formatComments } from './comment-bar'
 import type { FileComment } from '@renderer/context/file-preview-context'
 import { appendAttachedFiles } from '@shared/lib/utils/attached-files'
-import { parseUserMessageParts } from '@shared/lib/utils/user-message-parts'
+import { UserMessage } from '@shared/lib/user-message'
 
 describe('formatComments', () => {
   it('formats text selection comments with quoted context', () => {
@@ -173,7 +173,7 @@ describe('formatComments', () => {
       { id: '2', filePath: '/workspace/readme.md', agentSlug: 'test-agent', text: 'second comment', anchor: { kind: 'text', quote: 'plain' } },
     ]
     const feedback = formatComments('/workspace/readme.md', comments)
-    const parts = parseUserMessageParts(appendAttachedFiles(feedback, ['/workspace/uploads/a.png']))
+    const [parts] = UserMessage.fromAgentText(appendAttachedFiles(feedback, ['/workspace/uploads/a.png'])).sends
     expect(parts.text).toBe(feedback)
     expect(parts.attachedFiles).toEqual(['/workspace/uploads/a.png'])
   })

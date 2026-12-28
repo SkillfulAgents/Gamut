@@ -27,18 +27,18 @@ describe('UserMessage', () => {
     expect(message.presentationString).toBe('Ask @Design about @Sam Lee')
     expect(message.attachments).toEqual(['/workspace/uploads/notes.md'])
     expect(message.mountedFolders[0].containerPath).toBe('/mounts/project')
-    expect(message.titleText).toBe(draft.editableText.replace(text, message.presentationString))
+    expect(message.requestText).toBe(draft.editableText.replace(text, message.presentationString))
     expect(message.toDraft(slug => slug.slice(-3))).toBe(draft.editableText)
   })
 
   it('keeps file-only titles and hides dashboard context and its screenshot', () => {
     const attachedFiles = ['/workspace/uploads/shot.png']
     const file = UserMessage.fromDraft('', { attachedFiles }).toAgentText({})
-    expect(UserMessage.fromAgentText(file).titleText).toContain(attachedFiles[0])
+    expect(UserMessage.fromAgentText(file).requestText).toContain(attachedFiles[0])
     const comment = formatUserMessage('Make this blue', { attachedFiles, dashboardContext: '- Dashboard: "Sales"' })
     const message = UserMessage.fromAgentText(comment)
-    expect(message.titleText).toBe('Make this blue')
-    expect(message.presentationString).toBe(message.titleText)
+    expect(message.requestText).toBe('Make this blue')
+    expect(message.presentationString).toBe(message.requestText)
     expect(message.attachments).toEqual(attachedFiles)
   })
 

@@ -493,7 +493,6 @@ export function QuickDispatch() {
             onChange={composer.setMessage}
             onKeyDown={handleKeyDown}
             chipContext={composer.chipContext}
-            potentialSecrets={composer.potentialSecrets}
             // The launcher grows its own inline menus; a picker would open outside the window.
             pickers={false}
             placeholder={computerUseOn

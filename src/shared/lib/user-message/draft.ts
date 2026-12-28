@@ -55,28 +55,20 @@ export class MessageDraft {
     return withAttachments(this.raw, this.options)
   }
 
-  private mapChips(render: (kind: ChipKind, chip: Chip, marker: string, start: number) => string) {
-    return this.raw.replace(CHIP_MARKER, (marker, kind, referent, label, start: number) => {
+  private mapChips(render: (kind: ChipKind, chip: Chip, marker: string) => string) {
+    return this.raw.replace(CHIP_MARKER, (marker, kind, referent, label) => {
       const part = draftPart([marker, kind, referent, label])
-      return part ? render(part.kind, part.chip, marker, start) : marker
+      return part ? render(part.kind, part.chip, marker) : marker
     })
   }
 
   get presentationString() {
-    return this.present()
-  }
-
-  present(onLiteral?: (text: string, name: string, marker: string, start: number) => void) {
-    return this.mapChips((kind, chip, marker, start) => {
-      if (kind.literal) onLiteral?.(kind.literal.text(chip), kind.literal.name, marker, start)
-      return kind.presentationString(chip)
-    })
+    return this.mapChips((kind, chip) => kind.presentationString(chip))
   }
 
   toAgentText(context: ChipContext) {
     const { messageSuffix, silent } = this.options
-    const authoredText = () => this.editableText + (messageSuffix ?? '')
-    const writers = new Map(chipFormats.map(format => [format, format.writer({ ...context, silent, authoredText })]))
+    const writers = new Map(chipFormats.map(format => [format, format.writer({ ...context, silent })]))
     const text = this.mapChips((kind, chip, marker) => {
       if (kind.isBacked?.(chip, context) === false) return marker
       return writers.get(kind.format)!.write(chip)

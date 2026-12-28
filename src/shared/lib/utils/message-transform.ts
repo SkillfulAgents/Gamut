@@ -10,29 +10,13 @@ import type { ProviderErrorPresentation } from '@shared/lib/llm-provider/error-p
 import type { IntegrationMessageDisplay } from '@shared/lib/agent-integrations/message-display-schema'
 import { subagentReport } from './subagent-report'
 import type { ApiAgent, ApiMessageContent, ApiOutboundChatMessage, ApiToolCall } from '@shared/lib/types/api'
+import { messageTextContent, parseCommandMessage } from './message-content'
 import { outboundChatBody } from './outbound-chat-message'
 import { makeThinkingBlockId } from '@shared/lib/utils/thinking-block-id'
 import { isSyntheticPlaceholderMessage } from '@shared/lib/utils/synthetic-message'
 import { parseMonitorNotification, type MonitorNotification } from '@shared/lib/utils/monitor-notifications'
 import { unansweredNotesFrom, unansweredQuestionsFrom, type UnansweredReason } from '@shared/lib/tools/types'
 import type { PersonColor } from '@shared/lib/person-color'
-
-// The SDK keeps queued sends as separate text blocks in one turn. Preserve
-// those boundaries without duplicating the transcript on the wire.
-export function messageTextContent(entry: JsonlMessageEntry): ApiMessageContent {
-  const { content } = entry.message
-  if (typeof content === 'string') return { text: content }
-  const result: ApiMessageContent = { text: '' }
-  const merged = entry.type === 'user' && entry.mergedSendUuids?.length
-  if (Array.isArray(content)) {
-    for (const block of content) {
-      if (block.type !== 'text' || typeof block.text !== 'string' || !block.text) continue
-      if (merged && result.text) (result.sendOffsets ??= []).push(result.text.length)
-      result.text += block.text
-    }
-  }
-  return result
-}
 
 export interface TransformedThinkingBlock {
   /** Stable live↔persisted identity when the SDK message id is available. */
@@ -157,48 +141,6 @@ export type TransformedItem =
   | TransformedInformational
   | TransformedMonitorEvent
   | ApiOutboundChatMessage
-
-/**
- * Parse a user message that may contain SDK-injected slash command XML tags.
- *
- * Claude Code SDK injects slash commands as user messages with XML markup:
- * - Command invocation: `<command-name>X</command-name>` optionally with `<command-args>Y</command-args>`
- * - Command output: `<local-command-stdout>...</local-command-stdout>`
- */
-type ParsedCommand =
-  | { type: 'slash-command'; name: string; args?: string }
-  | { type: 'command-output'; content: string }
-
-export function parseCommandMessage(text: string): ParsedCommand | null {
-  const trimmed = text.trim()
-
-  // Match <local-command-stdout>...</local-command-stdout>
-  const stdoutMatch = trimmed.match(/^<local-command-stdout>([\s\S]*)<\/local-command-stdout>$/)
-  if (stdoutMatch) {
-    return { type: 'command-output', content: stdoutMatch[1] }
-  }
-
-  // Match command invocations — tags can appear in any order:
-  // <command-name>, <command-message>, <command-args>
-  // Only <command-name> is required; the others are optional.
-  const nameMatch = trimmed.match(/<command-name>\/?([^<]+)<\/command-name>/)
-  if (!nameMatch) return null
-
-  // Verify the entire text is only these XML tags (no other content)
-  const stripped = trimmed
-    .replace(/<command-name>[^<]*<\/command-name>/g, '')
-    .replace(/<command-message>[^<]*<\/command-message>/g, '')
-    .replace(/<command-args>[\s\S]*?<\/command-args>/g, '')
-    .trim()
-  if (stripped !== '') return null
-
-  const argsMatch = trimmed.match(/<command-args>([\s\S]*?)<\/command-args>/)
-  return {
-    type: 'slash-command',
-    name: nameMatch[1],
-    args: argsMatch?.[1]?.trim() || undefined,
-  }
-}
 
 /**
  * Check if a user message only contains tool results (not a real user message)
@@ -699,17 +641,11 @@ export function transformMessages(entries: (JsonlMessageEntry | JsonlSystemEntry
     }
 
     // Transform SDK-injected slash command messages
-    if (entry.type === 'user' && body.text && !body.sendOffsets) {
-      const parsed = parseCommandMessage(body.text)
-      if (parsed) {
-        if (parsed.type === 'slash-command') {
-          body.text = parsed.args ? `/${parsed.name} ${parsed.args}` : `/${parsed.name}`
-        } else if (parsed.type === 'command-output') {
-          // Flip to assistant so output renders as an agent response
-          messageType = 'assistant'
-          body.text = parsed.content
-        }
-      }
+    const command = entry.type === 'user' ? parseCommandMessage(body) : null
+    if (command) {
+      body.text = command.text
+      // Flip to assistant so output renders as an agent response
+      if (command.type === 'command-output') messageType = 'assistant'
     }
 
     const afterBackgroundWake = wokenByBackgroundTask && messageType === 'assistant'

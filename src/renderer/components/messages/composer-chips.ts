@@ -3,7 +3,7 @@ import type { DOMOutputSpec } from 'prosemirror-model'
 import type { QueryClient } from '@tanstack/react-query'
 import { CHIP_MARKER, type Chip, type ChipContext } from '@renderer/lib/chip-marker'
 import { UserMessage } from '@shared/lib/user-message'
-import { chipAt, draftPart, type DraftOptions } from '@shared/lib/user-message/draft'
+import { chipAt, draftPart } from '@shared/lib/user-message/draft'
 import { chipKinds } from '@shared/lib/user-message/registry'
 import { findPotentialSecrets } from '@renderer/lib/secret-detection'
 import { chipViews } from './chip-views'
@@ -48,8 +48,6 @@ export interface ComposerChipKind {
   /** The editor draws Content into the data-chip-content element. */
   render: (chip: Chip) => DOMOutputSpec
   Content?: ComponentType<{ chip: Chip; context: ChipContext }>
-  /** Opt into keyboard selection and activation with Enter. */
-  activate?: (element: HTMLElement) => void
   /** The chip's right-click menu, built on `ChipMenuAt`. Omitted, the browser's own. */
   Menu?: ComponentType<ChipMenuProps>
   /**
@@ -104,16 +102,9 @@ export function isChipBacked(chip: Chip, context: ChipContext): boolean {
   return chipKinds.get(chip.kind)?.isBacked?.(chip, context) ?? true
 }
 
+/** What a draft says without its markers, and the keys that may be typed into it. */
 export function inspectComposerDraft(text: string) {
-  const potentialSecrets = findPotentialSecrets(text)
-  const plainText = UserMessage.fromDraft(text).present((excerpt, name, marker, start) => {
-    for (const match of findPotentialSecrets(excerpt, { literal: true })) {
-      const end = start + marker.length
-      potentialSecrets.push({ id: start + ':' + end + ':' + match.start, start, end, value: match.value, chip: { marker, name } })
-    }
-  })
-  potentialSecrets.sort((a, b) => a.start - b.start)
-  return { plainText, potentialSecrets }
+  return { plainText: UserMessage.fromDraft(text).presentationString, potentialSecrets: findPotentialSecrets(text) }
 }
 
 /** The registered chips in a draft, in order. */
@@ -142,10 +133,6 @@ export async function checkBeforeSend(text: string, send: ChipSend): Promise<Chi
     if (!context) return null
   }
   return context
-}
-
-export function chipsToAgentText(text: string, context: ChipContext, options?: DraftOptions) {
-  return UserMessage.fromDraft(text, options).toAgentText(context)
 }
 
 export { escapeRegExp } from '@shared/lib/user-message/inline-parts'

@@ -18,7 +18,7 @@ import { VoiceBars } from '@renderer/components/messages/voice-bars'
 import { cn } from '@shared/lib/utils'
 import { avatarSource } from '@renderer/components/agents/agent-avatar/avatar-source'
 import type { AgentAvatar } from '@shared/lib/types/agent-avatar'
-import { boundVoiceHistoryTransport } from '@shared/lib/voice/voice-history-transport'
+import { voiceHistoryOf } from '@shared/lib/voice/voice-history-transport'
 import type { PublicMeeting } from '@shared/lib/meeting-integrations/schemas'
 import type { DotOrbState } from '@renderer/lib/voice/orb/dot-orb'
 
@@ -103,11 +103,7 @@ function Participant({ agentSlug, agentAvatar, sessionId, meeting, token }: Part
   const send = useSendMessage({ quiet: true })
   const [sendError, setSendError] = useState<string | null>(null)
   // Startup context for the voice model: the brief and anything the agent has said since.
-  const history = useMemo(() => boundVoiceHistoryTransport((messages ?? []).flatMap(message =>
-    (message.type === 'user' || message.type === 'assistant') && message.content.text.trim()
-      ? [{ role: message.type, content: message.content.text }]
-      : [],
-  )), [messages])
+  const history = useMemo(() => voiceHistoryOf(messages ?? []), [messages])
   const image = useMemo(() => latestDeliveredImage(messages ?? [], agentSlug), [messages, agentSlug])
   const voice = useVoiceMode({
     sessionId,
