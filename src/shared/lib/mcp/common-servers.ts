@@ -985,6 +985,19 @@ export const COMMON_MCP_SERVERS: CommonMcpServer[] = [
     category: 'Communication',
   },
   {
+    slug: 'roam',
+    displayName: 'Roam Virtual Office',
+    description: 'Chat, meetings, transcripts, recordings, and calendar from your virtual office',
+    url: 'https://api.ro.am/mcp',
+    authType: 'oauth',
+    category: 'Communication',
+    setup: {
+      steps: [
+        'By default a Roam admin approves a new connection before its tools return data.',
+      ],
+    },
+  },
+  {
     slug: 'mailersend',
     displayName: 'MailerSend',
     description: 'Transactional email API — send, templates, domains, delivery analytics',
