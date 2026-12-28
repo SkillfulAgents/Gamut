@@ -162,6 +162,17 @@ describe('MessageItem', () => {
       expect(screen.queryByTestId('voice-mode-boundary')).toBeNull()
     })
 
+    it.each([
+      ['[SYSTEM] The user left voice mode.', 'voice-mode-boundary', 'Voice mode: off'],
+      ['[Request interrupted by user for tool use]', 'interrupt-marker', 'Stopped before the tool ran'],
+    ])('renders the matching send when a hidden notice precedes %s', (notice, testId, label) => {
+      const hidden = '[SYSTEM] Hidden\n'
+      const content = { text: hidden + notice, sendOffsets: [hidden.length] }
+      render(<MessageItem message={createUserMessage({ content })} />)
+      expect(screen.getByTestId(testId)).toHaveTextContent(label)
+      expect(screen.queryByText(/Hidden/)).toBeNull()
+    })
+
     it('draws each mention as a chip where its name stands, without the list the agent reads', () => {
       const text = appendMentions('Ask @Billing Agent, then ping @Mike Smith', [billing, mike])
       render(<MessageItem message={createUserMessage({ content: { text } })} agentSlug="support01x" />)

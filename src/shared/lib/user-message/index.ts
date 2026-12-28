@@ -12,17 +12,15 @@ export class UserMessage {
   /** The SDK can merge queued sends into one turn. Each has its own set of
    * references, even when the same token occurs in several of the sends. */
   readonly sends: readonly UserSend[]
-  /** What people wrote: the sends without the notices the runtime merged in
-   * with them, or every send of a turn that is only notices. */
+  /** Only what people wrote. A turn made up of runtime notices has no authored sends. */
   readonly authored: readonly UserSend[]
 
   private constructor(content: ApiMessageContent) {
     const raws = splitSends(content)
     // The bubble names one sender: whoever wrote the first of the sends a person wrote.
-    const first = Math.max(raws.findIndex(raw => !isNoticeText(raw)), 0)
+    const first = raws.findIndex(raw => !isNoticeText(raw))
     this.sends = raws.map((raw, index) => readSend(raw, index === first))
-    const written = this.sends.filter(send => !send.notice)
-    this.authored = written.length ? written : this.sends
+    this.authored = this.sends.filter(send => !send.notice)
   }
 
   static fromAgentText(text: string) {
@@ -37,8 +35,8 @@ export class UserMessage {
     return new MessageDraft(text, options)
   }
 
-  get sender() { return this.authored[0].sender }
-  get silent() { return this.authored.every(send => send.silent) }
+  get sender() { return this.authored[0]?.sender ?? null }
+  get silent() { return this.authored.length > 0 && this.authored.every(send => send.silent) }
   get attachments() { return this.authored.flatMap(send => send.attachedFiles) }
   get mountedFolders() { return this.authored.flatMap(send => send.mountedFolders) }
   get mentions() { return this.authored.flatMap(send => send.mentions) }

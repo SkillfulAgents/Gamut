@@ -58,8 +58,22 @@ describe('boundVoiceHistoryTransport', () => {
 })
 
 describe('voiceHistoryOf', () => {
-  const message = (type: 'user' | 'assistant', text: string) =>
-    ({ id: text, type, content: { text }, toolCalls: [], createdAt: new Date(0) }) as ApiMessageOrBoundary
+  const message = (type: 'user' | 'assistant', text: string, sendOffsets?: number[]) =>
+    ({ id: text, type, content: { text, sendOffsets }, toolCalls: [], createdAt: new Date(0) }) as ApiMessageOrBoundary
+
+  it('omits runtime notices and stop markers while keeping requests queued alongside them', () => {
+    const notice = '[SYSTEM] The user switched to voice mode.\n'
+    expect(voiceHistoryOf([
+      message('user', notice),
+      message('user', '[Request interrupted by user for tool use]'),
+      message('user', notice + 'Continue please', [notice.length]),
+      message('assistant', 'Sure'),
+      message('user', '[SYSTEM] The user left voice mode.'),
+    ])).toEqual([
+      { role: 'user', content: 'Continue please' },
+      { role: 'assistant', content: 'Sure' },
+    ])
+  })
 
   it('gives the voice model what was said, without ids, emails or notes for the agent', () => {
     const sent = UserMessage.fromDraft('Ask [[user:mike-id|Mike]] about this', { dictated: true, attachedFiles: ['/workspace/uploads/plan.md'] })
