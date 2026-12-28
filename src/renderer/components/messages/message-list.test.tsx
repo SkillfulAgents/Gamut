@@ -5,7 +5,7 @@ import { useState } from 'react'
 import { buildConnectionReplacementMessage } from '@shared/lib/utils/connection-replacement-message'
 import { buildSignInMethodRequestMessage } from '@shared/lib/utils/sign-in-method-request'
 import { appendMentions } from '@shared/lib/utils/mentions'
-import { formatChipMarker } from '@renderer/lib/chip-marker'
+import { formatChipMarker } from '@shared/lib/user-message/chip-marker'
 import { MessageList } from './message-list'
 // Resolves to the mocked module's class below — the one the component's
 // instanceof check sees.

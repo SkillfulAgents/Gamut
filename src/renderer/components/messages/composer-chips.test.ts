@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { formatChipMarker } from '@renderer/lib/chip-marker'
-import { chipAt, draftFromAgentText, silentOpener, type ChipContext } from './composer-chips'
+import { formatChipMarker, type ChipContext } from '@shared/lib/user-message/chip-marker'
+import { chipAt, draftFromAgentText, silentOpener } from './composer-chips'
 import { UserMessage } from '@shared/lib/user-message'
 import type { DraftOptions } from '@shared/lib/user-message/draft'
 import { secretMarker } from './secret-chip'

@@ -1,6 +1,6 @@
 import type { DOMOutputSpec } from 'prosemirror-model'
 import { mentionName } from '@shared/lib/utils/mentions'
-import type { Chip } from '@renderer/lib/chip-marker'
+import type { Chip } from '@shared/lib/user-message/chip-marker'
 import type { ComposerChipKind, ComposerChipTrigger } from './composer-chips'
 import { AgentMentionIcon, MentionChip, MENTION_AT_CLASS, MENTION_CHIP_CLASS } from './mention-chip'
 import { offerReach, offerShare } from './mention-access-gate'

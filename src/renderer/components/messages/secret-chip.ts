@@ -1,4 +1,4 @@
-import { formatChipMarker } from '@renderer/lib/chip-marker'
+import { formatChipMarker } from '@shared/lib/user-message/chip-marker'
 import type { ComposerChipKind } from './composer-chips'
 import { SecretChipMenu } from './secret-chip-menu'
 import { SentSecretChip, maskedSecretLabel, SECRET_CHIP_CLASS } from './sent-secret-chip'

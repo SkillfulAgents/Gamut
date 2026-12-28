@@ -3,7 +3,7 @@ import type { ReferenceAttachment } from '@renderer/components/messages/attachme
 import { useFilePreview } from '@renderer/context/file-preview-context'
 import type { TeamBrainNode } from '@renderer/lib/team-brain/team-brain-structure'
 import { mountPathOf } from '@shared/lib/volumes/base-mountable-volume'
-import { CHIP_MARKER } from '@renderer/lib/chip-marker'
+import { CHIP_MARKER } from '@shared/lib/user-message/chip-marker'
 
 /** A path the message carries as written: on one line, not read as a composer chip, and not trimmed away at its end. */
 const carriesAsWritten = (path: string) => !/[\r\n\u2028\u2029]/.test(path) && !/\s$/.test(path) && path.search(CHIP_MARKER) === -1

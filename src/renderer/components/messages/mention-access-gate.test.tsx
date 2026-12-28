@@ -3,8 +3,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { formatChipMarker } from '@renderer/lib/chip-marker'
-import type { ChipContext } from './composer-chips'
+import { formatChipMarker, type ChipContext } from '@shared/lib/user-message/chip-marker'
 
 const directory = vi.hoisted(() => ({
   agents: new Map([

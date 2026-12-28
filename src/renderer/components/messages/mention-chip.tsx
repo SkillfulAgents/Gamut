@@ -1,13 +1,10 @@
 import { useMemo } from 'react'
 import { Bot } from 'lucide-react'
 import type { ApiAgent } from '@shared/lib/types/api'
-import { agentForSlug, formatChipMarker, type Chip } from '@renderer/lib/chip-marker'
+import { agentForSlug, formatChipMarker, type Chip, type ChipAgent, type ChipContext, type ChipPerson } from '@shared/lib/user-message/chip-marker'
 import { useAgents } from '@renderer/hooks/use-agents'
 import { useAgentMembers } from '@renderer/hooks/use-agent-members'
 import { AgentAvatar } from '@renderer/components/agents/agent-avatar/agent-avatar'
-import type { ChipAgent, ChipContext, ChipPerson } from './composer-chips'
-
-export { agentForSlug } from '@renderer/lib/chip-marker'
 
 /** A mention reads the same in the composer and in a sent bubble. */
 export const MENTION_CHIP_CLASS =
