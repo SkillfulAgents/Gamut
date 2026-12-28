@@ -61,7 +61,7 @@ jobs:
 
   build-mac:
     needs: [resolve-pr, lima-image]
-    runs-on: macos-26
+    runs-on: blacksmith-12vcpu-macos-26
     steps:
       - name: Checkout
         uses: actions/checkout@v7.0.1
@@ -112,6 +112,9 @@ jobs:
           PLATFORM_PROXY_URL: ${{ secrets.PLATFORM_PROXY_URL }}
           PLATFORM_AUTH_ISSUER_URL: ${{ secrets.PLATFORM_AUTH_ISSUER_URL }}
           LIMA_IMAGE_DIR: build/lima-image
+          # Never ship without the menu bar Live Activity: it needs an Xcode with
+          # the macOS 27.3 SDK, which scripts/build-live-activity.sh looks for.
+          LIVE_ACTIVITY_REQUIRED: 'true'
         run: npm run dist:mac
 
       - name: Enforce release artifact size limit

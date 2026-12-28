@@ -212,6 +212,9 @@ jobs:
           PLATFORM_PROXY_URL: ${{ secrets.PLATFORM_PROXY_URL }}
           PLATFORM_AUTH_ISSUER_URL: ${{ secrets.PLATFORM_AUTH_ISSUER_URL }}
           LIMA_IMAGE_DIR: build/lima-image
+          # Never ship without the menu bar Live Activity: it needs an Xcode with
+          # the macOS 27.3 SDK, which scripts/build-live-activity.sh looks for.
+          LIVE_ACTIVITY_REQUIRED: 'true'
           # A release never ships without its agent image.
           AGENT_IMAGE_REQUIRED: 'true'
           # Notarization is most of this step and electron-builder logs only
