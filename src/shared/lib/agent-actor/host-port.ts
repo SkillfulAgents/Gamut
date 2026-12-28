@@ -167,8 +167,10 @@ export interface ComputerUseCaller {
 }
 
 export interface HostScriptOutput {
-  /** The exit status, or the spawn error's name (ENOENT) when the interpreter could not run. */
+  /** The exit status, the signal that ended it, or the spawn error's name (ENOENT) when the interpreter could not run. */
   exitCode: number | string
+  /** The limit it was stopped at, with everything it had started. Absent when it ended by itself. */
+  timedOutAfterMs?: number
   stdout: string
   stderr: string
 }

@@ -369,6 +369,17 @@ describe('runScript', () => {
     expect(host.calls).toEqual([])
   })
 
+  it('tells the agent a script was stopped at its limit, not that it exited with 1', async () => {
+    const { actor, park, containerCalls } = fakeActor()
+    const host = fakeHost({ hostScript: async () => ({ exitCode: 'timed_out', timedOutAfterMs: 30_000, stdout: 'so far', stderr: '' }) })
+    park('sr-1', 'script_run')
+    await runScript(actor, host.port, scriptRun())
+    expect(containerCalls[0].body).toEqual({
+      value: 'Timed out: the script was still running after 30 seconds, so it was stopped, along with everything it had started. What it did until then was not undone.\n\nstdout:\nso far',
+    })
+    expect(host.sent).toEqual([['analytics', { event: 'script_executed', properties: { scriptType: 'shell', exitCode: 'timed_out' } }]])
+  })
+
   it('leaves out empty output streams', async () => {
     const { actor, park, containerCalls } = fakeActor()
     park('sr-1', 'script_run')

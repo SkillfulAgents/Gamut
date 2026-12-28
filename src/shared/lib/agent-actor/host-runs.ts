@@ -281,9 +281,11 @@ async function resolveInput(actor: HostRunActor, toolUseId: string, value: strin
 }
 
 /** A script's result as the agent reads it. */
-function formatScriptOutput({ exitCode, stdout, stderr }: HostScriptOutput): string {
+function formatScriptOutput({ exitCode, timedOutAfterMs, stdout, stderr }: HostScriptOutput): string {
   return [
-    `Exit code: ${exitCode}`,
+    timedOutAfterMs === undefined
+      ? `Exit code: ${exitCode}`
+      : `Timed out: the script was still running after ${timedOutAfterMs / 1000} seconds, so it was stopped, along with everything it had started. What it did until then was not undone.`,
     stdout ? `stdout:\n${stdout}` : '',
     stderr ? `stderr:\n${stderr}` : '',
   ].filter(Boolean).join('\n\n')

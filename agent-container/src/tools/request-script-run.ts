@@ -12,6 +12,11 @@ Before using this tool, check the HOST_PLATFORM environment variable:
 
 Each invocation requires the user to click "Run" or "Deny" in the UI. Always provide a clear explanation of what the script does so the user can make an informed decision.
 
+How scripts run:
+- A script has 30 seconds. One still running then is stopped, along with everything it started, and the result says it timed out and shows its output until then.
+- Shell scripts run in zsh, not bash. In zsh a wildcard that matches nothing is an error: the command is skipped, and a for loop over it ends the whole script. Write *.txt(N) where there may be no match.
+- Nothing can be typed into a script: a command that reads its input gets none.
+
 Examples:
 - Open a URL: scriptType "applescript", script: 'open location "https://example.com"'
 - Run a shell command: scriptType "shell", script: 'ls -la ~/Documents'
