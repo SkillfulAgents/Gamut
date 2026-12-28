@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
   openWidgetRepairSession: vi.fn(async () => ({ started: true, sessionId: 'repair-1' })),
   afterCalleeEvent: vi.fn(async () => {}),
   afterCalleeSettled: vi.fn(async () => {}),
+  withdrawSessionMentions: vi.fn(async () => {}),
+  resendDiscardedSkillSuggestion: vi.fn(async () => {}),
 }))
 
 // The feed only hints to clients; here it reaches no one, so whatever the
@@ -22,7 +24,8 @@ vi.mock('@shared/lib/agent-integrations/agent-integration-manager', () => ({
   agentIntegrationManager: { sessionStarted: mocks.sessionStarted },
 }))
 vi.mock('@shared/lib/services/x-agent/wait-notices', () => ({ afterCalleeEvent: mocks.afterCalleeEvent, afterCalleeSettled: mocks.afterCalleeSettled }))
-vi.mock('@shared/lib/notifications/notification-manager', () => ({ notificationManager: {} }))
+vi.mock('@shared/lib/notifications/notification-manager', () => ({ notificationManager: { withdrawSessionMentions: mocks.withdrawSessionMentions } }))
+vi.mock('@shared/lib/auto-skill/skill-suggestion', () => ({ resendDiscardedSkillSuggestion: mocks.resendDiscardedSkillSuggestion }))
 vi.mock('@shared/lib/analytics/server-analytics', () => ({ trackServerEvent: vi.fn() }))
 
 import { localHostPort } from './local-host-port'
@@ -103,6 +106,16 @@ describe('the local host port: an actor\'s feed events', () => {
     expect(mocks.publish).toHaveBeenCalledTimes(2)
     expect(mocks.afterSessionSettled).not.toHaveBeenCalled()
     expect(mocks.sessionStarted).not.toHaveBeenCalled()
+  })
+})
+
+describe('the local host port: a queued message discarded with its turn', () => {
+  it('takes back what the message notified, and has a skill note that waited there sent again', async () => {
+    const discarded = { kind: 'message_discarded' as const, agentSlug: 'a', sessionId: 's', messageUuid: 'u1' }
+    localHostPort.send('notification', discarded)
+
+    await vi.waitFor(() => expect(mocks.resendDiscardedSkillSuggestion).toHaveBeenCalledWith(discarded))
+    expect(mocks.withdrawSessionMentions).toHaveBeenCalledWith('u1')
   })
 })
 

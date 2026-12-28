@@ -125,6 +125,14 @@ export interface LiveSessionContext {
   readonly workflows: WorkflowTailers
 }
 
+/** How a message marks the session active. */
+export interface SendMarkOptions {
+  /** Joining a running turn, the session's open asks stay open. */
+  keepOpenRequests?: boolean
+  /** The turn this message starts is not announced when it completes. A turn it joins keeps its own. */
+  muteCompletion?: boolean
+}
+
 /** A send in flight: the state it may have to roll back to. */
 export interface SendSnapshot {
   readonly wasActive: boolean
@@ -265,6 +273,8 @@ export class LiveSession {
    * none was no turn at all (see `runtimeStateChanged`).
    */
   private quietTurn = false
+  /** The turn's completion notifies nobody (`SendMarkOptions.muteCompletion`), until someone else writes in it. */
+  private completionMuted = false
   /** The stop behind `isInterrupted` replaced the process rather than keeping it. */
   private stopReplacedProcess = false
   /**
@@ -470,11 +480,13 @@ export class LiveSession {
    * reported status would collapse to "Working…" the moment a follow-up is
    * queued (SUP-736).
    */
-  markActive(options: { keepOpenRequests?: boolean } = {}): void {
+  markActive(options: SendMarkOptions = {}): void {
     const wasActive = this.isActive
     this.activityGeneration += 1
     this.isActive = true
     this.quietTurn = false
+    // Any other message, joining the turn too, makes its end worth hearing of.
+    this.completionMuted = options.muteCompletion === true && !wasActive
     this.foregroundTurnEnded = false
     // Message-scoped: a queued message clears these as much as a new turn does.
     this.isInterrupted = false
@@ -1448,6 +1460,7 @@ export class LiveSession {
    */
   private announceTurn(): void {
     this.quietTurn = false
+    this.completionMuted = false
     this.isActive = true
     this.turnStartedAt = Date.now()
     this.response.newTurn()
@@ -1807,6 +1820,7 @@ export class LiveSession {
    * this turn did; a read that takes too long is not waited for.
    */
   private notifyCompleted(): void {
+    if (this.completionMuted) return
     const { agentSlug, sessionId, store } = this.ctx
     const responseText = this.response.answer
     const taggedUserIds = [...this.response.taggedUserIds]

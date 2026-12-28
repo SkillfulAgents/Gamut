@@ -180,6 +180,50 @@ describe('deliver', () => {
     expect(recordSessionActivity).toHaveBeenCalledWith(store(), SESSION)
   })
 
+  it('sends a host note about the turn in progress as written when a turn is running', async () => {
+    await delivery().attach(SESSION)
+    sessions().markActive(SESSION)
+
+    expect(await delivery().deliver({
+      sessionId: SESSION, content: '[SYSTEM] while you work', uuid: 'm4', whenIdle: { content: '[SYSTEM] now you are done' }, keepOpenRequests: true, context: FROM_WAIT_NOTICE,
+    })).toEqual({ status: 'sent', queued: true })
+    expect(send()).toHaveBeenCalledExactlyOnceWith(SESSION, '[SYSTEM] while you work', 'm4', expect.objectContaining({ preserveRuntime: true }))
+  })
+
+  it('sends the text for an idle session in its place when no turn is running, and starts one', async () => {
+    await delivery().attach(SESSION)
+    expect(sessions().isActive(SESSION)).toBe(false)
+
+    expect(await delivery().deliver({
+      sessionId: SESSION, content: '[SYSTEM] while you work', uuid: 'm5', whenIdle: { content: '[SYSTEM] now you are done' }, keepOpenRequests: true, context: FROM_WAIT_NOTICE,
+    })).toEqual({ status: 'sent', queued: false })
+    expect(send()).toHaveBeenCalledExactlyOnceWith(SESSION, '[SYSTEM] now you are done', 'm5', expect.anything())
+    expect(sessions().isActive(SESSION)).toBe(true)
+
+    // The person heard the work finish already: this turn's end is not announced, the next one's is.
+    const announced = () => live.host.sent('notification').filter((event) => event.kind === 'session_complete')
+    const endTurn = async () => {
+      client.emit({ type: 'result', subtype: 'success', is_error: false, num_turns: 1, usage: { input_tokens: 1, output_tokens: 1 } })
+      await vi.waitFor(() => expect(sessions().isActive(SESSION)).toBe(false))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    }
+    await endTurn()
+    expect(announced()).toEqual([])
+    await delivery().deliver({ sessionId: SESSION, content: 'thanks', context: FROM_APP })
+    await endTurn()
+    await vi.waitFor(() => expect(announced()).toHaveLength(1))
+  })
+
+  it('sends nothing to an idle session when told to skip it', async () => {
+    await delivery().attach(SESSION)
+
+    expect(await delivery().deliver({
+      sessionId: SESSION, content: '[SYSTEM] while you work', uuid: 'm6', whenIdle: 'skip', keepOpenRequests: true, context: FROM_WAIT_NOTICE,
+    })).toEqual({ status: 'skipped' })
+    expect(send()).not.toHaveBeenCalled()
+    expect(sessions().isActive(SESSION)).toBe(false)
+  })
+
   it('cancels what the session waits on before it decides the message is queued', async () => {
     await delivery().attach(SESSION)
     sessions().markActive(SESSION)
