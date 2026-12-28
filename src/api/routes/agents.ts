@@ -180,6 +180,8 @@ import {
   type UserInputRequestScope,
 } from '@shared/lib/tools/requests/request-schema'
 import { retryFailedAnswers, retryUserAnswers } from '@shared/lib/services/user-requests'
+import { parseCachedMcpTools } from '@shared/lib/mcp/connection-schema'
+import { accountGrantedText, fileUploadedText, remoteMcpGrantedText, secretSavedText } from '../../../agent-container/src/request-answers'
 import { forkSession, type ForkSessionOpts } from '@shared/lib/services/session-fork-service'
 import { displaySlug, createJsonArrayStringifyTransform } from '@shared/lib/utils/file-storage'
 import {
@@ -3656,8 +3658,7 @@ agents.post('/:id/sessions/:sessionId/provide-secret', AgentUser(), async (c) =>
 
     // Resolve the pending input request
     console.log(`[provide-secret] Resolving pending request ${toolUseId}`)
-    const text = `Secret ${secretName} has been saved to /workspace/.env. When running Python scripts with uv, use: uv run --env-file .env your_script.py`
-    const refusedDecision = decisionRefused(c, await actor.inputs.answer(toolUseId, value, text), 'Secret saved but failed to notify agent')
+    const refusedDecision = decisionRefused(c, await actor.inputs.answer(toolUseId, value, secretSavedText(secretName)), 'Secret saved but failed to notify agent')
     if (refusedDecision) return refusedDecision
 
     return c.json({ success: true, saved: true })
@@ -3765,7 +3766,7 @@ agents.post('/:id/sessions/:sessionId/provide-connected-account', AgentUser(), a
     const refusedDecision = decisionRefused(c, await actor.inputs.answer(
       toolUseId,
       `Access granted to ${accountNames.length} account(s): ${accountNames.join(', ')}`,
-      `Access to ${toolkit} has been granted. Make API calls through the proxy:\n\nURL: $PROXY_BASE_URL/<account_id>/<target_host>/<api_path>\nAuthorization: Bearer $PROXY_TOKEN\n\nAvailable ${toolkit} accounts:\n${validAccounts.map((a) => `- ${JSON.stringify(a.displayName)} (ID: ${a.id}, status: ${a.status})`).join('\n')}`,
+      accountGrantedText(toolkit, validAccounts.map((a) => ({ name: a.displayName, id: a.id, status: a.status }))),
     ), 'Accounts mapped but failed to notify agent')
     if (refusedDecision) return refusedDecision
 
@@ -5977,6 +5978,7 @@ agents.post('/:id/sessions/:sessionId/provide-remote-mcp', AgentUser(), async (c
         id: remoteMcpServers.id,
         name: remoteMcpServers.name,
         status: remoteMcpServers.status,
+        toolsJson: remoteMcpServers.toolsJson,
       })
       .from(remoteMcpServers)
       .where(inList(remoteMcpServers.id, requestedMcpIds))
@@ -6025,7 +6027,7 @@ agents.post('/:id/sessions/:sessionId/provide-remote-mcp', AgentUser(), async (c
     }
 
     // Resolve the pending input request
-    const text = 'Access to the remote MCP server has been granted.'
+    const text = remoteMcpGrantedText(requestedServers.map((server) => ({ name: server.name, tools: parseCachedMcpTools(server.toolsJson) })))
     const refusedDecision = decisionRefused(c, await actor.inputs.answer(body.toolUseId, requestedMcpIds, text), 'Failed to resolve the request in container')
     if (refusedDecision) return refusedDecision
     return c.json({ success: true, status: 'provided' })
@@ -7528,7 +7530,7 @@ agents.post('/:id/sessions/:sessionId/provide-file', AgentUser(), async (c) => {
 
     // Resolve the pending input request with the file path
     console.log(`[provide-file] Resolving pending request ${toolUseId} with path ${filePath}`)
-    const refusedDecision = decisionRefused(c, await actor.inputs.answer(toolUseId, filePath, `User uploaded file to: ${JSON.stringify(filePath)}`), 'Failed to notify agent of uploaded file')
+    const refusedDecision = decisionRefused(c, await actor.inputs.answer(toolUseId, filePath, fileUploadedText(filePath)), 'Failed to notify agent of uploaded file')
     if (refusedDecision) return refusedDecision
 
     return c.json({ success: true, filePath })

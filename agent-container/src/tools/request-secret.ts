@@ -1,18 +1,21 @@
 /**
  * Request Secret Tool - Allows agents to request secrets from users
  *
- * This tool creates a pending request. The call returns once the host saved
- * it, with a note that the user answers later, and their answer arrives as a
- * message. A provided secret is made available as an environment variable.
+ * This tool creates a pending request. The host releases it with the answer,
+ * or at once with a note that the answer arrives later as a message
+ * (`pendingNote`). A provided secret is made available as an environment variable.
  */
 
 import { tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
 import { inputManager, pendingNote } from '../input-manager'
+import { ANSWER_ARRIVES_LATER, secretSavedText } from '../request-answers'
 
 export const requestSecretTool = tool(
   'request_secret',
   `Request a secret (API key, token, password) from the user. The user will be prompted to provide the value through the UI. Use this when you need credentials that are not already available in your environment.
+
+${ANSWER_ARRIVES_LATER}
 
 After the user provides the secret, it will be available as an environment variable with the name you specified.
 
@@ -77,7 +80,7 @@ Always check your available environment variables first (listed at the start of 
         content: [
           {
             type: 'text' as const,
-            text: `Secret ${args.secretName} has been saved to /workspace/.env. When running Python scripts with uv, use: uv run --env-file .env your_script.py`,
+            text: secretSavedText(args.secretName),
           },
         ],
       }

@@ -64,7 +64,7 @@ function createPendingRequestBuckets(): PendingRequestBuckets {
 /**
  * The buckets whose stream and transcript fallbacks show only requests the
  * server holds: sign-in, computer use, and the kinds that detach
- * (`DETACHED_KINDS`, integration setup aside: it comes from the registry alone).
+ * (`detachesRequest`, integration setup aside: it comes from the registry alone).
  */
 const HELD_UNTIL_REGISTERED: ReadonlySet<keyof PendingRequestBuckets> = new Set([
   'loginRequests', 'computerUseRequests',
@@ -628,6 +628,8 @@ export function usePendingBrowserInputRequests(
 interface UsePendingRequestsResult {
   items: PendingRequestDescriptor[]
   count: number
+  /** Keys of the items the agent does not wait on: it works on, and the answer reaches it as a message. */
+  answerLaterIds: ReadonlySet<string>
 }
 
 export function usePendingRequests({
@@ -674,6 +676,11 @@ export function usePendingRequests({
   // Requests the server holds open for this session, registered or recovered.
   const openRequestIds = useMemo(
     () => new Set((sessionId ? unifiedRequestsData ?? [] : []).map((request) => request.id)),
+    [sessionId, unifiedRequestsData],
+  )
+  // The cards that hold nothing up: their call returned, and the agent works on until the person answers.
+  const answerLaterIds = useMemo(
+    () => new Set((sessionId ? unifiedRequestsData ?? [] : []).filter(isDetachedRequest).map((request) => request.id)),
     [sessionId, unifiedRequestsData],
   )
   const pendingProxyReviews = unified.reviews
@@ -1069,5 +1076,5 @@ export function usePendingRequests({
     getArrivalOrder, handleRequestComplete, handleProxyReviewComplete,
   ])
 
-  return { items, count: items.length }
+  return { items, count: items.length, answerLaterIds }
 }

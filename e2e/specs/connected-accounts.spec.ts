@@ -280,10 +280,13 @@ test.describe('Connected Accounts - Agent Request Flow', () => {
       toolkit,
     })
 
+    // The turn ends with the request open, and folds its calls away.
+    await page.getByTestId('turn-summary').click()
     await sessionPage.expectToolCall('mcp__user-input__request_connected_account', 15000)
 
     const toolCall = sessionPage.getToolCall('mcp__user-input__request_connected_account')
     await expect(toolCall).toBeVisible()
+    await expect(toolCall).toContainText('Sent to you.')
     await expect(requestCard).toContainText(new RegExp(toolkit, 'i'))
   })
 })

@@ -125,6 +125,20 @@ describe('ClaudeCodeProcess AskUserQuestion decline', () => {
     proc = null
   })
 
+  it('gives a question answered later no answer, and the model the note beside it, once', async () => {
+    let canUseTool: CanUseTool
+    ;({ proc, canUseTool } = await startProcess(['ask_user_question_unanswered_v1']))
+
+    const result = await ask(canUseTool, 'ask-7', () => inputManager.resolve('ask-7', { pending: 'Not answered yet.' }))
+    expect(result).toEqual({ behavior: 'allow', updatedInput: { questions: QUESTIONS, answers: {} } })
+
+    const { PostToolUse } = queryCalls[0].options.hooks as Record<string, Array<{ matcher?: string; hooks: Array<(input: unknown, toolUseId?: string) => Promise<unknown>> }>>
+    const hook = PostToolUse.find(({ matcher }) => matcher === 'AskUserQuestion')!.hooks[0]
+    expect(await hook({}, 'ask-8')).toEqual({})
+    expect(await hook({}, 'ask-7')).toEqual({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: 'Not answered yet.' } })
+    expect(await hook({}, 'ask-7')).toEqual({})
+  })
+
   it('passes a typed reason on in the notes of the skipped question', async () => {
     let canUseTool: CanUseTool
     ;({ proc, canUseTool } = await startProcess(['ask_user_question_unanswered_v1']))

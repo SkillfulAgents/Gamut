@@ -6,7 +6,7 @@ import { background } from '@shared/lib/background'
 import { captureException } from '@shared/lib/error-reporting'
 import { WAKE_RETRY_WINDOW_MS } from '@shared/lib/scheduler/agent-cron-schema'
 import { withClaim } from '@shared/lib/scheduler/wake-delivery'
-import { closedNotice, waitingValue } from '@shared/lib/tools/requests/answer-notice'
+import { WAITING_VALUE, closedNotice } from '@shared/lib/tools/requests/answer-notice'
 import type { UserInputRequestTransition } from '@shared/lib/tools/requests/agent-input-requests'
 import {
   isDetachedRequest,
@@ -92,7 +92,7 @@ async function freeCall(actor: AgentReference, request: PendingUserInputRequest,
     const response = await actor.container.fetch(`/inputs/${encodeURIComponent(request.id)}/resolve`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ value: waitingValue(request) }),
+      body: JSON.stringify({ value: WAITING_VALUE }),
     })
     if (response.ok) return true
     console.error(`[UserRequests] The container would not free ${request.id}: ${response.status}`)
@@ -226,7 +226,8 @@ async function freeOpenRow(row: UserRequestWait): Promise<void> {
 
 /**
  * Closes the session's requests to a person, or with no session the agent's (`UserRequestsClosed`).
- * A Stop leaves an answered one to be sent, and keeps on each it closes a notice telling the agent.
+ * A Stop, or a message in the session's chat, leaves an answered one to be sent, and keeps on each
+ * it closes a notice telling the agent.
  */
 export async function closeUserRequestsOf(agentSlug: string, sessionId: string | undefined, closed: UserRequestsClosed): Promise<void> {
   for (const row of await userRequestWaits.heldBy(agentSlug, sessionId)) {
@@ -237,11 +238,12 @@ export async function closeUserRequestsOf(agentSlug: string, sessionId: string |
       if (await gone && !row.notice) await announce(agentSlug, { type: 'resolved', request: row.request, outcome: 'cancelled' })
       continue
     }
-    if (!('requestIds' in closed) || row.notice) continue
-    if (!closed.requestIds.includes(id) && !(closed.openedBefore !== undefined && row.createdAt.getTime() < closed.openedBefore)) continue
-    if (!(await sessionWaits.setNotice(row.id, { ...row, notice: { text: closedNotice(row.request), uuid: randomUUID(), outcome: 'closed' } }))) continue
-    await announce(agentSlug, { type: 'resolved', request: row.request, outcome: 'cancelled' })
-    // Not waited for: the Stop that closed it is still settling the session.
+    if (row.notice) continue
+    const replied = 'repliedInChat' in closed
+    if (replied ? row.request.kind !== 'question' : !closed.requestIds.includes(id) && !(closed.openedBefore !== undefined && row.createdAt.getTime() < closed.openedBefore)) continue
+    if (!(await sessionWaits.setNotice(row.id, { ...row, notice: { text: closedNotice(row.request, replied), uuid: randomUUID(), outcome: 'closed' } }))) continue
+    await announce(agentSlug, { type: 'resolved', request: row.request, outcome: replied ? 'superseded' : 'cancelled' })
+    // Not waited for: the Stop, or the message, that closed it is still on its way.
     background(sendAnswer(agentSlug, id), { name: 'user-requests.send-closed' })
   }
 }

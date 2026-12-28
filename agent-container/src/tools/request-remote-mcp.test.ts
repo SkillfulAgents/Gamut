@@ -191,7 +191,7 @@ describe('requestRemoteMcpTool', () => {
     expect(settled).toBe(true)
     expect(result.isError).toBeUndefined()
     expect(result.content[0].text).toContain('mcp__granola__list_meetings')
-    expect(result.content[0].text).toContain('live in this session now')
+    expect(result.content[0].text).toContain('MCP Server registered as: granola')
   })
 
   it('reports a server that was granted but could not connect, as an error', async () => {

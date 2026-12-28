@@ -421,6 +421,41 @@ describe('ClaudeCodeProcess runtime connection handling', () => {
     for (const name of SDK_SERVER_NAMES) expect(setMcpServersCalls[1]).toHaveProperty(name)
   })
 
+  /** What the live query was sent, in order. */
+  async function sentTo(query: MockQueryInput, count: number): Promise<Array<{ text: string; shouldQuery?: boolean }>> {
+    const prompt = query.prompt[Symbol.asyncIterator]()
+    const sent: Array<{ text: string; shouldQuery?: boolean }> = []
+    while (sent.length < count) {
+      const message = (await prompt.next()).value as SDKUserMessage & { shouldQuery?: boolean }
+      const [block] = message.message.content as Array<{ text: string }>
+      sent.push({ text: block.text, ...(message.shouldQuery !== undefined && { shouldQuery: message.shouldQuery }) })
+    }
+    return sent
+  }
+  const UNREACHABLE = '[SYSTEM] The remote MCP server "Team Calendar" is assigned to this agent, but could not be connected to this session: 502 from upstream. Its tools are not available here right now.'
+
+  it('tells the agent, before the message saying access was granted, that a newly assigned server could not be connected', async () => {
+    const claude = await startProcess('test-runtime-mcp-unreachable')
+    setMcpServersImpl = async () => ({ added: [], removed: [], errors: { team_calendar: '502 from upstream' } })
+
+    process.env.REMOTE_MCPS = CALENDAR
+    await claude.sendMessage('Access granted')
+    expect(await sentTo(calls[0], 2)).toEqual([{ text: UNREACHABLE, shouldQuery: false }, { text: 'Access granted' }])
+
+    // Said once: the next message finds the same set.
+    await claude.sendMessage('Go on')
+    expect(await sentTo(calls[0], 1)).toEqual([{ text: 'Go on' }])
+  })
+
+  it('tells it the same when the query is rebuilt with the new server', async () => {
+    const claude = await startProcess('test-runtime-mcp-unreachable-rebuilt')
+    mcpServerStatusImpl = async () => [{ name: 'team_calendar', status: 'failed', error: '502 from upstream' }]
+
+    process.env.REMOTE_MCPS = CALENDAR
+    await claude.sendMessage('Access granted', undefined, { effort: 'max' })
+    expect(await sentTo(calls[1], 2)).toEqual([{ text: UNREACHABLE, shouldQuery: false }, { text: 'Access granted' }])
+  })
+
   it('carries the refreshed prompt and tool patterns into the next query creation', async () => {
     const claude = await startProcess('test-runtime-mcp-prompt-refresh')
 

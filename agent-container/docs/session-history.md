@@ -205,8 +205,8 @@ them:
 2. **`isSidechain: true` lines are subagent traffic**, not your conversation
    with the user.
 3. **The CLI records its own bookkeeping as user messages** — content starting
-   with `<command-name>`, `<local-command-stdout>`, `Caveat:`, or `[SYSTEM] `.
-   None of it was typed by the user.
+   with `<command-name>`, `<local-command-stdout>` or `Caveat:`. None of it was
+   typed by the user.
 4. **`<system-reminder>` blocks are injected context**, not user words. Strip
    them before quoting anything back.
 

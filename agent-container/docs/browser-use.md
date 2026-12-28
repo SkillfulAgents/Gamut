@@ -227,8 +227,9 @@ snapshot the updated state.
 
 Use it only for steps a human must perform. When a form just needs information
 or a decision from the user (a phone number, an address, which option to pick),
-ask with `AskUserQuestion` and fill the field yourself. The answer is easier to
-give, especially on mobile, and stays in the conversation for later.
+ask with `AskUserQuestion` and fill the field yourself once the answer arrives.
+The answer is easier to give, especially on mobile, and stays in the
+conversation for later.
 
 Do not ask the user to paste credentials into chat. The browser profile retains
 successful sessions. Follow the system prompt's confirmation rules for
@@ -249,7 +250,8 @@ page's frames.
 
 Use `browser_upload` on the actual `<input type="file">`. Do not click a visual
 upload button that opens an operating-system picker. If the needed file is not
-in the workspace, request it first with `mcp__user-input__request_file`.
+in the workspace, request it first with `mcp__user-input__request_file`; its path
+arrives as a message once the user uploads it.
 
 Use `browser_download` for an actual file or image asset; do not substitute a
 screenshot. Browser downloads are stored under `/workspace/downloads/`, and so

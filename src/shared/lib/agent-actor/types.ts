@@ -862,11 +862,12 @@ export interface InputOps {
   answer(id: string, value: unknown, text?: string): Promise<'answered' | 'not-open' | 'claimed' | 'undeliverable'>
   /**
    * Decline an open request the same way: its call is rejected with `reason`
-   * (`unanswered`: how the agent reads a skipped question). A detached
+   * (`unanswered`: a question the person skipped; its reason is there only
+   * when they typed one). A detached
    * request's answer or decline goes to the agent as a message instead, with
    * `text` as an answer's text (by default, read from the value).
    */
-  decline(id: string, reason: string, unanswered?: 'skipped'): Promise<'answered' | 'not-open' | 'claimed' | 'undeliverable'>
+  decline(id: string, reason: string | undefined, unanswered?: 'skipped'): Promise<'answered' | 'not-open' | 'claimed' | 'undeliverable'>
   /** `AgentInputRequests.resolve`; the sessions' awaiting state follows. */
   resolve(id: string, outcome: UserInputRequestOutcome): Promise<PendingUserInputRequest | null>
   /**
@@ -887,7 +888,11 @@ export interface InputOps {
   complete(sessionId: string | undefined, toolUseId: string, outcome: UserInputRequestOutcome): Promise<void>
   /** `LiveSessions.completeCapabilityReview` */
   completeCapabilityReview(sessionId: string, toolUseId: string, outcome?: UserInputRequestOutcome): Promise<void>
-  /** `LiveSessions.cancelAwaitingInput` */
+  /**
+   * The person wrote a message in the session's chat or email thread. What its turn waits on is
+   * cancelled (`LiveSessions.cancelAwaitingInput`), and the questions it works on without close: the
+   * agent is told to read the message, which may answer them.
+   */
   cancelAwaiting(sessionId: string): Promise<void>
 
   readonly reviews: ReviewOps

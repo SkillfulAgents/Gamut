@@ -1022,6 +1022,13 @@ describe('createAgentRegistry', () => {
         expect(fake.host.calls).toContainEqual(['deliverUserAnswer', expect.objectContaining({ outcome: 'declined', notice: expect.stringContaining('Their reason:\n> Not now') })])
       })
 
+      it('closes the session\'s questions when the person writes in its chat, though no turn waits on them', async () => {
+        const actor = createAgentRegistry(fake.deps).get('a') as LocalAgentActor
+        fake.host.answer('closeUserRequests', () => {})
+        await actor.inputs.cancelAwaiting('s')
+        expect(fake.host.calls).toContainEqual(['closeUserRequests', { agentSlug: 'a', sessionId: 's', repliedInChat: true }])
+      })
+
       it('reads a request a person answers later from its row alone: once the row is gone, no read finds it', async () => {
         const actor = createAgentRegistry(fake.deps).get('a') as LocalAgentActor
         fake.host.answer('userRequests', [{ request: row }])

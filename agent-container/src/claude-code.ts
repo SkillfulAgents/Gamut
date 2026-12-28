@@ -65,7 +65,8 @@ function mcpToolNames(
     .filter(t => !excludeSet || !excludeSet.has(t.name))
     .map(t => `mcp__${serverName}__${t.name}`)
 }
-import { inputManager, InputRejectedError } from './input-manager';
+import { inputManager, InputRejectedError, pendingNote } from './input-manager';
+import { remoteMcpUnreachableText } from './request-answers';
 import { sanitizeMcpName } from './sanitize-mcp-name';
 import { withAgentAttributionHeaders, withSpeedHeader } from './attribution-headers';
 import { renderPrompt } from './render-prompt';
@@ -660,6 +661,10 @@ export class ClaudeCodeProcess extends EventEmitter {
   // Taken when the query is built: the prompt is also rendered without a new query (a runtime adopted on every send).
   private drivesSeen = '';
   private remoteMcpsSnapshot = '';
+  /** Remote MCP servers the last change of set could not connect, by sanitized name: the next message tells the agent. */
+  private remoteMcpErrors: Record<string, string> = {};
+  /** Questions the user answers later, by tool use: the note their result carries (`pendingNote`). */
+  private readonly questionNotes = new Map<string, string>();
   // The in-process (SDK) MCP servers handed to the live query. Kept so a
   // dynamic setMcpServers() call can name the same instances: the SDK leaves
   // an already-registered SDK server untouched, but disconnects any it does
@@ -994,21 +999,21 @@ export class ClaudeCodeProcess extends EventEmitter {
    */
   private async waitForRemoteMcpsReady(
     timeoutMs: number = REMOTE_MCP_READY_TIMEOUT_MS
-  ): Promise<void> {
+  ): Promise<Record<string, string>> {
     // Keys are already sanitized, and they are exactly the keys handed to
     // query() as mcpServers — so they match the names the SDK reports back.
     // Only the auth-required entries are exempt; active siblings still gate.
     const expected = parseRemoteMcps()
       .filter((mcp) => mcp.status !== 'auth_required')
       .map((mcp) => sanitizeMcpName(mcp.name, !!mcp.integration));
-    if (expected.length === 0 || !this.queryInstance) return;
+    if (expected.length === 0 || !this.queryInstance) return {};
 
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       const statuses = await this.queryInstance.mcpServerStatus().catch(() => null);
       // No control channel (older CLI, or a query already torn down): the turn
       // must never hang on a diagnostic.
-      if (!statuses) return;
+      if (!statuses) return {};
 
       // Scoped to OUR servers by name. createQuery passes settingSources
       // ['user','project'], so this list also carries user- and project-scoped
@@ -1020,7 +1025,11 @@ export class ClaudeCodeProcess extends EventEmitter {
         // past them would burn the whole timeout on a server that is simply down.
         return status !== undefined && status !== 'pending';
       });
-      if (settled) return;
+      if (settled) {
+        return Object.fromEntries(statuses
+          .filter(({ name, status }) => expected.includes(name) && status === 'failed')
+          .map(({ name, error }) => [name, error ?? '']));
+      }
 
       await new Promise((resolve) => setTimeout(resolve, REMOTE_MCP_READY_POLL_MS));
     }
@@ -1028,6 +1037,22 @@ export class ClaudeCodeProcess extends EventEmitter {
     console.warn(
       `[Session ${this.sessionId}] Remote MCP handshake still pending after ${timeoutMs}ms — delivering the message anyway`
     );
+    return {};
+  }
+
+  /**
+   * Tell the agent which remote MCP servers of a set that just changed it
+   * cannot reach, before the message that found the change (often the one
+   * saying access was granted): the prompt and that message name their tools.
+   */
+  private noteUnreachableRemoteMcps(): void {
+    const errors = this.remoteMcpErrors;
+    this.remoteMcpErrors = {};
+    for (const mcp of parseRemoteMcps()) {
+      const error = errors[sanitizeMcpName(mcp.name, !!mcp.integration)];
+      if (error === undefined) continue;
+      this.enqueueUserMessage(`${SYSTEM_MESSAGE_PREFIX}${remoteMcpUnreachableText(mcp.name, error)}`, undefined, false);
+    }
   }
 
   private get autoMemoryEnabled(): boolean {
@@ -1510,6 +1535,15 @@ export class ClaudeCodeProcess extends EventEmitter {
               this.sessionId
             );
 
+            // Answered later, as a message. With no answers the CLI says "The user
+            // did not answer the questions."; the note goes beside it (PostToolUse).
+            // As an answer it would read "The user answered: Not answered yet".
+            const note = pendingNote(answers);
+            if (note !== null) {
+              this.questionNotes.set(requestId, note);
+              return { behavior: 'allow' as const, updatedInput: { questions, answers: {} } };
+            }
+
             console.log('[canUseTool] Got answers:', JSON.stringify(answers));
 
             // Return answers to Claude
@@ -1731,6 +1765,17 @@ export class ClaudeCodeProcess extends EventEmitter {
         ],
         PostToolUse: [
           ...this.hintHooks.PostToolUse,
+          {
+            matcher: 'AskUserQuestion',
+            hooks: [
+              async (_input, toolUseId) => {
+                const note = toolUseId ? this.questionNotes.get(toolUseId) : undefined;
+                if (!toolUseId || note === undefined) return {};
+                this.questionNotes.delete(toolUseId);
+                return { hookSpecificOutput: { hookEventName: 'PostToolUse' as const, additionalContext: note } };
+              },
+            ],
+          },
           {
             matcher: 'Bash',
             hooks: [
@@ -2270,7 +2315,7 @@ export class ClaudeCodeProcess extends EventEmitter {
       // request sends us down the re-query path.
       console.log(`[Session ${this.sessionId}] Applying remote MCP change to the live query`);
       try {
-        await this.applyRemoteMcpServers();
+        this.remoteMcpErrors = (await this.applyRemoteMcpServers()).errors ?? {};
       } catch (err) {
         console.warn(`[Session ${this.sessionId}] Dynamic MCP set failed, falling back to re-query:`, err);
         await this.interrupt();
@@ -2283,8 +2328,9 @@ export class ClaudeCodeProcess extends EventEmitter {
     // query with a changed remote-MCP set waits here. Effort- or speed-only
     // re-queries pay nothing because the remote MCP set is unchanged.
     if (remoteMcpsChanged && queryRebuilt) {
-      await this.waitForRemoteMcpsReady();
+      this.remoteMcpErrors = await this.waitForRemoteMcpsReady();
     }
+    this.noteUnreachableRemoteMcps();
 
     this.enqueueUserMessage(content, uuid, shouldQuery);
   }
@@ -2469,7 +2515,7 @@ export class ClaudeCodeProcess extends EventEmitter {
       const remoteMcpsChanged = remoteMcpsSnapshot() !== this.remoteMcpsSnapshot;
       const restart = (async () => {
         await this.restart();
-        if (remoteMcpsChanged) await this.waitForRemoteMcpsReady();
+        if (remoteMcpsChanged) this.remoteMcpErrors = await this.waitForRemoteMcpsReady();
       })();
       // Published synchronously with the restart's start, so a send can never
       // slip between the check above and the restart without seeing it.

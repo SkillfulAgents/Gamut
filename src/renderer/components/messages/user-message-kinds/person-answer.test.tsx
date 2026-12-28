@@ -21,3 +21,11 @@ it('shows a person\'s answer as its own message: the question block with the who
   expect(within(notice).getByText('Postgres, the "fast" one')).toBeInTheDocument()
   expect(notice).not.toHaveTextContent('[SYSTEM]')
 })
+
+it('shows a skipped question with the reason the person typed', () => {
+  render(<PersonAnswerNotice text={answerNotice(question, { outcome: 'declined', reason: 'Ask Sam', unanswered: 'skipped' })} message={createUserMessage()} renderMarkdown={vi.fn()} />)
+
+  const notice = screen.getByTestId('person-answer-notice')
+  expect(within(notice).getByText('Skipped · "Which DB?"')).toBeInTheDocument()
+  expect(within(notice).getByText('Ask Sam')).toBeInTheDocument()
+})

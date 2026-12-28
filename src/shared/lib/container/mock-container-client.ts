@@ -779,6 +779,17 @@ export class HookBlockScenario implements MockScenario {
   }
 }
 
+/** A call the host freed to be answered later, as the real container ends it. Null for any other resolution. */
+function mockWaitingResult(pending: { inputType: string } | undefined, init: RequestInit | undefined): string | null {
+  try {
+    const note = (JSON.parse(String(init?.body)) as { value?: { pending?: unknown } }).value?.pending
+    if (typeof note !== 'string') return null
+    return pending?.inputType === 'question' ? 'The user did not answer the questions.' : note
+  } catch {
+    return null
+  }
+}
+
 /**
  * A question the person declined, as the real container ends it on a CLI with
  * `ask_user_question_unanswered_v1`: annotated `unanswered`, with a typed reason
@@ -3706,7 +3717,7 @@ West</textarea></label>
             type: 'tool_result',
             tool_use_id: toolUseId,
             content: skippedQuestion?.content
-              ?? (resolveMatch[2] === 'resolve' ? 'User provided input' : 'User declined the request'),
+              ?? (resolveMatch[2] === 'resolve' ? mockWaitingResult(pendingInput, init) ?? 'User provided input' : 'User declined the request'),
           }]
           const sidechainParent = this.sidechainToolParents.get(toolUseId)
           if (sidechainParent) {

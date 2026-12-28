@@ -104,7 +104,7 @@ describe('deliver', () => {
 
   it('sends a message that must not start the machine only to one known running, and starts nothing', async () => {
     running = false
-    await expect(delivery().deliver({ sessionId: SESSION, content: 'closed', uuid: 'n1', options: { shouldQuery: false }, ifRunning: true }))
+    await expect(delivery().deliver({ context: FROM_APP, sessionId: SESSION, content: 'closed', uuid: 'n1', options: { shouldQuery: false }, ifRunning: true }))
       .rejects.toMatchObject({ code: 'unavailable' })
     expect(runtime.ensureRunning).not.toHaveBeenCalled()
     expect(send()).not.toHaveBeenCalled()
@@ -117,7 +117,7 @@ describe('deliver', () => {
     live.host.answer('sendClosedNotices', () => { order.push('notices') })
     send().mockImplementation(async () => { order.push('message'); return {} })
 
-    await delivery().deliver({ sessionId: SESSION, content: 'hi', uuid: 'm1' })
+    await delivery().deliver({ context: FROM_APP, sessionId: SESSION, content: 'hi', uuid: 'm1' })
     expect(order).toEqual(['notices', 'message'])
   })
 

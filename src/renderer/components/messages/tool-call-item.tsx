@@ -269,7 +269,7 @@ function ToolCallItemComponent({ toolCall, messageCreatedAt, agentSlug, sessionI
         </span>
       </button>}
 
-      {isWaitingResult(resultStr) && (
+      {isWaitingResult(resultStr, { skipped: !!toolCall.unansweredQuestions }) && (
         <div className="border-t border-border/70 px-3 py-1.5 text-xs text-muted-foreground" data-testid="tool-call-waiting">{WAITING_LABEL}</div>
       )}
 

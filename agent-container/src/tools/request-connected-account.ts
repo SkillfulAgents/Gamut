@@ -1,15 +1,16 @@
 /**
  * Request Connected Account Tool - Allows agents to request access to external services
  *
- * This tool creates a pending request. The call returns once the host saved
- * it, with a note that the user answers later, and their answer (access to
- * connected accounts via OAuth, or a decline) arrives as a message. The
+ * This tool creates a pending request. The host releases it once the user
+ * provides access to connected accounts (via OAuth) or declines, or at once
+ * with a note that the answer arrives later as a message (`pendingNote`). The
  * access tokens are made available as environment variables.
  */
 
 import { tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
 import { inputManager, pendingNote } from '../input-manager'
+import { ANSWER_ARRIVES_LATER, accountGrantedText } from '../request-answers'
 
 // The host lists the toolkits its account provider offers this agent, the same
 // ones search_connection_options shows; an empty or missing list offers none.
@@ -20,6 +21,8 @@ function isRequestableToolkit(slug: string): boolean {
 export const requestConnectedAccountTool = tool(
   'request_connected_account',
   `Request access to a connected account (e.g., Gmail, Slack, GitHub) from the user. The user will be prompted to select existing connected accounts or connect a new one via OAuth.
+
+${ANSWER_ARRIVES_LATER}
 
 After the user provides access, the CONNECTED_ACCOUNTS environment variable will be updated with the new account metadata. You can then make authenticated API calls through the proxy:
 
@@ -96,14 +99,11 @@ Common toolkits include gmail, slack, github, notion, linear, salesforce, and ma
 
       // Read updated account metadata
       const accountsRaw = process.env.CONNECTED_ACCOUNTS
-      let accountInfo = ''
+      let accounts: Array<{ name: string; id: string; status?: string }> = []
       if (accountsRaw) {
         try {
           const parsed = JSON.parse(accountsRaw) as Record<string, Array<{ name: string; id: string; status?: string }>>
-          const toolkitAccounts = parsed[toolkitLower]
-          if (toolkitAccounts?.length) {
-            accountInfo = `\n\nAvailable ${toolkitLower} accounts:\n${toolkitAccounts.map(a => `- ${a.name} (ID: ${a.id}, status: ${a.status ?? 'active'})`).join('\n')}`
-          }
+          accounts = parsed[toolkitLower] ?? []
         } catch {
           // ignore parse errors
         }
@@ -113,7 +113,7 @@ Common toolkits include gmail, slack, github, notion, linear, salesforce, and ma
         content: [
           {
             type: 'text' as const,
-            text: `Access to ${toolkitLower} has been granted. Make API calls through the proxy:\n\nURL: $PROXY_BASE_URL/<account_id>/<target_host>/<api_path>\nAuthorization: Bearer $PROXY_TOKEN${accountInfo}. As a reminder, if you run snippets that use the \`requests\` library, run \`uv --with requests\``,
+            text: accountGrantedText(toolkitLower, accounts),
           },
         ],
       }

@@ -620,7 +620,10 @@ function createInputOps(slug: AgentSlug, state: AgentState, host: HostPort): Inp
     complete: async (sessionId, toolUseId, outcome) => state.sessions.completeRequest(sessionId, toolUseId, outcome),
     completeCapabilityReview: async (sessionId, toolUseId, outcome) =>
       state.sessions.completeCapabilityReview(sessionId, toolUseId, outcome),
-    cancelAwaiting: (sessionId) => state.sessions.cancelAwaitingInput(sessionId),
+    cancelAwaiting: async (sessionId) => {
+      await state.sessions.cancelAwaitingInput(sessionId)
+      await host.call('closeUserRequests', { agentSlug: slug, sessionId, repliedInChat: true })
+    },
 
     reviews: createReviewOps(state),
     computerUse: createComputerUseOps(state, host),

@@ -1,16 +1,18 @@
 /**
  * Request Remote MCP Tool - Allows agents to request access to remote MCP servers
  *
- * This tool creates a pending request. The call returns once the host saved
- * it, with a note that the user answers later, and their answer (access to a
- * remote MCP server, potentially through OAuth, or a decline) arrives as a
- * message.
+ * This tool creates a pending request. The host releases it once the user
+ * provides access to a remote MCP server (potentially going through OAuth) or
+ * declines, or at once with a note that the answer arrives later as a message
+ * (`pendingNote`). An approval this call waited for adds the server to the
+ * running query here; one that arrives as a message, as that message is sent
+ * (`sendMessageNow` in claude-code.ts).
  */
 
 import { tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
 import { inputManager, pendingNote } from '../input-manager'
-import { sanitizeMcpName } from '../sanitize-mcp-name'
+import { ANSWER_ARRIVES_LATER, remoteMcpGrantedText } from '../request-answers'
 
 /**
  * The one capability this tool needs from the process that owns the query it
@@ -36,6 +38,8 @@ export function createRequestRemoteMcpTool(getProcess: () => RemoteMcpInjectionT
   return tool(
   'request_remote_mcp',
   `Request access to a remote MCP server. The user will be prompted to connect the MCP server (potentially going through OAuth), then assign it to this agent. After approval, the MCP tools become available.
+
+${ANSWER_ARRIVES_LATER}
 
 Use this when you need to interact with an MCP server that hasn't been configured for this agent yet. You should know the URL of the MCP server you want to connect to.
 
@@ -113,7 +117,7 @@ Never ask the user to paste a client secret into the chat. If they want you to l
 
       // If we get here, the user approved - read updated REMOTE_MCPS
       const remoteMcpsRaw = process.env.REMOTE_MCPS
-      let mcpInfo = ''
+      let grantedText = ''
       if (remoteMcpsRaw) {
         try {
           const mcps = JSON.parse(remoteMcpsRaw) as Array<{
@@ -124,12 +128,7 @@ Never ask the user to paste a client secret into the chat. If they want you to l
           }>
           const matchingMcps = mcps.filter((m) => remoteMcpIds.includes(m.id))
           if (matchingMcps.length > 0) {
-            const mcpBlocks = matchingMcps.map((matchingMcp) => {
-              const sanitizedName = sanitizeMcpName(matchingMcp.name)
-              const fullToolNames = matchingMcp.tools.map((t) => `mcp__${sanitizedName}__${t.name}`).join(', ')
-              return `MCP Server registered as: ${sanitizedName}\nUse these tools: ${fullToolNames}`
-            })
-            mcpInfo = `\n\n${mcpBlocks.join('\n\n')}\n\nThe tools are live in this session now (load them with ToolSearch if they are deferred) — continue with the original request. Scripts, dashboards and widgets can call them too: see /opt/gamut/docs/mcp-from-code.md.`
+            grantedText = remoteMcpGrantedText(matchingMcps)
 
             // Hot-add the approved server(s) to the running query. Awaited so
             // the tool result that names the tools is delivered only once they
@@ -173,7 +172,7 @@ Never ask the user to paste a client secret into the chat. If they want you to l
       // Approval resolved but the server never made it into REMOTE_MCPS (e.g.
       // it is not active and was filtered out). Without this warning the model
       // is told "granted" and then hunts for tools that will never register.
-      if (!mcpInfo) {
+      if (!grantedText) {
         return {
           content: [
             {
@@ -189,7 +188,7 @@ Never ask the user to paste a client secret into the chat. If they want you to l
         content: [
           {
             type: 'text' as const,
-            text: `Access to the remote MCP server has been granted.${mcpInfo}`,
+            text: grantedText,
           },
         ],
       }

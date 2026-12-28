@@ -411,6 +411,23 @@ describe('Stop and delete', () => {
     expect((await userRequestWaits.get('a', 'call-2'))?.notice).toMatchObject({ text: 'answer', outcome: 'answered' })
   })
 
+  it('a message in the session\'s chat closes its questions alone, telling the agent to read it, and leaves the rest open', async () => {
+    await asked()
+    const question = request({ id: 'call-q', kind: 'question', payload: { questions: [{ question: 'Which DB?' }], detached: true } })
+    await userRequestWaits.open({ waiter: { type: 'session', agentSlug: 'a', sessionId: 's1' }, request: question })
+    actor.inputs.announce.mockClear()
+
+    await closeUserRequestsOf('a', 's1', { repliedInChat: true })
+    await backgroundSettled()
+
+    expect(announced()).toEqual([{ type: 'resolved', id: 'call-q', outcome: 'superseded' }])
+    expect(actor.messages.deliver.mock.calls.map(([sent]) => sent)).toEqual([
+      expect.objectContaining({ content: closedNotice(question, true), options: { shouldQuery: false } }),
+    ])
+    expect(await userRequestWaits.get('a', 'call-q')).toBeNull()
+    expect((await userRequestWaits.get('a', 'call-1'))?.notice).toBeUndefined()
+  })
+
   it('a Stop\'s notice waits on its row while the machine is not running, starting nothing, and a later send delivers it', async () => {
     await asked()
     actor.container.status.mockResolvedValue({ status: 'stopped', port: 1 })

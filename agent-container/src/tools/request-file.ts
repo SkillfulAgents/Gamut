@@ -1,14 +1,15 @@
 /**
  * Request File Tool - Allows agents to request files from users
  *
- * This tool creates a pending request. The call returns once the host saved
- * it, with a note that the user answers later, and their answer arrives as a
- * message with the uploaded file path.
+ * This tool creates a pending request. The host releases it with the uploaded
+ * file's path, or at once with a note that the answer arrives later as a
+ * message (`pendingNote`).
  */
 
 import { tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
 import { inputManager, pendingNote } from '../input-manager'
+import { ANSWER_ARRIVES_LATER, fileUploadedText } from '../request-answers'
 
 export const requestFileTool = tool(
   'request_file',
@@ -16,7 +17,7 @@ export const requestFileTool = tool(
 
 Use this when you need the user to provide a file (document, image, data file, etc.) for processing.
 
-The tool returns at once. After the user uploads the file, the path where it was saved in the workspace arrives as a message.
+${ANSWER_ARRIVES_LATER} The answer is the path where the uploaded file was saved in the workspace.
 
 The user may also decline the request, optionally providing a reason.
 
@@ -74,7 +75,7 @@ Example usage:
         content: [
           {
             type: 'text' as const,
-            text: `User uploaded file to: ${filePath}`,
+            text: fileUploadedText(filePath),
           },
         ],
       }

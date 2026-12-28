@@ -38,7 +38,8 @@ listing marks the provider "one click", when the user wants to do it themselves 
 not log in to the service in your browser, when only they can get past a step
 (single sign-on, a second factor, an admin's approval), or when you have no
 browser. It opens the provider's setup form for them in this session, starting
-from the values you suggest, and returns once the integration is connected.
+from the values you suggest. The call returns at once, and a message tells you
+when the integration is connected or the user declined.
 Choose before step 4: the form creates the integration itself.
 
 Do not use `request_connected_account` or remote-MCP discovery for this flow.

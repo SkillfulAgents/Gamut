@@ -5,8 +5,8 @@
  *
  * Building blocks, not one rule. Which open question a typed reply may answer
  * differs by surface on purpose, and each keeps its own rule:
- * - chat (resolve-awaiting-input.ts): the first open question request that is
- *   not a recovered stub, whatever else is open; the connector then answers
+ * - chat (resolve-awaiting-input.ts): the first question request the turn is
+ *   held on that is not a recovered stub, whatever else is open; the connector then answers
  *   it only when its posted card asked exactly one question (Telegram), or
  *   not at all (every other connector);
  * - MCP (mcp-server/session-run.ts): only when the session waits on exactly

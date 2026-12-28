@@ -4,7 +4,6 @@ import type { ToolRendererProps } from '../renderer-types'
 import { askUserQuestionDef, type AskUserQuestionInput } from './definition'
 import { InlineMarkdown } from '../requests/inline-markdown'
 import type { UnansweredReason } from '../types'
-import { WAITING_LABEL, WAITING_NOTE } from '../requests/answer-notice'
 
 const UNANSWERED_LABELS: Record<UnansweredReason, string> = {
   skipped: 'Skipped',
@@ -81,8 +80,6 @@ export function QuestionAnswers({ questions, answers, unansweredQuestions, unans
               <span className="font-medium">{UNANSWERED_LABELS[unansweredQuestions[q.question]]}</span>
               {reasonFor(q.question) && <span> · {reasonFor(q.question)}</span>}
             </div>
-          ) : answers[q.question] === WAITING_NOTE ? (
-            <div className="bg-background text-muted-foreground rounded-item px-2 py-1 text-xs">{WAITING_LABEL}</div>
           ) : answers[q.question] && (
             <div className="bg-background text-green-800 dark:text-green-200 rounded-item px-2 py-1 text-xs">
               {/* An answer that is one of the options is agent text and is drawn like the

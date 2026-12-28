@@ -86,9 +86,11 @@ export interface HostCalls {
 /**
  * Which of a session's requests to a person close. `all` (its session or agent went) and `dropped`
  * (their call failed, or ended as it opened) close with no message, `dropped` only unanswered ones. A Stop's, `requestIds` and the
- * rows opened before `openedBefore` (epoch ms), tell the agent each one it closed unanswered.
+ * rows opened before `openedBefore` (epoch ms), tell the agent each one it closed unanswered. So does
+ * `repliedInChat`: the person wrote a message in the session's chat, which closes its questions alone,
+ * since the message may answer them and nothing waits on the rest.
  */
-export type UserRequestsClosed = { all: true } | { dropped: string[] } | { requestIds: string[]; openedBefore?: number }
+export type UserRequestsClosed = { all: true } | { dropped: string[] } | { requestIds: string[]; openedBefore?: number } | { repliedInChat: true }
 
 /** A request row: `answer` once a person answered it, or a Stop closed it (`closed`), until that message is sent. */
 export interface UserRequestRow {
