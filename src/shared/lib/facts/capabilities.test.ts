@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ClientFacts, ServerDistribution, ServerFacts } from './facts-schema'
-import { mayDownloadCode, offersRuntime, runsInAppSandbox, runtimeCapabilities, updatesItself } from './capabilities'
+import { mayDownloadCode, offersRuntime, runsInAppSandbox, runtimeCapabilities, showsMenuBarLiveActivity, updatesItself } from './capabilities'
 
 const server = (distribution: ServerDistribution): ServerFacts => ({ os: 'darwin', distribution })
 const desktop = (distribution: ClientFacts['distribution']): ClientFacts => ({ shell: 'electron', os: 'darwin', distribution })
@@ -89,5 +89,13 @@ describe('updatesItself', () => {
     expect(updatesItself(desktop('direct'))).toBe(true)
     expect(updatesItself(desktop('windows-store'))).toBe(false)
     expect(updatesItself({ shell: 'browser', os: null, distribution: null })).toBe(false)
+  })
+})
+
+describe('showsMenuBarLiveActivity', () => {
+  it('is true only for the desktop app on a Mac', () => {
+    expect(showsMenuBarLiveActivity(desktop('direct'))).toBe(true)
+    expect(showsMenuBarLiveActivity({ shell: 'electron', os: 'win32', distribution: 'direct' })).toBe(false)
+    expect(showsMenuBarLiveActivity({ shell: 'browser', os: null, distribution: null })).toBe(false)
   })
 })

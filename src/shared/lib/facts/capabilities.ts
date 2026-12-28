@@ -105,6 +105,16 @@ export function mayDownloadCode(server: ServerFacts): boolean {
   return server.distribution !== 'mac-app-store'
 }
 
+/**
+ * Whether the desktop app shows its working agents as a Live Activity in the
+ * macOS menu bar (docs/live-activity.md). The menu bar is this computer's, so
+ * it asks the client half. Live Activities came to the Mac in 27.3, which the
+ * bridge answers for itself: a version fact would only repeat the OS.
+ */
+export function showsMenuBarLiveActivity(client: ClientFacts): boolean {
+  return client.shell === 'electron' && client.os === 'darwin'
+}
+
 /** Whether the desktop app updates itself. A Store delivers the updates of the builds it distributes. */
 export function updatesItself(client: ClientFacts): boolean {
   return client.shell === 'electron' && client.distribution === 'direct'

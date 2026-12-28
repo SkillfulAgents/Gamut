@@ -16,20 +16,25 @@ const TEAM_ID = 'HL9SP7TJ3J'
 
 // Extra resources the Store build leaves out:
 // - mediaremote-adapter drives the music player through a private framework;
-// - spotlight-bridge (Spotlight search) is not part of the Store build yet.
+// - spotlight-bridge (Spotlight search) is not part of the Store build yet;
+// - live-activity (the menu bar Live Activity) isn't either: its extension needs
+//   a Store provisioning profile of its own. The extension, its signing step and
+//   its Info.plist key stay out with it.
 // Computer use's agent-desktop binary and helper are left out too: they control
 // other apps, which the sandbox forbids, and the Store build doesn't offer
 // computer use.
 const LEFT_OUT_RESOURCES = new Set([
   'mediaremote-adapter',
   'spotlight-bridge',
+  'live-activity',
   'agent-desktop/agent-desktop',
   'agent-desktop/agent-desktop-macos-helper',
 ])
 
 // Info.plist keys the Store build leaves out. CFBundleAlternateNames lists
 // other companies' products (Claude, Codex, ChatGPT) as names for the app.
-const { CFBundleAlternateNames: _alternateNames, ...extendInfo } = base.mac.extendInfo
+const { CFBundleAlternateNames: _alternateNames, NSSupportsLiveActivities: _liveActivities, ...extendInfo } = base.mac.extendInfo
+const { extraFiles: _liveActivityExtension, sign: _liveActivitySigning, ...mac } = base.mac
 
 // The Store takes a version of at most three integers (0.5.50, never
 // 0.5.50-rc.2), and a build number of one to three integers that grows with
@@ -57,7 +62,7 @@ module.exports = {
   // OAuth deep links' scheme is declared in Info.plist.
   protocols: [{ name: 'Gamut', schemes: ['superagent'] }],
   mac: {
-    ...base.mac,
+    ...mac,
     extraResources: base.mac.extraResources.filter((resource) => !LEFT_OUT_RESOURCES.has(resource.to)),
     bundleShortVersion: STORE_VERSION,
     bundleVersion: STORE_BUILD_NUMBER,

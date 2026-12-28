@@ -41,9 +41,17 @@ import {
   moveQuickDispatchDrag,
   endQuickDispatchDrag,
   openQuickDispatchWithFile,
+  showQuickDispatchWindow,
   drainQuickDispatchAttachPaths,
   getQuickDispatchWindow,
 } from './quick-dispatch-window'
+import {
+  liveActivityAgentsChanged,
+  parseLiveActivityLink,
+  showLiveActivityFixture,
+  startLiveActivity,
+  stopLiveActivity,
+} from './live-activity'
 import { captureQuickDispatchScreen, prepareQuickDispatchCapture, setQuickDispatchCaptureTarget } from './quick-dispatch-capture'
 import { isCaptureRect } from '@shared/lib/quick-dispatch-capture'
 import { loadQuickDispatchGlass } from './quick-dispatch-glass'
@@ -188,6 +196,8 @@ let mainWindow: BrowserWindow | null = null
 let apiServer: ReturnType<typeof serve> | null = null
 let notificationEventSource: EventSource | null = null
 let apiReady = false
+// The main window was made, and the quick-dispatch launcher can be.
+let startupFinished = false
 const pendingDashboardLinks: { agentSlug: string; dashboardSlug: string }[] = []
 const pendingProtocolUrls: string[] = []
 // Queues for notifications fired while the window was closed. The renderer
@@ -296,6 +306,13 @@ if (!app.isPackaged && process.argv.length >= 2) {
 }
 
 function canHandleDeepLinkNow(url: string) {
+  // The launcher can be built only once startup is over.
+  const liveActivityLink = parseLiveActivityLink(url, PROTOCOL_SCHEME)
+  if (liveActivityLink?.kind === 'compose') return startupFinished
+
+  // These bring back a main window that was closed. Startup makes the first one.
+  if (liveActivityLink || parseAgentDeepLink(url, PROTOCOL_SCHEME)) return !!mainWindow || startupFinished
+
   if (url.startsWith(`${PROTOCOL_SCHEME}://dashboard/`)) {
     return apiReady
   }
@@ -1266,6 +1283,15 @@ function handleDeepLinkUrl(url: string, fromQueue = false) {
     return
   }
 
+  // The menu bar Live Activity's New task button, and a click beside its rows.
+  const liveActivityLink = parseLiveActivityLink(url, PROTOCOL_SCHEME)
+  if (liveActivityLink) {
+    if (liveActivityLink.kind === 'compose') showQuickDispatchWindow()
+    else if (liveActivityLink.kind === 'open') showOrCreateMainWindow()
+    else showLiveActivityFixture(liveActivityLink.name)
+    return
+  }
+
   // Agent deep link — session-bearing links navigate straight to the session;
   // slug-only links resolve the agent's latest session first. Both bring the
   // window up the same way, so a link that arrives after the window was closed
@@ -1529,7 +1555,10 @@ function startNotificationListener(): void {
 
       // An agent's activity may have moved. With a window open this is a
       // no-op: the renderer heard the same event and pushes its list.
-      if (isAgentStatusEvent(data.type)) agentStatusSource.requestRefresh()
+      if (isAgentStatusEvent(data.type)) {
+        agentStatusSource.requestRefresh()
+        liveActivityAgentsChanged()
+      }
 
       if (data.type === 'os_notification') {
         // Only show notification if window is closed/destroyed.
@@ -1786,6 +1815,12 @@ async function startApp() {
     },
   })
 
+  // The menu bar Live Activity (macOS 27.3+). Not awaited: it loads a bridge and
+  // asks the OS, and boot shouldn't wait on either.
+  startLiveActivity({ activeTarget: activeApiTarget, scheme: PROTOCOL_SCHEME }).catch((error) => {
+    console.error('[LiveActivity] Failed to start:', error)
+  })
+
   // Restore keep-awake state from previous session (after window is ready so dialogs display correctly)
   const userSettings = await getUserSettings('local')
   restoreKeepAwakeOnStartup(userSettings.keepAwakeEnabled).catch((error) => {
@@ -1807,8 +1842,11 @@ async function startApp() {
     handleOpenedFile(filePath)
   }
   // The launcher window can now be built, so any files opened before startup
-  // finished (dock drop on macOS, argv above) can be delivered to it.
+  // finished (dock drop on macOS, argv above) can be delivered to it, and so can
+  // a New task link from the Live Activity.
+  startupFinished = true
   flushPendingOpenedFiles()
+  processPendingProtocolUrls()
 }
 
 // App lifecycle - handle activate separately
@@ -1907,7 +1945,6 @@ app.on('window-all-closed', () => {
 // queue until the launcher window has been pre-warmed. Registered at module
 // scope so it's live before `ready`, per Electron's guidance.
 const pendingOpenedFiles: string[] = []
-let quickDispatchReadyForFiles = false
 
 // Resolve real file paths from a process command line (the Windows/Linux path),
 // wiring the pure helper to Electron/fs. No-op on macOS and in dev builds.
@@ -1939,7 +1976,7 @@ function handleOpenedFile(filePath: string): void {
     handleOpenedImportPackage(filePath)
     return
   }
-  if (!quickDispatchReadyForFiles) {
+  if (!startupFinished) {
     pendingOpenedFiles.push(filePath)
     return
   }
@@ -1973,7 +2010,6 @@ ipcMain.handle('import-package:drain', async () => {
 ipcMain.handle('quick-dispatch:drain-attach', () => drainQuickDispatchAttachPaths())
 
 function flushPendingOpenedFiles(): void {
-  quickDispatchReadyForFiles = true
   while (pendingOpenedFiles.length > 0) {
     const filePath = pendingOpenedFiles.shift()
     if (filePath) openQuickDispatchWithFile(filePath)
@@ -2049,6 +2085,9 @@ async function gracefulShutdown() {
 
   // Give back a music player voice mode holds paused
   await releaseAllNowPlaying()
+
+  // Take the Live Activity out of the menu bar: it would outlive the app
+  await stopLiveActivity()
 
   // Stop notification listener
   stopNotificationListener()

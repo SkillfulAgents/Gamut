@@ -14,18 +14,21 @@ const {
   closeAllDashboardWindows,
   startCloudBootPrefetch,
   targetSwitched,
+  liveActivityTargetSwitched,
   settings,
 } = vi.hoisted(() => ({
   closeQuickDispatchWindow: vi.fn(),
   closeAllDashboardWindows: vi.fn(),
   startCloudBootPrefetch: vi.fn(async () => {}),
   targetSwitched: vi.fn(),
+  liveActivityTargetSwitched: vi.fn(),
   settings: { value: {} as Record<string, unknown>, failWrite: false },
 }))
 
 vi.mock('./quick-dispatch-window', () => ({ closeQuickDispatchWindow }))
 vi.mock('./dashboard-window', () => ({ closeAllDashboardWindows }))
 vi.mock('./agent-status-source', () => ({ agentStatusSource: { targetSwitched } }))
+vi.mock('./live-activity', () => ({ liveActivityTargetSwitched }))
 vi.mock('@shared/lib/services/cloud-boot-prefetch', () => ({ startCloudBootPrefetch }))
 
 vi.mock('@shared/lib/config/settings', () => ({
@@ -49,6 +52,7 @@ beforeEach(() => {
   closeAllDashboardWindows.mockClear()
   startCloudBootPrefetch.mockClear()
   targetSwitched.mockClear()
+  liveActivityTargetSwitched.mockClear()
 })
 
 describe('resolveApiTargetForRenderer', () => {
@@ -128,18 +132,20 @@ describe('applyPreferredApiTarget', () => {
     expect(settings.value.apiTarget).toBe('local')
   })
 
-  it('rebuilds the tray and app menu now, instead of waiting out their poll', async () => {
+  it('rebuilds the tray, the app menu and the Live Activity now, instead of waiting out their poll', async () => {
     // Both list agents from the effective target; until their shared list's
     // next poll, or the window's next push, the previous Superagent's agents
     // would sit in the menus.
     await applyPreferredApiTarget('cloud')
     expect(targetSwitched).toHaveBeenCalledTimes(1)
+    expect(liveActivityTargetSwitched).toHaveBeenCalledTimes(1)
   })
 
   it('rebuilds them switching back to local too', async () => {
     settings.value.apiTarget = 'cloud'
     await applyPreferredApiTarget('local')
     expect(targetSwitched).toHaveBeenCalledTimes(1)
+    expect(liveActivityTargetSwitched).toHaveBeenCalledTimes(1)
   })
 
   it('starts the workspace round trips here, before the reload', async () => {
@@ -163,6 +169,7 @@ describe('applyPreferredApiTarget', () => {
     expect(closeAllDashboardWindows).not.toHaveBeenCalled()
     expect(startCloudBootPrefetch).not.toHaveBeenCalled()
     expect(targetSwitched).not.toHaveBeenCalled()
+    expect(liveActivityTargetSwitched).not.toHaveBeenCalled()
   })
 
   it('does not call out for a target it refused to store', async () => {
