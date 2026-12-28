@@ -120,11 +120,17 @@ export function copyComposerChips(data: DataTransfer, dom: HTMLElement, text: st
 
 const formatting = 'p,br,strong,b,em,i,s,del,code,pre,a,h1,h2,h3,h4,h5,h6,ul,ol,li,blockquote,table,thead,tbody,tr,td,th,hr'
 
+export function selectedMessageRange(bubble: HTMLElement) {
+  const selection = window.getSelection()
+  if (!selection?.rangeCount || selection.isCollapsed) return null
+  const range = selection.getRangeAt(0)
+  return range.intersectsNode(bubble) ? range.cloneRange() : null
+}
+
 /** Work on the already rendered Markdown. This keeps per-send references and
  * emphasis without copying buttons, avatars, internal URLs or styling. */
-export function serializeMessageCopy(bubble: HTMLElement, selection: Selection | null) {
+export function serializeMessageCopy(bubble: HTMLElement, range: Range | null) {
   if (!bubble.querySelector('[data-chip],strong,em,del')) return null
-  const range = selection?.rangeCount && !selection.isCollapsed ? selection.getRangeAt(0) : null
   if (range && !bubble.contains(range.commonAncestorContainer)) return null
   const root = document.createElement('div')
   if (range) {
@@ -178,9 +184,9 @@ export function serializeMessageCopy(bubble: HTMLElement, selection: Selection |
 }
 
 export function copyMessageSelection(event: React.ClipboardEvent<HTMLElement>) {
-  const selection = window.getSelection()
-  if (!selection || selection.isCollapsed) return
-  const copy = serializeMessageCopy(event.currentTarget, selection)
+  const range = selectedMessageRange(event.currentTarget)
+  if (!range) return
+  const copy = serializeMessageCopy(event.currentTarget, range)
   if (!copy) return
   event.preventDefault()
   write(event.clipboardData, copy)
