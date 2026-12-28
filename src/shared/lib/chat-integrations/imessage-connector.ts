@@ -38,6 +38,7 @@ import { isAuthMode } from '../auth/mode'
 
 import WebSocket from 'ws'
 import type { UserRequestEvent } from '@shared/lib/tools/types'
+import { isDetachedRequest } from '@shared/lib/tools/requests/request-schema'
 import type { SessionActivity } from '@shared/lib/types/agent'
 import {
   ChatAgentIntegration,
@@ -122,6 +123,15 @@ interface PendingQuestion {
     question: string
     options: Array<{ label: string; value?: string }>
   }>
+  /** The agent did not wait on it: only a reply that names an option answers it, as other text may be about something else. */
+  answerLater: boolean
+}
+
+/** The option of the card's first question a reply names, by its number or its label. */
+function namedOption({ questions: [{ options }] }: PendingQuestion, reply: string): string | undefined {
+  const text = reply.trim()
+  const number = /^(\d+)[.)]?$/.exec(text)?.[1]
+  return ((number && options[Number(number) - 1]) || options.find(option => option.label.toLowerCase() === text.toLowerCase()))?.label
 }
 
 /**
@@ -670,6 +680,7 @@ export class IMessageConnector extends ChatAgentIntegration {
         question: q.question,
         options: q.options || [],
       })),
+      answerLater: isDetachedRequest({ payload: event }),
     })
     try {
       await this.postMessage(targetChatId, [{ type: 'text', value: text }])
@@ -795,7 +806,7 @@ export class IMessageConnector extends ChatAgentIntegration {
 
     // A question asked in this chat — resolve it with this message
     const question = [...this.pendingQuestions.values()].find(pending => pending.chatId === chatId)
-    if (question) {
+    if (question && (!question.answerLater || namedOption(question, text))) {
       this.markRead(chatId)
       this.resolveQuestion(question, text)
       // Don't emit as a regular message — it's an answer to a question
@@ -850,20 +861,8 @@ export class IMessageConnector extends ChatAgentIntegration {
     // Multi-question cards were already rendered as a single numbered list,
     // so the user's reply maps to the first (or only) question.
     const q = pending.questions[0]
-    let answer = userText.trim()
-
-    // Try to match by number
-    const num = parseInt(answer, 10)
-    if (!isNaN(num) && num >= 1 && num <= q.options.length) {
-      answer = q.options[num - 1].label
-    } else {
-      // Try exact label match (case-insensitive)
-      const match = q.options.find(o => o.label.toLowerCase() === answer.toLowerCase())
-      if (match) {
-        answer = match.label
-      }
-      // Otherwise use the raw text as "Other"
-    }
+    // A reply that names no option is the raw text, as "Other"
+    const answer = namedOption(pending, userText) ?? userText.trim()
 
     if (pending.questions.length === 1) {
       this.emitInteractiveResponse(toolUseId, {

@@ -387,6 +387,27 @@ describe('IMessageConnector', () => {
       expect(pending.has('q-5')).toBe(true)
     })
 
+    it.each([
+      ['2', 'Blue'],
+      ['2.', 'Blue'],
+      ['blue', 'Blue'],
+      ['2 more things', null],
+      ['now do the invoices', null],
+    ])('answers a question the agent did not wait on with %j only when that names an option', async (text, option) => {
+      await connector.sendUserRequestCard('chat-1', {
+        type: 'question_request', toolUseId: 'q-later', detached: true,
+        questions: [{ question: 'Pick a color', options: [{ label: 'Red' }, { label: 'Blue' }] }],
+      } as any)
+      const responses = vi.fn()
+      const messages = vi.fn()
+      connector.onEvent(async (event) => { (event.type === 'response' ? responses : messages)(event) })
+
+      ;(connector as any).handleMessageReceived({ messageId: 'msg-1', chatId: 'chat-1', from: '+10005551234', parts: [{ type: 'text', value: text }] })
+      await vi.waitFor(() => expect(responses.mock.calls.length + messages.mock.calls.length).toBe(1))
+
+      expect(responses.mock.calls.map(([event]) => event.value)).toEqual(option ? [{ 'Pick a color': option }] : [])
+    })
+
     it('resolves question by number', async () => {
       const event = {
         type: 'question_request' as const,

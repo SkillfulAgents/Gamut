@@ -86,7 +86,7 @@ export abstract class EmailAgentIntegration extends AgentIntegration {
     // about something else: it waits behind the request as an ordinary message.
     const sender = emailAddress(message.from)
     if (!sender || !(await agentUserEmails(context.integration.agentSlug)).has(sender)) return false
-    // As in chat and the app, the reply ends the wait and reaches the agent as a new message. It cannot approve anything.
+    // As in chat, the reply ends the wait and reaches the agent as a new message. It cannot approve anything.
     await context.actor.inputs.cancelAwaiting(context.sessionId)
     return false
   }

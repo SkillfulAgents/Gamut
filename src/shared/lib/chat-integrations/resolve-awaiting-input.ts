@@ -11,6 +11,7 @@
  * Extracted from the manager's inbound handler so the answer-vs-cancel decision (and the
  * dismiss-on-cancel wiring) is unit-testable without the full container/session harness.
  */
+import { isDetachedRequest } from '@shared/lib/tools/requests/request-schema'
 import { isOpenQuestion } from '@shared/lib/tools/requests/request-text'
 
 /** The chat's session, through its agent's actor, narrowed to what this decision needs. */
@@ -20,7 +21,7 @@ interface AwaitingSession {
    * surface), and its open requests, from the registry the app answers from too.
    */
   live(): Promise<{ isAwaitingInput: boolean; openRequests: Array<{ id: string; kind: string; payload: unknown }> }>
-  /** Cancel what the session waits on (a no-op when it waits on nothing). */
+  /** `InputOps.cancelAwaiting`: what the turn waits on is cancelled, and the questions the agent works on without close. */
   cancelAwaiting(): Promise<void>
 }
 
@@ -47,7 +48,8 @@ export async function consumeOrCancelAwaitingInput(opts: {
   // resolve that question so the same turn continues. isAwaitingInput is the source of
   // truth (it reflects taps, cancels, and answers from other surfaces), so we consume the message
   // only on a confirmed live resolve; a non-text message, a multi-question card, or any other
-  // awaiting type falls through to cancel.
+  // awaiting type falls through to cancel. So does a question the agent did not wait on: it may be
+  // long past, and the text about something else, so the agent reads the message as it is.
   const isPlainText = !!messageText.trim() && !hasFiles
   const live = isPlainText ? await session.live() : null
   if (live?.isAwaitingInput) {
@@ -57,7 +59,7 @@ export async function consumeOrCancelAwaitingInput(opts: {
     // Chat's rule (request-text.ts): the first open question card, whatever
     // else is open; the connector decides whether a typed reply can answer
     // it (Telegram: only a card that asked one question).
-    const pendingQuestion = live.openRequests.find(isOpenQuestion)
+    const pendingQuestion = live.openRequests.find((request) => isOpenQuestion(request) && !isDetachedRequest(request))
     if (pendingQuestion) {
       const answered = await connector.answerOpenQuestionWithText(chatId, pendingQuestion.id, answerText ?? messageText)
       if (answered) return true
