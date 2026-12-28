@@ -1,7 +1,9 @@
 /**
  * One script's process on this machine: started as the leader of a process
  * group of its own, so stopping it stops everything it started, and read as it
- * runs, so what it printed is there however it ends.
+ * runs, so what it printed is there however it ends. On macOS and Linux it
+ * never outlives this process, not even one that is killed. On Windows it can
+ * outlive one that crashed.
  */
 import { execFile, spawn, type ChildProcess } from 'child_process'
 import type { Socket } from 'net'
@@ -19,6 +21,18 @@ const KILLED_MS = 1_000
 /** What is kept of one output stream: its start and its latest part, in characters. */
 const HEAD_LIMIT = 100_000
 const TAIL_LIMIT = 900_000
+
+/**
+ * Runs its arguments as a command, in the group it leads, beside a guard. The
+ * guard is started by a shell of its own that ends at once, so it is not the
+ * script's child: a program that waits for all its children would wait for the
+ * guard too, and never end. The guard waits on descriptor 3, whose other end this process holds: a line says
+ * the script is over, and the end of it, that this process is gone, however it
+ * went. Then the guard stops the group, as `stopGroup` does.
+ */
+const GUARDED = `
+( (trap '' TERM; read -r line <&3 || { kill -TERM -$$; sleep ${STOP_GRACE_MS / 1000}; kill -KILL -$$; }) >/dev/null 2>&1 & )
+exec "$@" 3<&-`
 
 export interface ScriptOutput {
   stdout: string
@@ -69,13 +83,17 @@ class CappedText {
 
 export function startScriptProcess(command: string, args: string[]): ScriptProcess {
   const posix = process.platform !== 'win32'
-  const child = spawn(command, args, {
+  const [file, fileArgs]: [string, string[]] = posix ? ['/bin/sh', ['-c', GUARDED, 'sh', command, ...args]] : [command, args]
+  const child: ChildProcess = spawn(file, fileArgs, {
     // A group of its own. On Windows this would open a console window instead.
     detached: posix,
     windowsHide: true,
     // Nobody can type into it: a command that reads its input gets the end of it rather than waiting forever.
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: ['ignore', 'pipe', 'pipe', ...(posix ? ['pipe' as const] : [])],
   })
+  const guard = child.stdio[3] as Socket | undefined
+  guard?.on('error', () => {})
+  const dismissGuard = () => { guard?.end('over\n') }
   const stdout = new CappedText()
   const stderr = new CappedText()
   let reading = true
@@ -102,6 +120,7 @@ export function startScriptProcess(command: string, args: string[]): ScriptProce
     }
     child.once('error', (error: NodeJS.ErrnoException) => finish(error.code ?? 'ERROR'))
     child.once('exit', (code, signal) => {
+      dismissGuard()
       const exitCode = code ?? signal ?? 1
       const drained = setTimeout(() => finish(exitCode), DRAIN_MS)
       child.once('close', () => {
@@ -115,6 +134,7 @@ export function startScriptProcess(command: string, args: string[]): ScriptProce
     ended,
     output: () => ({ stdout: stdout.toString(), stderr: stderr.toString() }),
     stop: async () => {
+      dismissGuard()
       await (posix ? stopGroup(child) : stopWindowsTree(child))
       await Promise.race([ended, new Promise((resolve) => setTimeout(resolve, KILLED_MS))])
     },

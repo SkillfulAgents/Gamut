@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { ApiMessageOrBoundary } from '@shared/lib/types/api'
+import { backgroundResult, scriptNotice, scriptStatus } from '@shared/lib/tools/request-script-run/script-job-message'
 import { collectBackgroundTasks } from './background-tasks'
 
 const at = (minute: number) => new Date(Date.UTC(2026, 10, 20, 10, minute)).toISOString()
@@ -34,6 +35,40 @@ describe('collectBackgroundTasks', () => {
     expect(running[2]).toBe(tasks[0])
     expect(tasks.map(t => [t.taskId, t.running, t.detail])).toEqual([['bg9', true, 'sleep 60']])
   })
+  it('lists scripts on the user\'s machine from their calls to their end, with the output the agent has read', () => {
+    const run = 'mcp__user-input__request_script_run'
+    const script = (id: string, minute: number, jobId: string) => turn(minute, {
+      id, name: run, input: { script: `du ${id}`, explanation: 'Allow a scan?' },
+      result: [{ type: 'text', text: backgroundResult({ jobId, movedAfterMs: 30_000, notified: true, fromSubagent: false, stdout: 'so far', stderr: '' }) }],
+    })
+    const said = (minute: number, text: string) => ({ type: 'user', id: `u${minute}`, content: { text }, toolCalls: [], createdAt: at(minute) }) as unknown as ApiMessageOrBoundary
+    const { commands, running } = collectBackgroundTasks([
+      script('a', 1, 'script_a'),
+      script('b', 2, 'script_b'),
+      script('c', 3, 'script_c'),
+      turn(4, { id: 'd', name: run, input: { script: 'ls' }, result: 'Exit code: 0\n\nstdout:\nquick' }),
+      turn(5, { id: 'e', name: 'mcp__user-input__get_host_script', input: { job_id: 'script_b' }, result: scriptStatus({ jobId: 'script_b', label: 'a scan', ranMs: 9_000, notified: true }, { stdout: 'more by now', stderr: '' }) }),
+      // The agent stopped this one itself: no notice says so.
+      turn(5.5, { id: 'f', name: 'mcp__user-input__stop_host_script', input: { job_id: 'script_c' }, result: scriptStatus({ jobId: 'script_c', label: 'a scan', ranMs: 9_000, ending: { exitCode: 'SIGTERM', ranMs: 9_000, stoppedBy: 'agent' }, notified: true }, { stdout: 'until then', stderr: '' }) }),
+      said(6, scriptNotice('script_a', 'a scan', { exitCode: 3, ranMs: 60_000 }, { stdout: 'line 1\nline 2', stderr: 'broken' })),
+      // Its call is not among the loaded messages.
+      said(7, scriptNotice('script_old', 'an old scan', { exitCode: 0, ranMs: 60_000 })),
+    ], [], [
+      { id: 'script_b', kind: 'host-script', title: 'Script on your machine', waitingFor: '', detail: 'a scan', openedAt: at(2), stopEndsWork: true },
+      { id: 'script_new', kind: 'host-script', title: 'Script on your machine', waitingFor: '', detail: 'a new scan', openedAt: at(8), stopEndsWork: true },
+      { id: 'w1', kind: 'agent-session', title: 'helper', waitingFor: 'helper', openedAt: at(8), stopEndsWork: false },
+    ])
+    // The activity card lists them with the session's other waits.
+    expect(running).toEqual([])
+    expect(commands.map(({ taskId, detail, running, output, endReason }) => ({ taskId, detail, running, output, endReason }))).toEqual([
+      { taskId: 'script_new', detail: 'a new scan', running: true, output: null, endReason: null },
+      { taskId: 'script_old', detail: 'an old scan', running: false, output: null, endReason: null },
+      { taskId: 'script_c', detail: 'du c', running: false, output: 'until then', endReason: 'Stopped' },
+      { taskId: 'script_b', detail: 'du b', running: true, output: 'more by now', endReason: null },
+      { taskId: 'script_a', detail: 'du a', running: false, output: 'line 1\nline 2\nbroken', endReason: 'Failed' },
+    ])
+  })
+
   it('recognizes the launch id in legacy Bash results and preserves output from a live task outside the loaded page', () => {
     const { commands: tasks } = collectBackgroundTasks([
       turn(1, { id: 'a', name: 'Bash', input: { command: 'ls' }, result: 'Command running in background with ID: old-1.' }),

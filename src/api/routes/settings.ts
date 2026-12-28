@@ -1000,6 +1000,8 @@ settings.post('/factory-reset', async (c) => {
       // Best-effort: continue with reset even if remote revoke fails
     }
 
+    // The scripts agents left running on this machine: their waits go with the tables below.
+    await (await import('@shared/lib/host/script-calls')).stopAllScripts()
     // Through each agent's actor: this process may hold none of the containers.
     await stopAgentsAndRemoveWorkspaces()
     // Then whatever this process still holds, and folders no agent claims.

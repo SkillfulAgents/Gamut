@@ -10,6 +10,7 @@ const ERROR_LIMIT = 200
 
 const PAUSE_REASONS: Record<Exclude<PauseCause, 'wake'>, string> = {
   wait: 'it is waiting on another agent',
+  script: 'it is waiting for a script running on the user\'s machine',
   person: 'it is waiting for a person',
 }
 

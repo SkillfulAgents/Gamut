@@ -73,6 +73,10 @@ pending wake; a new wake replaces the previous one. Wakes are one-shot. If the
 condition is still unresolved after resuming, inspect the current state and
 schedule another wake if appropriate.
 
+Do not pause for something this session is already told about: an agent it
+invoked, a script running in the background on the user's machine, or a
+background command. End your turn, and the notification resumes the session.
+
 Only the main conversation can pause itself. A wake resumes the main
 conversation, never a subagent, so a subagent cannot call `schedule_resume`:
 have it finish and report back, then pause from the main conversation.

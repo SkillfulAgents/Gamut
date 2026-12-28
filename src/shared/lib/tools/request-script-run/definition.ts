@@ -4,6 +4,7 @@ export interface RequestScriptRunInput {
   script?: string
   explanation?: string
   scriptType?: string
+  run_in_background?: boolean
 }
 
 function parseInput(input: unknown): RequestScriptRunInput {
@@ -15,6 +16,17 @@ export const SCRIPT_TYPE_LABELS: Record<string, string> = {
   shell: 'Shell',
   powershell: 'PowerShell',
 }
+
+/** The tools for a script left running in the background. Their results carry the script's output. */
+export const getHostScriptDef = {
+  displayName: 'Read Script Output',
+  getSummary: () => null,
+} as const
+
+export const stopHostScriptDef = {
+  displayName: 'Stop Script',
+  getSummary: () => null,
+} as const
 
 function getSummary(input: unknown): string | null {
   const { scriptType, explanation } = parseInput(input)

@@ -71,7 +71,8 @@ import { LOST_AFTER_MS, sessionIdsInWaits, sessionWaits } from '@shared/lib/sess
 import { sessionWaits as sessionWaitsTable } from '../../db/schema'
 import { globalFeed } from '@shared/lib/notifications/global-feed'
 import { trackServerEvent } from '@shared/lib/analytics/server-analytics'
-import { afterCalleeEvent, afterCalleeSettled, cancelSweep, closeWaitsOf, openCalleeWait, recheckWaiter, stopWaitsOf, sweepWaits } from './wait-notices'
+import { cancelSweep, closeWaitsOf, recheckWaits as recheckWaiter, stopWaitsOf, sweepWaits } from '../session-waits'
+import { afterCalleeEvent, afterCalleeSettled, openCalleeWait } from './wait-notices'
 
 const A = { agentSlug: 'a', sessionId: 's1' }
 const B = { agentSlug: 'b', sessionId: 's9' }

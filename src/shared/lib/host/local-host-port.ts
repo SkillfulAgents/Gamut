@@ -123,9 +123,9 @@ export const localHostCalls: HostCallHandlers = {
       ? mockTargetApp(method, params)
       : (await computerUse()).placeComputerUseCall(method, params),
   computerUseAppIcon: async ({ app }) => (await import('@shared/lib/computer-use/app-icon')).getAppIconBase64(app),
-  hostScript: async ({ script, scriptType }) => (await import('./script')).runHostScript(script, scriptType),
+  hostScript: async (call) => (await import('./script-calls')).runScriptCall(call),
   loginRequest: async (request) => (await import('@shared/lib/browser-vault/login-host')).decideLoginRequest(request),
-  stopSessionWaits: async ({ waitId, ...waiter }) => (await import('@shared/lib/services/x-agent/wait-notices')).stopWaitsOf(waiter, waitId),
+  stopSessionWaits: async ({ waitId, ...waiter }) => (await import('@shared/lib/services/session-waits')).stopWaitsOf(waiter, waitId),
 }
 
 /** What each host event does in this process. */
@@ -137,6 +137,8 @@ export const localHostEvents: HostEventHandlers = {
     if (!isE2EMock()) (await computerUse()).endComputerUseTurn(sessionId)
   },
   sessionSettled: async (settle) => (await import('@shared/lib/services/x-agent/wait-notices')).afterCalleeSettled(settle),
+  sessionStopped: async (session) => (await import('@shared/lib/services/session-waits')).afterSessionStopped(session),
+  scriptCallEnded: async (call) => (await import('./script-calls')).endScriptCall(call),
 }
 
 export const localHostPort = createLocalHostPort({ calls: localHostCalls, events: localHostEvents })

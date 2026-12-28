@@ -12,16 +12,19 @@ import { changesOf } from '@shared/lib/db/batch'
 import { inList } from '@shared/lib/db/bound-parameters'
 import { sessionWaits as table, type SessionWaitRow } from '@shared/lib/db/schema'
 import {
+  isWaitOfKind,
   onKey,
   sessionWaitDataSchema,
+  waitedOnSession,
   waiterKey,
   waitOnSchema,
   type PauseCause,
   type SessionWait,
   type SessionWaitData,
   type SessionWaiter,
+  type SessionWaitInput,
   type Settle,
-  type WaitOn,
+  type WaitKind,
   type WaitOutcome,
 } from './session-wait-schema'
 
@@ -31,6 +34,9 @@ export interface SessionRef {
   agentSlug: string
   sessionId: string
 }
+
+/** The session as a wait's waiter. */
+export const waiterOf = ({ agentSlug, sessionId }: SessionRef): SessionWaiter => ({ type: 'session', agentSlug, sessionId })
 
 const KNOWN_KINDS: ReadonlySet<string> = new Set(waitOnSchema.options.map((option) => option.shape.kind.value))
 
@@ -65,10 +71,11 @@ export const sessionWaits = {
    * Opens the wait, or replaces the one the waiter already holds on the same
    * thing. The replacement is a new row with a new id: a delivery of the old
    * row's notice already in flight finds its row gone and sends nothing.
+   * `id`: for something waited on once, which already has an id of its own.
    */
-  async open(data: SessionWaitData): Promise<SessionWait> {
+  async open(data: SessionWaitInput, id: string = randomUUID()): Promise<SessionWait> {
     const parsed = sessionWaitDataSchema.parse(data)
-    const row = { id: randomUUID(), kind: data.on.kind, waiterKey: waiterKey(data.waiter), onKey: onKey(data.on), data: parsed, createdAt: new Date() }
+    const row = { id, kind: data.on.kind, waiterKey: waiterKey(data.waiter), onKey: onKey(data.on), data: parsed, createdAt: new Date() }
     await db.insert(table)
       .values(row)
       .onConflictDoUpdate({ target: [table.waiterKey, table.kind, table.onKey], set: { id: row.id, data: row.data, createdAt: row.createdAt } })
@@ -85,8 +92,9 @@ export const sessionWaits = {
   },
 
   /** Lookup 2: who waits on this? Each resolver calls it with its own kind and key. */
-  async waitingOn(kind: WaitOn['kind'], key: string | readonly string[]): Promise<SessionWait[]> {
-    return waitsOf(await db.select().from(table).where(and(eq(table.kind, kind), typeof key === 'string' ? eq(table.onKey, key) : inList(table.onKey, key))))
+  async waitingOn<K extends WaitKind>(kind: K, key: string | readonly string[]): Promise<SessionWait<K>[]> {
+    const rows = await db.select().from(table).where(and(eq(table.kind, kind), typeof key === 'string' ? eq(table.onKey, key) : inList(table.onKey, key)))
+    return (await waitsOf(rows)).filter((wait) => isWaitOfKind(wait, kind))
   },
 
   async all(): Promise<SessionWait[]> {
@@ -126,7 +134,7 @@ export function deleteAgentWaitsStatement(agentSlug: string) {
 export async function sessionIdsInWaits(agentSlug: string): Promise<Set<string>> {
   const ids = new Set<string>()
   for (const wait of await sessionWaits.touching(agentSlug)) {
-    for (const end of [wait.waiter, wait.on]) if (end.agentSlug === agentSlug) ids.add(end.sessionId)
+    for (const end of [wait.waiter, waitedOnSession(wait.on)]) if (end?.agentSlug === agentSlug) ids.add(end.sessionId)
   }
   return ids
 }
@@ -139,7 +147,7 @@ export interface CalleeLook {
   asks: string[]
   lastActivityAt: number
   /** Its pending wake and its own waits, with when each opened (epoch ms), and when a wake fires. */
-  waits: Array<{ cause: 'wake' | 'wait'; openedAt: number; resumesAt?: number }>
+  waits: Array<{ cause: Exclude<PauseCause, 'person'>; openedAt: number; resumesAt?: number }>
   /** The cards its calls are held on. */
   cards: string[]
 }

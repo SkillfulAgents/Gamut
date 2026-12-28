@@ -43,6 +43,7 @@ import { requestBrowserInputTool } from './tools/request-browser-input'
 import { createRequestLoginTool } from './tools/request-login'
 import { createAddSignInMethodTool } from './tools/add-sign-in-method'
 import { requestScriptRunTool } from './tools/request-script-run'
+import { hostScriptTools } from './tools/host-scripts'
 import { createBrowserTools } from './tools/browser'
 import { COMPUTER_USE_SERVER, computerUseTools } from './tools/computer-use'
 import { createDashboardTool } from './tools/create-dashboard'
@@ -106,7 +107,7 @@ export function createUserInputMcpServer(
       deliverFileTool, deliverSessionTool, requestFileTool, requestBrowserInputTool,
       createRequestLoginTool(getSessionId),
       createAddSignInMethodTool(),
-      ...(includeScriptRun ? [requestScriptRunTool] : []),
+      ...(includeScriptRun ? [requestScriptRunTool, ...hostScriptTools] : []),
       ...(includeComposioTriggers ? [getAvailableTriggersTool, setupTriggerTool] : []),
       ...(includeComposioTriggers || includeWebhookEndpoints
         ? [listTriggersTool, updateTriggerTool, cancelTriggerTool]

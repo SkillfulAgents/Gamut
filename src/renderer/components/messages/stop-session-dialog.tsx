@@ -13,8 +13,8 @@ import type { LabeledBackgroundTask } from '@renderer/lib/background-task-label'
 interface StopSessionDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
-  /** The background work that would survive a plain stop. A wait is on an agent it called. */
-  tasks: Array<LabeledBackgroundTask & { isWait?: boolean }>
+  /** The background work that would survive a plain stop. `runsOn`: an agent it called, which stopping only stops waiting for. */
+  tasks: Array<LabeledBackgroundTask & { runsOn?: boolean }>
   /**
    * A response is being generated. When false the agent is only waiting on
    * its background tasks, so there is no turn to stop by itself.
@@ -35,7 +35,7 @@ export function StopSessionDialog({ open, onOpenChange, tasks, turnInProgress, o
   const count = tasks.length
   const noun = count === 1 ? 'background task' : 'background tasks'
   // Stopping a wait stops only the waiting: the agent it called works on.
-  const waits = tasks.filter((task) => task.isWait).length
+  const waits = tasks.filter((task) => task.runsOn).length
   const commands = count - waits
   const endsNote = commands === 0 ? '' : ` Stopping ends ${waits === 0 ? (count === 1 ? 'it' : 'them') : `the ${commands === 1 ? 'task' : 'tasks'}`} now.`
   const waitNote = waits === 0 ? '' : ` ${waits === 1 ? 'An agent it called keeps' : 'Agents it called keep'} working, and stopping only stops waiting for ${waits === 1 ? 'it' : 'them'}.`

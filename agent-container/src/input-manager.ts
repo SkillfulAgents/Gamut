@@ -75,6 +75,8 @@ const AUTOMATED_INPUT_TYPES: ReadonlySet<string> = new Set([
   'setup_trigger',
   'cancel_trigger',
   'add_sign_in_method',
+  'get_host_script',
+  'stop_host_script',
 ])
 export const AUTOMATED_INPUT_TTL_MS = 10 * 60 * 1000
 

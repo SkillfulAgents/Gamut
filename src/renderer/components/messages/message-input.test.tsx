@@ -15,8 +15,9 @@ import type { DataTransferResult } from '@renderer/lib/file-utils'
 import type { BackgroundTaskRef } from '@renderer/lib/background-task-label'
 
 const mockCreateSession = { mutateAsync: vi.fn(), isPending: false, error: null }
+import type { ApiSession } from '@shared/lib/types/api'
 let mockSessions: Array<{ id: string }> = []
-let mockSession: { waitingOn?: Array<{ agentSlug: string; sessionId: string; waitId: string; openedAt: string }> } | undefined
+let mockSession: Pick<ApiSession, 'waits' | 'waitingOn'> | undefined
 let mockAgentName = 'Test Agent'
 const mockRenameUntitled = vi.fn()
 vi.mock('@renderer/hooks/use-sessions', () => ({
@@ -1153,6 +1154,33 @@ describe('MessageInput', () => {
       expect(await screen.findByTestId('stop-session-dialog-tasks')).toHaveTextContent('Helper B')
       await user.click(screen.getByTestId('stop-session-keep-tasks'))
       expect(mockInterruptSession.mutateAsync).toHaveBeenCalledWith({ sessionId: 's-1', agentSlug: 'agent-1', scope: 'turn' })
+    })
+  })
+
+  describe('stopping while a script runs on the user\'s machine', () => {
+    const script = { id: 'script_1', kind: 'host-script', title: 'Script on your machine', waitingFor: 'a script on your machine', detail: 'a scan of the disk', openedAt: '2026-01-01T00:00:00Z', stopEndsWork: true }
+
+    it('says that stopping ends it, unlike an agent it called', async () => {
+      mockSession = { waits: [script] }
+      const user = userEvent.setup()
+      renderWithProviders(<MessageInput sessionId="s-1" agentSlug="agent-1" />)
+
+      await user.click(screen.getByTestId('stop-button'))
+      const dialog = await screen.findByTestId('stop-session-dialog')
+      expect(dialog).toHaveTextContent('Stop the background task?')
+      expect(dialog).toHaveTextContent('Stopping ends it now.')
+      expect(dialog).not.toHaveTextContent('keeps working')
+      expect(screen.getByTestId('stop-session-dialog-tasks')).toHaveTextContent('Script on your machinea scan of the disk')
+      expect(screen.getByTestId('stop-session-everything')).toHaveTextContent('Stop task')
+    })
+
+    it('tells the two apart when it waits on both', async () => {
+      mockSession = { waits: [script, { id: 'w1', kind: 'agent-session', title: 'helper-b', waitingFor: 'helper-b', openedAt: script.openedAt, stopEndsWork: false, session: { agentSlug: 'helper-b', sessionId: 's9' } }] }
+      const user = userEvent.setup()
+      renderWithProviders(<MessageInput sessionId="s-1" agentSlug="agent-1" />)
+
+      await user.click(screen.getByTestId('stop-button'))
+      expect(await screen.findByTestId('stop-session-dialog')).toHaveTextContent('Stopping ends the task now. An agent it called keeps working, and stopping only stops waiting for it.')
     })
   })
 

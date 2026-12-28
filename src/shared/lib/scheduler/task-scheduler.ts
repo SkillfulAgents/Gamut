@@ -40,7 +40,7 @@ import { background } from '@shared/lib/background'
 import { PassTask, Task, taskManager, type Service, type TaskContext, type TaskResult } from '@shared/lib/background-work'
 import { AGENT_CRON_TASK_TYPE, WAKE_RETRY_WINDOW_MS, agentCronPayloadSchema, type AgentCronPayload } from './agent-cron-schema'
 import { deliverSessionWake } from './wake-delivery'
-import { cancelSweep, lookAgainSoon, SESSION_WAITS_SWEEP_TASK, sweepWaits } from '@shared/lib/services/x-agent/wait-notices'
+import { cancelSweep, lookAgainSoon, SESSION_WAITS_SWEEP_TASK, sweepWaits } from '@shared/lib/services/session-waits'
 
 /**
  * How soon a task that is still due is looked at again: one held by its previous
@@ -114,7 +114,7 @@ class TaskScheduler implements Service {
     this.isRunning = true
     console.log('[TaskScheduler] Starting scheduler...')
     await this.rebuildWakeups()
-    // Once after start: a callee the host no longer follows is attached on its first look, and judged on the next.
+    // Once after start: a script that ended with the last run is told of, and a callee the host no longer follows is attached on its first look, and judged on the next.
     await lookAgainSoon()
     console.log('[TaskScheduler] Scheduler started')
   }
@@ -154,7 +154,7 @@ class TaskScheduler implements Service {
   }
 
   /**
-   * Answer the sessions whose callee was lost while the host was down, or
+   * Answer the sessions whose wait ended while the host was down, or
    * whose notice could not go, as `rebuildWakeups` sets wakeups: a failure is
    * reported and tried again.
    */

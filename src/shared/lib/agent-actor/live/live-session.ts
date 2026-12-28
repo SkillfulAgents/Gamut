@@ -658,9 +658,10 @@ export class LiveSession {
       this.ctx.workflows.stopAll()
     }
     // A host script or computer-use command of the stopped turn whose grant
-    // check is still in flight registers and runs nothing when it lands; a
-    // subagent the stop spared keeps its own.
-    this.toolCalls.dropHostRunChecks((parent) => !this.subagents.isSparedFrame(parent))
+    // check is still in flight registers and runs nothing when it lands, and a
+    // script its call still waits for stops; a subagent the stop spared keeps
+    // its own.
+    this.toolCalls.dropHostRuns((parent) => !this.subagents.isSparedFrame(parent))
 
     if (this.isActive) {
       // Only the turn ended. The renderer resets its streaming state off this
@@ -737,12 +738,13 @@ export class LiveSession {
   /**
    * The runtime that made this session's calls is gone, and the calls with
    * it: a host script or computer-use command whose grant check is still in
-   * flight runs nothing when the check lands, and an auto-run that has not
-   * reached the machine yet does not start. A recovery that resumes the
+   * flight runs nothing when the check lands, an auto-run that has not
+   * reached the machine yet does not start, and a script a call still waits
+   * for stops. A recovery that resumes the
    * conversation runs in a new process, which makes its own calls.
    */
   abandonHostRuns(): void {
-    this.toolCalls.dropHostRunChecks()
+    this.toolCalls.dropHostRuns()
   }
 
   /** Recovery claims this session: it was mid-turn when the runtime died. */
@@ -915,7 +917,7 @@ export class LiveSession {
     this.subagents.dropHeldToolInputs()
     // The session is gone: a sign-in the host is still deciding raises no card.
     this.toolCalls.dropLoginDecisions()
-    if (!options.replaced) this.toolCalls.dropHostRunChecks()
+    if (!options.replaced) this.toolCalls.dropHostRuns()
   }
 
   // ===========================================================================
@@ -1015,7 +1017,7 @@ export class LiveSession {
     // Nor does a sign-in it asked for that the host is still deciding, or a
     // host run whose grant check is in flight.
     this.toolCalls.dropLoginDecisions(parentToolId)
-    this.toolCalls.dropHostRunChecks((parent) => parent === parentToolId)
+    this.toolCalls.dropHostRuns((parent) => parent === parentToolId)
     const orphaned = this.ctx.requests.resolveRequestsByParent(parentToolId, 'invalidated')
     if (orphaned.length === 0) return
     for (const request of orphaned) {

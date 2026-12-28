@@ -178,8 +178,9 @@ vi.mock('child_process', () => ({
 
 // What the run-script route runs on the machine.
 const mockRunScript = vi.fn()
-vi.mock('@shared/lib/host/script', () => ({
-  runHostScript: (...args: unknown[]) => mockRunScript(...args),
+vi.mock('@shared/lib/host/script-calls', () => ({
+  runScriptCall: (...args: unknown[]) => mockRunScript(...args),
+  endScriptCall: vi.fn(async () => {}),
 }))
 
 const mockCredentialSuggest = vi.fn()
@@ -438,9 +439,9 @@ vi.mock('@shared/lib/db', () => ({
 }))
 
 // The session waits live in a table this file's database does not have.
-vi.mock('@shared/lib/services/x-agent/wait-notices', async (importOriginal) => ({
-  ...await importOriginal<typeof import('@shared/lib/services/x-agent/wait-notices')>(),
-  recheckWaiter: vi.fn(async () => {}),
+vi.mock('@shared/lib/services/session-waits', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@shared/lib/services/session-waits')>(),
+  recheckWaits: vi.fn(async () => {}),
   closeWaitsOf: vi.fn(async () => {}),
   stopWaitsOf: vi.fn(async () => false),
 }))
@@ -986,7 +987,7 @@ import { appendMentions } from '@shared/lib/utils/mentions'
 import { appendComputerUseNote } from '@shared/lib/utils/computer-use-note'
 import { listSessions, listSessionsByIds, getSessionMessagesWithCompact, getSessionMessagesPage, getSessionMessagesDelta, getSessionSummary, sessionExists, sessionIsKnown, isSessionRegistered, deleteSession, getSession, getSessionWithMetadata, getSessionMetadata, updateSessionName, registerSession, readSessionMetadata, updateSessionMetadata } from '@shared/lib/services/session-service'
 import { sessionWaits } from '@shared/lib/session-waits'
-import { stopWaitsOf } from '@shared/lib/services/x-agent/wait-notices'
+import { stopWaitsOf } from '@shared/lib/services/session-waits'
 import { createScheduledTask, getPendingWakeForSession, listCompletedOneTimeTasks, listPendingScheduledTasks, listPendingWakesByAgent, updateScheduleExpression } from '@shared/lib/services/scheduled-task-service'
 import { listArtifactsFromFilesystem } from '@shared/lib/services/artifact-service'
 import { scanArtifactsIn } from '@shared/lib/services/artifact-scan'
@@ -12373,15 +12374,29 @@ describe('session existence guards read metadata, not the transcript', () => {
     })
   })
 
-  it('lists the sessions it waits on', async () => {
-    vi.mocked(sessionWaits.heldBy).mockResolvedValueOnce([{
-      id: 'w1', createdAt: new Date('2026-03-01T09:00:00Z'), on: { agentSlug: 'helper-b', sessionId: 's9', toolUseId: 'invoke-b' },
-    }] as never)
+  it('lists everything it waits on, oldest first, and the sessions among them as older clients read them', async () => {
+    const script = { kind: 'host-script', jobId: 'script_1', toolUseId: 'run-1', label: 'a scan of the disk' }
+    vi.mocked(sessionWaits.heldBy).mockResolvedValueOnce([
+      { id: 'script_1', createdAt: new Date('2026-03-01T09:05:30Z'), since: Date.parse('2026-03-01T09:05:00Z'), on: script },
+      { id: 'w1', createdAt: new Date('2026-03-01T09:00:00Z'), since: 0, on: { kind: 'agent-session', agentSlug: 'helper-b', sessionId: 's9', toolUseId: 'invoke-b' } },
+    ] as never)
 
     const res = await getReq(app, '/api/agents/test-agent/sessions/sess-1')
 
     expect(sessionWaits.heldBy).toHaveBeenCalledWith({ type: 'session', agentSlug: 'test-agent', sessionId: 'sess-1' })
-    expect((await res.json()).waitingOn).toEqual([
+    const { waits, waitingOn } = await res.json()
+    expect(waits).toEqual([
+      {
+        id: 'w1', kind: 'agent-session', title: 'helper-b', waitingFor: 'helper-b', stopEndsWork: false,
+        toolUseId: 'invoke-b', session: { agentSlug: 'helper-b', sessionId: 's9' }, openedAt: '2026-03-01T09:00:00.000Z',
+      },
+      // Timed from the script's start, not from when its call stopped waiting for it.
+      {
+        id: 'script_1', kind: 'host-script', title: 'Script on your machine', waitingFor: 'a script on your machine', detail: 'a scan of the disk',
+        stopEndsWork: true, toolUseId: 'run-1', openedAt: '2026-03-01T09:05:00.000Z',
+      },
+    ])
+    expect(waitingOn).toEqual([
       { agentSlug: 'helper-b', sessionId: 's9', toolUseId: 'invoke-b', waitId: 'w1', openedAt: '2026-03-01T09:00:00.000Z' },
     ])
   })
@@ -12614,7 +12629,7 @@ describe('POST /:id/sessions/:sessionId/run-script — once-grants are single-us
     mockContainerFetch.mockResolvedValue(
       new Response(JSON.stringify({ success: true }), { status: 200 }),
     )
-    mockRunScript.mockResolvedValue({ exitCode: 0, stdout: 'ok', stderr: '' })
+    mockRunScript.mockResolvedValue({ status: 'ended', exitCode: 0, stdout: 'ok', stderr: '' })
   })
 
   afterEach(async () => {

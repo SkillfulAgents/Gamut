@@ -129,6 +129,8 @@ export const pendingUserInputRequestSchema = z.discriminatedUnion('kind', [
       script: lenientString,
       explanation: lenientString,
       scriptType: lenientString,
+      /** The agent asked for the background: its call does not wait for the script. */
+      runInBackground: z.boolean().optional().catch(undefined),
     }),
   }),
   baseRequest.extend({

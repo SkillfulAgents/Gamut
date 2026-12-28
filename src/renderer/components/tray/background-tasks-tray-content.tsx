@@ -79,7 +79,7 @@ function TaskDetail({ task, agentSlug, sessionId, onBack }: { task: BackgroundTa
         {stop.isError && <p role="alert" className="mb-2 text-xs text-destructive">Could not stop this task. Try again.</p>}
         {task.detail && (
           <section>
-            <h3 className="text-xs text-muted-foreground">{task.isMonitor ? 'Watching' : 'Command'}</h3>
+            <h3 className="text-xs text-muted-foreground">{task.isMonitor ? 'Watching' : task.isScript ? 'Script' : 'Command'}</h3>
             <pre className={cn('mt-1.5 whitespace-pre-wrap break-words rounded-item bg-muted/60 px-3 py-2 text-xs text-foreground', !task.isMonitor && 'font-mono')}>
               {task.detail}
             </pre>
@@ -103,8 +103,8 @@ function TaskDetail({ task, agentSlug, sessionId, onBack }: { task: BackgroundTa
 }
 
 /**
- * The drawer's Background tasks tab: the session's background commands and
- * monitors, Running then Done, drilling into one with its command, the output
+ * The drawer's Background tasks tab: the session's background commands,
+ * monitors and scripts on the user's machine, Running then Done, drilling into one with its command, the output
  * the agent read, and a stop control while it runs.
  */
 interface BackgroundTasksPanelProps {

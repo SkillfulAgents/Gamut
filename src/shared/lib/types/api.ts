@@ -151,6 +151,31 @@ export interface ApiDiscoverableAgent {
 // Session API Types
 // ============================================================================
 
+/**
+ * Something a session waits on, whatever kind of thing it is: every view that
+ * lists waits lists these. The session is idle meanwhile, and is resumed when
+ * the wait is over.
+ */
+export interface ApiSessionWait {
+  /** What stopping it names (`POST …/tasks/:id/stop`). */
+  id: string
+  /** 'agent-session', 'host-script', or one this client does not know: the fields below are enough to list it. */
+  kind: string
+  /** Names it in a list. For an agent, its slug: the client knows its name. */
+  title: string
+  /** Completes "Waiting for …". */
+  waitingFor: string
+  detail?: string
+  /** When what it waits on started (ISO). */
+  openedAt: string
+  /** Stopping it ends the work itself, not only the waiting for it. */
+  stopEndsWork: boolean
+  /** The transcript's tool call that opened it, if known. */
+  toolUseId?: string
+  /** The session it is on, when it is on one. */
+  session?: { agentSlug: string; sessionId: string }
+}
+
 /** A session another session waits on. */
 export interface ApiWaitedOnSession {
   agentSlug: string
@@ -207,7 +232,9 @@ export interface ApiSession extends RuntimeOptions {
   pendingWakeTaskId?: string
   pendingWakeNote?: string
   pendingWakeSummary?: string
-  /** The agents' sessions this one waits on, from its invokes. On the single-session read only. */
+  /** Everything this session waits on, oldest first. On the single-session read only. Older servers omit it. */
+  waits?: ApiSessionWait[]
+  /** The agents' sessions among `waits`, as clients from before it read them. */
   waitingOn?: ApiWaitedOnSession[]
   /** Auth mode: the people who wrote in it, in the order they first did. */
   participants?: ApiSessionParticipant[]

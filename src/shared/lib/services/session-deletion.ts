@@ -9,7 +9,7 @@ import { cancelPendingWakeForSession } from './scheduled-task-service'
 import { deleteSessionUnreadMarks } from './session-unread-service'
 import { sessionWaits } from '@shared/lib/session-waits'
 import { unlinkTodosFromSessions } from './todo-service'
-import { closeWaitsOf } from './x-agent/wait-notices'
+import { closeWaitsOf } from './session-waits'
 
 /**
  * Delete one session and what the host keeps about it outside the agent: the

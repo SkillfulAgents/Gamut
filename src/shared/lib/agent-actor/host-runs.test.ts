@@ -71,7 +71,7 @@ function fakeHost(answers: CallAnswers = {}) {
     computerUsePermissions: async () => null,
     computerUse: async ({ method }) => ({ output: `${method} ok` }),
     computerUseAppIcon: async () => 'ICON',
-    hostScript: async () => ({ exitCode: 0, stdout: 'hello', stderr: '' }),
+    hostScript: async () => ({ status: 'ended' as const, exitCode: 0, stdout: 'hello', stderr: '' }),
   }
   const port: HostPort = {
     call: (async (name: keyof HostCalls, request: unknown) => {
@@ -346,11 +346,11 @@ describe('runScript', () => {
 
   it('runs the script and delivers its exit code and output as the agent reads them', async () => {
     const { actor, park, containerCalls, settled } = fakeActor()
-    const host = fakeHost({ hostScript: async () => ({ exitCode: 1, stdout: 'out', stderr: 'err' }) })
+    const host = fakeHost({ hostScript: async () => ({ status: 'ended' as const, exitCode: 1, stdout: 'out', stderr: 'err' }) })
     park('sr-1', 'script_run')
 
     expect(await runScript(actor, host.port, scriptRun())).toEqual({ status: 'resolved' })
-    expect(host.calls).toEqual([['hostScript', { script: 'sw_vers', scriptType: 'shell' }]])
+    expect(host.calls).toEqual([['hostScript', { agentSlug: 'agent-1', sessionId: SESSION, toolUseId: 'sr-1', script: 'sw_vers', scriptType: 'shell' }]])
     expect(containerCalls).toEqual([
       { path: '/inputs/sr-1/resolve', body: { value: 'Exit code: 1\n\nstdout:\nout\n\nstderr:\nerr' } },
     ])
@@ -369,21 +369,73 @@ describe('runScript', () => {
     expect(host.calls).toEqual([])
   })
 
-  it('tells the agent a script was stopped at its limit, not that it exited with 1', async () => {
-    const { actor, park, containerCalls } = fakeActor()
-    const host = fakeHost({ hostScript: async () => ({ exitCode: 'timed_out', timedOutAfterMs: 30_000, stdout: 'so far', stderr: '' }) })
-    park('sr-1', 'script_run')
-    await runScript(actor, host.port, scriptRun())
-    expect(containerCalls[0].body).toEqual({
-      value: 'Timed out: the script was still running after 30 seconds, so it was stopped, along with everything it had started. What it did until then was not undone.\n\nstdout:\nso far',
+  describe('whose script runs on in the background', () => {
+    const running = { status: 'running' as const, jobId: 'script_1', notified: true, stdout: 'so far', stderr: '' }
+    const valueSent = (calls: Array<{ body: unknown }>) => (calls[0].body as { value: string }).value
+
+    it('answers the call with the job id, its output so far, and that the session will hear', async () => {
+      const { actor, park, containerCalls, settled } = fakeActor()
+      const host = fakeHost({ hostScript: async () => ({ ...running, movedAfterMs: 30_000 }) })
+      park('sr-1', 'script_run')
+      expect(await runScript(actor, host.port, scriptRun())).toEqual({ status: 'resolved' })
+
+      expect(valueSent(containerCalls)).toBe(
+        'Still running after 30 seconds, so it moved to the background as job script_1, where it keeps running. '
+        + 'You will be notified in this session when it ends, with its exit code and the end of its output. Do not poll it or sleep while you wait. '
+        + 'get_host_script reads its output, stop_host_script stops it.\n\nstdout:\nso far',
+      )
+      expect(settled).toEqual([{ id: 'sr-1', how: 'complete', outcome: 'answered' }])
+      expect(host.sent).toEqual([['analytics', { event: 'script_executed', properties: { scriptType: 'shell', background: true } }]])
     })
-    expect(host.sent).toEqual([['analytics', { event: 'script_executed', properties: { scriptType: 'shell', exitCode: 'timed_out' } }]])
+
+    it('takes the background and the explanation from the request, not from the decision', async () => {
+      const { actor, requests, containerCalls } = fakeActor()
+      const host = fakeHost({ hostScript: async () => running })
+      requests.register({
+        id: 'sr-1', kind: 'script_run', scope: { agentSlug: 'agent-1', sessionId: SESSION }, blocking: true, autoApproved: false,
+        payload: { script: 'sw_vers', scriptType: 'shell', explanation: 'Allow a scan?', runInBackground: true },
+      })
+      await runScript(actor, host.port, scriptRun())
+      expect(host.calls).toEqual([['hostScript', expect.objectContaining({ explanation: 'Allow a scan?', background: true })]])
+      expect(valueSent(containerCalls)).toMatch(/^Running in the background as job script_1\. You will be notified/)
+    })
+
+    it('tells a subagent that the main conversation hears, and an agent nobody will tell to look later', async () => {
+      const sub = fakeActor()
+      sub.requests.register({
+        id: 'sr-1', kind: 'script_run', scope: { agentSlug: 'agent-1', sessionId: SESSION }, blocking: true, autoApproved: false, parentToolUseId: 'task-1', payload: {},
+      })
+      await runScript(sub.actor, fakeHost({ hostScript: async () => running }).port, scriptRun())
+      expect(valueSent(sub.containerCalls)).toContain('The main conversation, not you, is notified')
+
+      const untold = fakeActor()
+      untold.park('sr-1', 'script_run')
+      await runScript(untold.actor, fakeHost({ hostScript: async () => ({ ...running, notified: false }) }).port, scriptRun())
+      expect(valueSent(untold.containerCalls)).toContain('This session will not be notified when it ends')
+    })
+
+    // The request stays open, and approving it again would run a second copy.
+    it('stops the script when the agent could not be told of it', async () => {
+      const dropped = ['scriptCallEnded', { agentSlug: 'agent-1', sessionId: SESSION, toolUseId: 'sr-1', unheard: true }]
+      const refused = fakeActor({ containerOk: false })
+      const host = fakeHost({ hostScript: async () => running })
+      refused.park('sr-1', 'script_run')
+      expect(await runScript(refused.actor, host.port, scriptRun())).toMatchObject({ status: 'undeliverable' })
+      expect(host.sent).toEqual([dropped])
+
+      const unreachable = fakeActor()
+      const other = fakeHost({ hostScript: async () => running })
+      unreachable.park('sr-1', 'script_run')
+      unreachable.actor.container.fetch = async () => { throw new Error('container down') }
+      await expect(runScript(unreachable.actor, other.port, scriptRun())).rejects.toThrow('container down')
+      expect(other.sent).toEqual([dropped])
+    })
   })
 
   it('leaves out empty output streams', async () => {
     const { actor, park, containerCalls } = fakeActor()
     park('sr-1', 'script_run')
-    await runScript(actor, fakeHost({ hostScript: async () => ({ exitCode: 0, stdout: '', stderr: '' }) }).port, scriptRun())
+    await runScript(actor, fakeHost({ hostScript: async () => ({ status: 'ended' as const, exitCode: 0, stdout: '', stderr: '' }) }).port, scriptRun())
     expect(containerCalls[0].body).toEqual({ value: 'Exit code: 0' })
   })
 

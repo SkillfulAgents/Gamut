@@ -955,7 +955,7 @@ describe('ToolCalls', () => {
       await settle()
       expect(mocks.runAutoApproved).toHaveBeenCalledTimes(1)
       // A Stop drops the call queued behind the parked one with it, and frees the line.
-      h.calls.dropHostRunChecks()
+      h.calls.dropHostRuns()
       await settle()
       expect(mocks.runAutoApproved).toHaveBeenCalledTimes(1)
       h.calls.mainToolUse(use('t_safari3', 'mcp__agent-desktop__computer_snapshot', { app: 'Safari' }))
@@ -1008,6 +1008,31 @@ describe('ToolCalls', () => {
       expect(h.open('t_cu2')).toMatchObject({ parentToolUseId: 'toolu_parent' })
     })
 
+    it('tells the host a script\'s call is over, by its result or by a Stop, once', async () => {
+      const h = harness()
+      const tool = 'mcp__user-input__request_script_run'
+      const input = { script: 'sleep 60', scriptType: 'shell', explanation: 'Allow it?' }
+      const over = () => h.host.sent('scriptCallEnded').map(({ toolUseId }) => toolUseId)
+      h.grant('use_host_shell')
+      onPlatform('darwin')
+
+      h.calls.mainToolUse(use('t_done', tool, input))
+      h.calls.mainToolUse(use('t_main', tool, input))
+      h.calls.subagentStreamedToolUse(use('t_spared', tool, input), 'toolu_spared')
+      await settle()
+      // A Stop's own result for the call it interrupts comes this way too, before the turn is marked stopped.
+      h.calls.mainToolResults({ message: { content: [{ type: 'tool_result', tool_use_id: 't_done', is_error: true, content: 'The user doesn\'t want to proceed' }] } })
+      expect(over()).toEqual(['t_done'])
+      // A message sent mid-turn settles the open requests: the script runs on, and a Stop still reaches it.
+      h.requests.resolve('t_main', 'superseded')
+
+      h.calls.dropHostRuns((parent) => parent !== 'toolu_spared')
+      expect(over()).toEqual(['t_done', 't_main'])
+      h.calls.dropHostRuns()
+      h.calls.dropHostRuns()
+      expect(over()).toEqual(['t_done', 't_main', 't_spared'])
+    })
+
     it('releases a subagent\'s parked call when the Stop that ends the subagent drops it, and keeps a spared one\'s', async () => {
       const h = harness()
       h.grant('use_application:Safari')
@@ -1016,10 +1041,10 @@ describe('ToolCalls', () => {
       h.calls.mainToolUse(use('t_main', 'mcp__agent-desktop__computer_snapshot', { app: 'Safari' }))
       await settle()
 
-      h.calls.dropHostRunChecks((parent) => parent !== 'toolu_spared')
+      h.calls.dropHostRuns((parent) => parent !== 'toolu_spared')
       await settle()
       expect(mocks.runAutoApproved).not.toHaveBeenCalled()
-      h.calls.dropHostRunChecks()
+      h.calls.dropHostRuns()
       await settle()
       // The main call was dropped with its caller: it runs nothing either.
       expect(mocks.runAutoApproved).not.toHaveBeenCalled()

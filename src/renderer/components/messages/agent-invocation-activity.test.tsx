@@ -50,17 +50,17 @@ it.each(['new call', 'follow-up', 'older host'])('keeps an invocation out of the
   )
 
   const header = within(screen.getByTestId('invoke-agent-row'))
-  expect(screen.queryByTestId('agent-call-activity-row')).toBeNull()
+  expect(screen.queryByTestId('wait-activity-row')).toBeNull()
   act(() => { client.setQueryData(requests, [review]) })
   expect(await screen.findByText('Waiting for input...')).toBeVisible()
-  expect(screen.queryByTestId('agent-call-activity-row')).toBeNull()
+  expect(screen.queryByTestId('wait-activity-row')).toBeNull()
   expect(header.getByLabelText('Waiting for input')).toBeVisible()
 
   // Another call to the same agent can still be awaiting approval after ours is allowed.
   const other = { ...review, id: 'other', payload: { xAgent: { ...review.payload.xAgent, toolUseId: 'other' } } }
   act(() => { client.setQueryData(requests, scenario === 'older host' ? [] : [other]) })
   expect(await header.findByLabelText('Working')).toBeVisible()
-  expect(screen.queryByTestId('agent-call-activity-row')).toBeNull()
+  expect(screen.queryByTestId('wait-activity-row')).toBeNull()
 })
 
 it.each(['receipt', 'tool result'])('requires an open wait even if the %s arrives first, and checks off the wait when it closes', async delivery => {
@@ -99,10 +99,10 @@ it.each(['receipt', 'tool result'])('requires an open wait even if the %s arrive
   })
   transcript(call)
   const view = render(thread(call))
-  const row = () => screen.getByTestId('agent-call-activity-row')
+  const row = () => screen.getByTestId('wait-activity-row')
   const header = screen.getByTestId('invoke-agent-row')
   // The target still reports the previous turn. No new delivery or wait yet.
-  expect(screen.queryByTestId('agent-call-activity-row')).toBeNull()
+  expect(screen.queryByTestId('wait-activity-row')).toBeNull()
   expect(within(header).getByLabelText('Working')).toBeVisible()
   expect(apiJson).not.toHaveBeenCalled()
 
@@ -116,7 +116,7 @@ it.each(['receipt', 'tool result'])('requires an open wait even if the %s arrive
     view.rerender(thread(delivered))
   }
   await waitFor(() => expect(apiJson).toHaveBeenCalledWith('/api/agents/analyst/sessions/existing'))
-  expect(screen.queryByTestId('agent-call-activity-row')).toBeNull()
+  expect(screen.queryByTestId('wait-activity-row')).toBeNull()
   expect(within(header).getByLabelText('Working')).toBeVisible()
 
   // The session_updated handler refreshes the caller's detail snapshot.

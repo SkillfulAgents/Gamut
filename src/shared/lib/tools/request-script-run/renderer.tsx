@@ -2,8 +2,8 @@ import { defineToolRenderer } from '../renderer-types'
 import { Terminal } from 'lucide-react'
 import { cn } from '@shared/lib/utils/cn'
 import type { ToolRendererProps } from '../renderer-types'
-import { Field, FieldLabel } from '../ui/shared'
-import { requestScriptRunDef, SCRIPT_TYPE_LABELS } from './definition'
+import { Field, FieldLabel, ResultBlock } from '../ui/shared'
+import { getHostScriptDef, requestScriptRunDef, SCRIPT_TYPE_LABELS, stopHostScriptDef } from './definition'
 
 const parseInput = requestScriptRunDef.parseInput
 
@@ -46,3 +46,10 @@ export const requestScriptRunRenderer = defineToolRenderer(requestScriptRunDef, 
   icon: Terminal,
   ExpandedView,
 })
+
+function ScriptStatusView({ result, isError }: ToolRendererProps) {
+  return <ResultBlock result={result} isError={isError} />
+}
+
+export const getHostScriptRenderer = defineToolRenderer(getHostScriptDef, { icon: Terminal, ExpandedView: ScriptStatusView })
+export const stopHostScriptRenderer = defineToolRenderer(stopHostScriptDef, { icon: Terminal, ExpandedView: ScriptStatusView })
