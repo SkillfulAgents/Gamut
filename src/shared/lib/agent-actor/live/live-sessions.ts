@@ -293,7 +293,7 @@ export class LiveSessions {
 
   /** A Stop stops the session's opens in flight, all or only `ids`: each closes the row it made when it lands, telling the agent. */
   cancelRequestOpens(sessionId: string, ids?: string[]): void {
-    this.states.get(sessionId)?.toolCalls.dropRequestOpens((id) => !ids || ids.includes(id), 'stopped')
+    this.states.get(sessionId)?.toolCalls.dropRequestOpens(ids, 'stopped')
   }
 
   /** What `recordRuntime` last recorded for the session. */

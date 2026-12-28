@@ -1018,10 +1018,9 @@ export class LiveSession {
    * it, and fail the container's pending input so a late click lands nowhere.
    */
   private invalidateSubagentRequests(parentToolId: string): void {
-    // Nor does a sign-in it asked for that the host is still deciding, a
-    // request whose row is opening, or a host run whose grant check is in flight.
+    // Nor does a sign-in it asked for that the host is still deciding, or a
+    // host run whose grant check is in flight.
     this.toolCalls.dropLoginDecisions(parentToolId)
-    this.toolCalls.dropRequestOpens((_, parent) => parent === parentToolId)
     this.toolCalls.dropHostRunChecks((parent) => parent === parentToolId)
     const orphaned = this.ctx.requests.resolveRequestsByParent(parentToolId, 'invalidated')
     if (orphaned.length === 0) return

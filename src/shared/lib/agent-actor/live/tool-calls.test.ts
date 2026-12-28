@@ -490,7 +490,7 @@ describe('ToolCalls', () => {
       await settle()
       expect(h.calls.openingRequestIds()).toEqual(['t_script'])
 
-      h.calls.dropRequestOpens((id) => id === 't_script', 'stopped')
+      h.calls.dropRequestOpens(['t_script'], 'stopped')
       opened.resolve('open')
       await settle()
       expect(h.open('t_script')).toBeNull()
@@ -510,17 +510,26 @@ describe('ToolCalls', () => {
       expect(closes(h)).toEqual([])
     })
 
-    it('opens a subagent\'s script once, though its complete message carries the call again', async () => {
+    it.each([
+      ['AskUserQuestion', { questions: [{ question: 'Which?', header: 'Pick', options: [], multiSelect: false }] }, 'question'],
+      ['mcp__user-input__request_secret', { secretName: 'KEY' }, 'secret'],
+      ['mcp__user-input__request_connected_account', { toolkit: 'gmail' }, 'connected_account'],
+      ['mcp__user-input__request_file', { description: 'The photo' }, 'file'],
+      ['mcp__user-input__request_remote_mcp', { url: 'https://mcp.example.com/mcp' }, 'remote_mcp'],
+      ['mcp__user-input__request_integration_setup', { provider: 'slack', reason: 'To chat' }, 'integration_setup'],
+      ['mcp__user-input__request_script_run', { script: 'ls', scriptType: 'shell' }, 'script_run'],
+    ])('leaves a subagent\'s %s parked, so its answer returns to that subagent: a message reaches the main conversation alone', async (name, input, kind) => {
       onPlatform('darwin')
       const h = harness({ answers: { openUserRequest: 'open' } })
-      const call = use('t_script', 'mcp__user-input__request_script_run', { script: 'ls', scriptType: 'shell' })
-      h.calls.subagentStreamedToolUse(call, 't_task')
+      h.calls.subagentStreamedToolUse(use('t_ask', name, input), 't_task')
+      await settle()
+      // Its complete message carries the call again.
+      h.calls.subagentMessageToolUse(use('t_ask', name, input), 't_task')
       await settle()
 
-      h.calls.subagentMessageToolUse(call, 't_task')
-      await settle()
-      expect(h.host.calls.filter(([name]) => name === 'openUserRequest')).toHaveLength(1)
-      expect(closes(h)).toEqual([])
+      expect(h.open('t_ask')).toMatchObject({ kind, blocking: true, parentToolUseId: 't_task' })
+      expect(h.open('t_ask')!.payload).not.toHaveProperty('detached')
+      expect(h.host.calls.map(([call]) => call)).not.toContain('openUserRequest')
     })
   })
 

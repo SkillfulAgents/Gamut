@@ -275,18 +275,28 @@ export function isReplayableUserInputRequest(request: PendingUserInputRequest): 
   return (request.payload as Record<string, unknown>).recovered !== true
 }
 
-/** The kinds a person answers later: their call returns at once. The rest need the person now (a screen, a browser) and stay parked. */
-export const DETACHED_KINDS: ReadonlySet<UserInputRequestKind> = new Set([
+/** The kinds a person can answer later. The rest need the person now (a screen, a browser) and stay parked. */
+const DETACHED_KINDS: ReadonlySet<UserInputRequestKind> = new Set([
   'question', 'secret', 'connected_account', 'file', 'remote_mcp', 'integration_setup', 'script_run',
 ])
+
+/**
+ * Whether a call returns at once and its answer arrives later as a message.
+ * Who asked decides it, whatever the kind: a message reaches the main
+ * conversation alone, never a subagent, so a subagent's call stays parked and
+ * the answer returns through it, to the one that asked.
+ */
+export function detachesRequest(kind: UserInputRequestKind, parentToolUseId: string | undefined): boolean {
+  return parentToolUseId === undefined && DETACHED_KINDS.has(kind)
+}
 
 /**
  * A request whose call the host answered at once with a waiting note: the
  * person's answer reaches the agent later as a message, and a session wait row
  * (user-request) keeps it open across turns and restarts.
  */
-export function isDetachedRequest(request: PendingUserInputRequest): boolean {
-  return request.payload.detached === true
+export function isDetachedRequest(request: { payload: unknown }): boolean {
+  return !!request.payload && typeof request.payload === 'object' && 'detached' in request.payload && request.payload.detached === true
 }
 
 export function storeForKind(kind: UserInputRequestKind): UserInputRequestStore {
