@@ -17,7 +17,12 @@ vi.mock('@renderer/lib/upload', () => ({
   uploadFileChunked: vi.fn(),
 }))
 
+import { reconcilePendingMessages, type PendingMessage } from '@renderer/components/messages/pending-message'
+import { beginMessageSend, nextMessageOrder, waitForMessageIds } from '@renderer/lib/message-refresh'
 import {
+  type MessagesPage,
+  messagesQueryFn,
+  useCancelQueuedMessage,
   useMessages,
   useSendMessage,
   useDeleteToolCall,
@@ -229,6 +234,219 @@ describe('useMessages forward delta', () => {
     inflight[0].resolve({ messages, nextCursor: 'older-cursor' })
     await waitFor(() => expect(result.current.isFetching).toBe(false))
   }
+
+  const queued = { uuid: 'u2', queued: true, content: 'queued', wroteAt: '2026-01-01T00:00:04Z' }
+
+  it('publishes a pending-only delta and the next receipt with its empty queue in one cache update', async () => {
+    const wrapper = createWrapper()
+    const { result } = renderHook(() => useMessages('s1', 'agent-1'), { wrapper })
+    await settleInitialPage(wrapper, result, [user('u1'), assistant('a1')])
+    expect(result.current.pendingMessages).toBeUndefined()
+    expect(result.current.pendingRead).toBeUndefined()
+    act(() => { void result.current.refetch() })
+    await waitFor(() => expect(inflight).toHaveLength(2))
+    inflight[1].resolve({ messages: [], pendingMessages: [queued], anchor: 'u1' })
+    await waitFor(() => expect(result.current.pendingMessages).toEqual([queued]))
+    expect(result.current.data?.map((m) => m.id)).toEqual(['u1', 'a1'])
+    const firstRead = result.current.pendingRead!
+    act(() => { void result.current.refetch() })
+    await waitFor(() => expect(inflight).toHaveLength(3))
+    inflight[2].resolve({ messages: [user('u1'), assistant('a1'), user('u2')], pendingMessages: [], anchor: 'u1' })
+    await waitFor(() => expect(result.current.data?.map((m) => m.id)).toEqual(['u1', 'a1', 'u2']))
+    expect(result.current.pendingMessages).toEqual([])
+    expect(result.current.pendingRead).toBeGreaterThan(firstRead)
+  })
+
+  it('ignores the queue on an older page even when it arrives after pickup', async () => {
+    const wrapper = createWrapper()
+    const { result } = renderHook(() => useMessages('s1', 'agent-1'), { wrapper })
+    await waitFor(() => expect(inflight).toHaveLength(1))
+    inflight[0].resolve({ messages: [user('u1'), assistant('a1')], nextCursor: 'cursor', pendingMessages: [queued] })
+    await waitFor(() => expect(result.current.pendingMessages).toEqual([queued]))
+    act(() => { void result.current.fetchOlder() })
+    await waitFor(() => expect(inflight).toHaveLength(2))
+    act(() => { void result.current.refetch() })
+    await waitFor(() => expect(inflight).toHaveLength(3))
+    inflight[2].resolve({ messages: [user('u1'), assistant('a1'), user('u2')], pendingMessages: [], anchor: 'u1' })
+    await waitFor(() => expect(result.current.pendingMessages).toEqual([]))
+    const order = result.current.pendingRead
+    inflight[1].resolve({ messages: [user('older')], pendingMessages: [queued], nextCursor: null })
+    await waitFor(() => expect(result.current.data?.[0].id).toBe('older'))
+    expect(result.current.pendingMessages).toEqual([])
+    expect(result.current.pendingRead).toBe(order)
+  })
+
+  it('takes only the replacement page queue on resync', async () => {
+    const wrapper = createWrapper()
+    const { result } = renderHook(() => useMessages('s1', 'agent-1'), { wrapper })
+    await settleInitialPage(wrapper, result, [user('u1'), assistant('a1')])
+    act(() => { void result.current.refetch() })
+    await waitFor(() => expect(inflight).toHaveLength(2))
+    inflight[1].resolve({ messages: [], resync: true, pendingMessages: [queued], anchor: null })
+    await waitFor(() => expect(inflight).toHaveLength(3))
+    expect(result.current.pendingMessages).toBeUndefined()
+    inflight[2].resolve({ messages: [user('u2')], pendingMessages: [], nextCursor: null })
+    await waitFor(() => expect(result.current.pendingMessages).toEqual([]))
+    expect(result.current.data?.map((m) => m.id)).toEqual(['u2'])
+  })
+
+  it.each(['before', 'during'])('joins an anonymous send begun %s a read without holding another session', async (when) => {
+    const wrapper = createWrapper()
+    const done = when === 'before' ? beginMessageSend('s1') : undefined
+    const { result } = renderHook(() => [useMessages('s1', 'agent-1'), useMessages('s2', 'agent-1')], { wrapper })
+    await waitFor(() => expect(inflight).toHaveLength(2))
+    const finish = done ?? beginMessageSend('s1')
+    try {
+      inflight[0].resolve({ messages: [user('u2')], pendingMessages: [], nextCursor: null })
+      inflight[1].resolve({ messages: [user('other')], pendingMessages: [], nextCursor: null })
+      await waitFor(() => expect(result.current[1].data?.[0].id).toBe('other'))
+      expect(result.current[0].data).toBeUndefined()
+      const acknowledged = nextMessageOrder()
+      finish()
+      await waitFor(() => expect(result.current[0].data?.[0].id).toBe('u2'))
+      // The read's authority is fixed when it starts, not when it resolves.
+      expect(result.current[0].pendingRead).toBeLessThan(acknowledged)
+    } finally {
+      finish()
+    }
+  })
+
+  // Enumerate every ordering that respects the two independent sequences.
+  // The POST reply can arrive before pickup, before the write, or after both.
+  function* interleave(a: string[], b: string[]): Generator<string[]> {
+    if (!a.length || !b.length) {
+      yield [...a, ...b]
+      return
+    }
+    for (const tail of interleave(a.slice(1), b)) yield [a[0], ...tail]
+    for (const tail of interleave(a, b.slice(1))) yield [b[0], ...tail]
+  }
+
+  it.each(['ordinary', 'merged'])('renders one copy at every step in all 168 orderings of GET, POST and %s write', async (kind) => {
+    const get = messagesQueryFn(new QueryClient(), ['messages', 's1', 'agent-1'], '/messages')
+    const read = ['start GET', 'take snapshot', 'return GET']
+    const row = kind === 'ordinary' ? user('u2') : { ...user('batch'), mergedSendUuids: ['other', 'u2'] }
+    let checked = 0
+    for (const reply of interleave(['acknowledge'], ['pick up', 'write'])) {
+      for (const order of interleave(read, ['submit', 'register', ...reply])) {
+        let local: PendingMessage | undefined
+        let finish: (() => void) | undefined
+        let snapshot: unknown
+        let page: MessagesPage = { messages: [], nextCursor: null }
+        let registered = false
+        let pickedUp = false
+        let written = false
+        try {
+          for (const step of order) {
+            switch (step) {
+              case 'submit':
+                finish = beginMessageSend('s1')
+                local = { text: queued.content, localId: 'client', sentAt: 0 }
+                break
+              case 'register': registered = true; break
+              case 'pick up': pickedUp = true; break
+              case 'write': written = true; break
+              case 'acknowledge':
+                local = { ...local!, uuid: queued.uuid, queued: true, acknowledged: nextMessageOrder() }
+                finish!()
+                break
+              case 'start GET':
+                void get({ signal: new AbortController().signal }).then((data) => { page = data })
+                break
+              case 'take snapshot':
+                snapshot = {
+                  messages: written ? [row] : [], nextCursor: null,
+                  pendingMessages: registered && !written ? [{ ...queued, pickedUp }] : [],
+                }
+                break
+              case 'return GET': inflight.at(-1)!.resolve(snapshot); break
+            }
+            // Drain the real fetch and publication microtasks without a timer.
+            await new Promise<void>((resolve) => setImmediate(resolve))
+            const { rows } = reconcilePendingMessages({ ...page, local: local ? [local] : [], peers: [], discarded: [] })
+            expect(rows.length + page.messages.length, order.join(' → ') + ' at ' + step).toBe(local ? 1 : 0)
+          }
+          expect(page.pendingRead).toBeDefined()
+          checked++
+        } finally {
+          finish?.()
+        }
+      }
+    }
+    expect(checked).toBe(168)
+  })
+
+  it('warns on a hard navigation only until every in-flight send in the window has settled', () => {
+    const canUnload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+    expect(canUnload()).toBe(true)
+    const first = beginMessageSend('s1')
+    const second = beginMessageSend('s1')
+    const third = beginMessageSend('s2')
+    try {
+      expect(canUnload()).toBe(false)
+      second()
+      first()
+      expect(canUnload()).toBe(false)
+      third()
+      expect(canUnload()).toBe(true)
+    } finally {
+      first()
+      second()
+      third()
+    }
+  })
+
+  it('releases a superseded GET even when two sends are unresolved and handles responses in reverse order', async () => {
+    const finishA = beginMessageSend('s1')
+    const finishB = beginMessageSend('s1')
+    try {
+      const controller = new AbortController()
+      const cancelled = waitForMessageIds('s1', controller.signal)
+      const settled = vi.fn()
+      const current = waitForMessageIds('s1', new AbortController().signal).then(settled)
+      controller.abort()
+      await expect(cancelled).rejects.toMatchObject({ name: 'AbortError' })
+      finishB()
+      await Promise.resolve()
+      expect(settled).not.toHaveBeenCalled()
+      finishA()
+      await current
+      expect(settled).toHaveBeenCalledOnce()
+    } finally {
+      finishA()
+      finishB()
+    }
+  })
+
+  it.each([true, false])('invalidates an older snapshot on cancel, including stale aliases (cancelled=%s)', async (cancelled) => {
+    const wrapper = createWrapper()
+    const first = ['messages', 's1', 'agent-1']
+    const alias = ['messages', 's1', 'agent-alias']
+    const other = ['messages', 's2', 'agent-1']
+    const page = { messages: [user('u1')], pendingMessages: [queued], nextCursor: null, pendingRead: 2 }
+    for (const key of [first, alias, other]) wrapper.queryClient.setQueryData(key, page)
+    const { result } = renderHook(() => useCancelQueuedMessage(), { wrapper })
+    const refresh = wrapper.queryClient.fetchQuery({
+      queryKey: first, queryFn: messagesQueryFn(wrapper.queryClient, first, '/messages'),
+    }).catch(() => undefined)
+    let request!: Promise<unknown>
+    act(() => { request = result.current.mutateAsync({ sessionId: 's1', agentSlug: 'agent-1', uuid: 'u2' }) })
+    await waitFor(() => expect(inflight).toHaveLength(2))
+    expect(inflight[1].url).toBe('/api/agents/agent-1/sessions/s1/queued-messages/u2')
+    await act(async () => {
+      inflight[1].resolve({ cancelled })
+      await request
+      await refresh
+    })
+    expect(inflight[0].init?.signal?.aborted).toBe(true)
+    inflight[0].resolve(page)
+    for (const key of [first, alias]) {
+      expect(wrapper.queryClient.getQueryData(key)).toEqual({
+        ...page, pendingMessages: cancelled ? [] : [{ ...queued, pickedUp: true }],
+      })
+    }
+    expect(wrapper.queryClient.getQueryData(other)).toEqual(page)
+  })
 
   it('refetches as a forward delta anchored on the last settled item and merges the upserts', async () => {
     const wrapper = createWrapper()

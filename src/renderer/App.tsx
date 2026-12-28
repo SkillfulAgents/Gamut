@@ -4,6 +4,7 @@ import { AnalyticsProvider } from './context/analytics-context'
 import { AuthGate } from './components/auth/auth-gate'
 import { NavTransientProvider } from './context/nav-transient-context'
 import { ConnectivityProvider } from './context/connectivity-context'
+import { OutgoingMessagesProvider } from './context/pending-messages-context'
 import { DraftsProvider } from './context/drafts-context'
 import { SearchProvider } from './context/search-context'
 import { Toaster } from './components/ui/sonner'
@@ -24,7 +25,9 @@ export default function App() {
                   <SearchProvider>
                     <ErrorBoundary>
                       <PreopenNotificationStream />
-                      <RouterMount router={router} />
+                      <OutgoingMessagesProvider>
+                        <RouterMount router={router} />
+                      </OutgoingMessagesProvider>
                       <Toaster />
                     </ErrorBoundary>
                   </SearchProvider>

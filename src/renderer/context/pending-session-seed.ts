@@ -1,4 +1,5 @@
 import type { PendingMessage } from '@renderer/components/messages/pending-message'
+import { nextMessageOrder } from '@renderer/lib/message-refresh'
 
 // Wizard/CreateAgentForm run outside AgentShell; the shell copies a seed during
 // render and clears it only after that render commits.
@@ -13,6 +14,7 @@ export function seedPendingSessionMessage(
   seeds.set(sessionId, {
     localId: messageUuid,
     uuid: messageUuid,
+    acknowledged: nextMessageOrder(),
     text: initialMessage,
     sentAt: Date.now(),
     sender,

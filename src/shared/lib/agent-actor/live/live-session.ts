@@ -53,6 +53,7 @@ import { transcriptPath, type SessionStore } from '../session-store'
 import type { HostPort } from '../host-port'
 import type { HostRunActor } from '../host-runs'
 import { computeActivity } from './activity'
+import { PendingSends } from './pending-sends'
 import type { SessionModelRuntime } from './live-sessions'
 import { BackgroundTasks, isTerminalTaskStatus, type ActiveBackgroundTaskSnapshot } from './background-tasks'
 import { MainStream } from './main-stream'
@@ -296,6 +297,7 @@ export class LiveSession {
    * history readers see a completed call. Cleared at turn boundaries.
    */
   readonly settledInputRequests: Map<string, UserInputRequestOutcome>
+  readonly pendingSends: PendingSends
   readonly stream: MainStream
   readonly response: TurnResponse
   readonly subagents: Subagents
@@ -330,6 +332,7 @@ export class LiveSession {
     this.hiddenFromLists = prior?.hiddenFromLists ?? false
     this.slashCommands = prior?.slashCommands ?? []
     this.settledInputRequests = prior?.settledInputRequests ?? new Map()
+    this.pendingSends = prior?.pendingSends ?? new PendingSends(ctx.store, ctx.sessionId)
     this.pendingError = prior?.pendingError ?? null
     if (this.pendingError) this.pendingError.owner = this
     this.response = TurnResponse.carriedOver(prior?.response, this.isActive)
@@ -643,7 +646,7 @@ export class LiveSession {
     this.isAwaitingInput = false
     this.lastResultCleanSuccess = false
     this.isRecovering = false
-    this.coalescedUserMessages = undefined
+    for (const message of this.takeCoalesced()) this.discardSend(message.uuid)
     let backgroundTasks: ActiveBackgroundTaskSnapshot[] = []
     if (processKept) {
       this.subagents.dropForeground()
@@ -772,8 +775,19 @@ export class LiveSession {
         extra: { sessionId: this.ctx.sessionId, messageCount: dropped.length, messageLength },
       })
     }
-    this.coalescedUserMessages = undefined
+    for (const message of this.takeCoalesced()) this.discardSend(message.uuid)
     if (this.isActive && !this.isInterrupted) this.markInactive()
+  }
+
+  discardSend(uuid: string): void {
+    const recoverable = this.pendingSends.discard(uuid)
+    this.ctx.emit({ type: 'command_lifecycle', commandUuid: uuid, state: 'discarded', recoverable })
+    this.ctx.host.send('notification', {
+      kind: 'message_discarded',
+      agentSlug: this.ctx.agentSlug,
+      sessionId: this.ctx.sessionId,
+      messageUuid: uuid,
+    })
   }
 
   /** Hold a message sent while recovering. False when not recovering (send it normally). */
@@ -1153,16 +1167,11 @@ export class LiveSession {
         // renderer joins terminal states back to its optimistic ghosts.
         const lifecycle = parseCommandLifecycle(content)
         if (!lifecycle) return
-        this.ctx.emit({ type: 'command_lifecycle', commandUuid: lifecycle.commandUuid, state: lifecycle.state })
-        // A discarded message never ran, so whoever it tagged is not told.
-        if (lifecycle.state === 'discarded') {
-          this.ctx.host.send('notification', {
-            kind: 'message_discarded',
-            agentSlug: this.ctx.agentSlug,
-            sessionId: this.ctx.sessionId,
-            messageUuid: lifecycle.commandUuid,
-          })
+        if (lifecycle.state === 'discarded') return this.discardSend(lifecycle.commandUuid)
+        if (lifecycle.state === 'started' || lifecycle.state === 'completed') {
+          this.pendingSends.pickedUp(lifecycle.commandUuid)
         }
+        this.ctx.emit({ type: 'command_lifecycle', commandUuid: lifecycle.commandUuid, state: lifecycle.state })
         return
       }
       case 'result':
@@ -1461,6 +1470,12 @@ export class LiveSession {
 
   private resultFrame(content: FrameContent): void {
     this.resultGeneration += 1
+    if (content.subtype !== 'resume') {
+      if (Array.isArray(content.user_message_uuids)) {
+        for (const uuid of content.user_message_uuids) this.pendingSends.pickedUp(uuid)
+      }
+      background(this.pendingSends.confirmWritten(), { name: 'live-session.confirm-sends' })
+    }
     // Classification catches both error shapes: the legacy error subtypes
     // and a success subtype with is_error (terminal_reason api_error, …).
     const classification = classifyResult(content)

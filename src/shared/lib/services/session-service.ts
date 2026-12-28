@@ -295,7 +295,7 @@ function isMessageEntry(entry: JsonlEntry): entry is JsonlMessageEntry {
  * the agent acted on them. Returns the entry unchanged when it isn't a
  * user-typed queued command (task notifications, meta/system injections).
  */
-function normalizeQueuedCommandEntry(entry: JsonlEntry): JsonlEntry {
+export function normalizeQueuedCommandEntry(entry: JsonlEntry): JsonlEntry {
   if (!isQueuedUserPrompt(entry)) return entry
   const { attachment, forkedFrom } = entry
   return {

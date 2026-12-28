@@ -287,7 +287,8 @@ export async function readTailLines(
 }
 
 /**
- * A file's raw lines BACKWARD from the end without retaining the file. Yields
+ * A file's raw lines BACKWARD from EOF, or from a given line boundary
+ * (exclusive), without retaining the file. Yields
  * `{ line, offset }` per line — `offset` is the byte position of the line's
  * first byte; the newline is excluded from `line`. Memory held between
  * iterations is one read chunk plus the partial head of the line being
@@ -306,13 +307,14 @@ export async function* iterateLinesBackward(
   files: StoreFileOps,
   path: string,
   signal?: AbortSignal,
+  before?: number,
 ): AsyncGenerator<{ line: Buffer; offset: number }> {
   signal?.throwIfAborted()
   const file = await openOrNull(files, path)
   if (!file) return
 
   try {
-    yield* iterateLinesBackwardFrom(file, await file.size(), signal)
+    yield* iterateLinesBackwardFrom(file, before ?? await file.size(), signal)
   } finally {
     await file.close()
   }

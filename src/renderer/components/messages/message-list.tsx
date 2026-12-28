@@ -10,7 +10,7 @@ import {
   consumeDiscardedCommand,
   consumeThinkingBlocks,
 } from '@renderer/hooks/use-message-stream'
-import { isTurnStartingUserMessage, type PendingMessage } from './pending-message'
+import { isTurnStartingUserMessage, reconcilePendingMessages, type PendingMessage, type PendingRow } from './pending-message'
 import { classifyUserMessage, classifyUserText } from './user-message-kinds'
 import { MessageItem, hasWorkflowCall } from './message-item'
 import { GhostMessageItem } from './ghost-message-item'
@@ -52,7 +52,6 @@ import {
 import { formatElapsed } from '@renderer/hooks/use-elapsed-timer'
 import type { ApiMessage, ApiCompactBoundary, ApiMemoryRecall, ApiInformational, ApiMonitorEvent } from '@shared/lib/types/api'
 import { isBlockingUserInputToolName } from '@shared/lib/tools/user-input-tools'
-import { parseSenderPrefix } from '@shared/lib/utils/sender-prefix'
 import { useMessageListScroll } from './use-message-list-scroll'
 import { ScrollToBottomButton } from './scroll-to-bottom-button'
 import { HtmlFormTargetProvider } from './html-block'
@@ -193,10 +192,11 @@ function carriesSend(item: { id: string; mergedSendUuids?: string[] }, uuid: str
   return item.id === uuid || !!item.mergedSendUuids?.includes(uuid)
 }
 
-/** A transcript entry carries `sent` (trimmed) as typed, or behind the sender prefix a shared agent receives. */
-function isSentText(transcriptText: string | undefined, sent: string): boolean {
-  const text = transcriptText?.trim() ?? ''
-  return text === sent || parseSenderPrefix(text).cleanText.trim() === sent
+function pendingLabel(row: PendingRow, pickedUp: boolean): string {
+  if (!row.uuid) return 'Sending… Stay here until it’s sent.'
+  if (row.discarded) return 'Not delivered'
+  if (pickedUp) return 'Picked up by the agent'
+  return row.queued ? 'Queued' : 'Sent'
 }
 
 interface MessageListProps {
@@ -217,7 +217,7 @@ interface MessageListProps {
 
 export function MessageList({ sessionId, agentSlug, pendingUserMessages, pendingRequestCount = 0, onPendingMessageAppeared, readOnly, suppressScrollToBottom = false, bottomInset = 0, messageTarget }: MessageListProps) {
   useRenderTracker('MessageList')
-  const { data: messages, isLoading, error, fetchOlder, hasOlder, isFetchingOlder } = useMessages(sessionId, agentSlug)
+  const { data: messages, pendingMessages, pendingRead, isLoading, error, fetchOlder, hasOlder, isFetchingOlder } = useMessages(sessionId, agentSlug)
   // useMutation returns a new object every render; only `mutate` is stable, and the
   // row handlers must stay stable for MessageItem's memo.
   const { mutate: deleteMessage } = useDeleteMessage()
@@ -322,128 +322,54 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
     }
   }, [workflows, openWorkflow])
 
-  const hasPendingMessages = !!pendingUserMessages?.length
-  // Pending messages sent from idle start a NEW turn, so the previous turn is
-  // over (close elapsed times, no more running tools). Queued ghosts (sent
-  // mid-turn) don't end the current turn, and undelivered ghosts never start
-  // one — neither may flip turn-derived state.
-  const hasTurnStartingPendingMessage = !!pendingUserMessages?.some((p) => !p.queued)
+  const { rows, resolved, removePeers, rescued } = useMemo(() => reconcilePendingMessages({
+    local: pendingUserMessages, peers: peerUserMessages, messages, pendingMessages, pendingRead,
+    discarded: discardedCommandUuids, userId: user?.id,
+  }), [pendingUserMessages, peerUserMessages, messages, pendingMessages, pendingRead, discardedCommandUuids, user?.id])
+  const hasPendingMessages = rows.length > 0
+  // Only a persisted turn boundary can retire running tools. A pending
+  // copy can be old, or its POST can still change whether it was queued.
+  const canHaveRunningToolCalls = useMemo(() => {
+    const result = new Set<string>()
+    if (!messages || !isActive) return result
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const row = messages[i]
+      if (isTurnStartingUserMessage(row)) break
+      if (row.type === 'assistant' && row.toolCalls.some((call) => call.result == null)) {
+        result.add(row.id)
+      }
+    }
+    return result
+  }, [messages, isActive])
+  // Keep a finished turn's summary visible during the next send, but
+  // never fold an active tool into that summary while waiting for a row.
+  const pendingClosesPreviousTurn = !canHaveRunningToolCalls.size && rows.some((p) => !p.queued && !p.peer)
 
-  // Persisted message ids already consumed by a text-fallback match. Prevents
-  // one persisted copy from clearing two ghosts with identical text. Exact
-  // uuid matches don't need claiming (ids are 1:1). Reset on session switch
-  // (keyed remount).
-  const claimedMessageIdsRef = useRef(new Set<string>())
-
-  // Materialize optimistic copies. Primary signal: the server-assigned uuid
-  // (from the POST response) becomes the JSONL entry id, so a fetched message
-  // carrying that id is OUR copy — exact match. Fallback: messages sent
-  // mid-turn (queued/steering) are re-id'd by the CLI on enqueue (see
-  // normalizeQueuedCommandEntry in session-service), so those — and sends
-  // whose POST response hasn't arrived yet — match by trimmed text + arrival
-  // window, claiming each persisted id at most once. Manual /compact is the
-  // exception: the runtime persists its effect as a compact boundary rather
-  // than as a user message, so that boundary materializes the command ghost.
   useEffect(() => {
-    if (!messages) return
-    const claimed = claimedMessageIdsRef.current
-    const findTextMatch = (text: string, notBefore: number) => {
-      const trimmed = text.trim()
-      return messages.find(
-        (m) =>
-          m.type === 'user' &&
-          !claimed.has(m.id) &&
-          isSentText((m.content as { text?: string }).text, trimmed) &&
-          new Date(m.createdAt).getTime() >= notBefore
-      )
+    // Restore only sends the runtime explicitly reported dead, to their
+    // sender's draft. A discard can beat the POST that names the send.
+    if (rescued.length) {
+      const text = rescued.map((p) => asDraft(p.text)).filter(Boolean).join('\n\n')
+      appendToSessionDraft(draftsStore, sessionId, text, { prepend: true })
+      for (const message of rescued) consumeDiscardedCommand(sessionId, message.uuid!)
     }
-    for (const pending of pendingUserMessages ?? []) {
-      let match = pending.uuid ? messages.find((m) => carriesSend(m, pending.uuid!)) : undefined
-      // Text fallback only where the uuid can't work: queued messages (CLI
-      // re-ids them) and sends still awaiting their POST response.
-      if (!match && (pending.queued || !pending.uuid)) {
-        match = findTextMatch(pending.text, pending.sentAt - 5000)
-        if (match) claimed.add(match.id)
-      }
-      if (!match && classifyUserText(pending.text).kind === 'compact') {
-        match = messages.find(
-          (m) =>
-            m.type === 'compact_boundary' &&
-            !claimed.has(m.id) &&
-            new Date(m.createdAt).getTime() >= pending.sentAt - 5000
-        )
-        if (match) claimed.add(match.id)
-      }
-      if (match) {
-        onPendingMessageAppeared?.(pending.localId)
-      }
-    }
-    for (const peer of peerUserMessages) {
-      // The server echoes user_message to the sender too; our own echo is
-      // redundant with the local pending copy — drop it immediately so it
-      // can't linger in stream state (it would suppress the typing indicator).
-      if (peer.sender && peer.sender.id === user?.id) {
-        removePeerUserMessage(sessionId, peer.uuid)
-        continue
-      }
-      let match = messages.find((m) => carriesSend(m, peer.uuid))
-      if (!match && peer.queued) {
-        match = findTextMatch(peer.content, peer.receivedAt - 5000)
-        if (match) claimed.add(match.id)
-      }
-      if (match) {
-        removePeerUserMessage(sessionId, peer.uuid)
-      }
-    }
-  }, [messages, pendingUserMessages, peerUserMessages, onPendingMessageAppeared, sessionId, user?.id])
+    for (const message of resolved) onPendingMessageAppeared?.(message.localId)
+    for (const uuid of removePeers) removePeerUserMessage(sessionId, uuid)
+  }, [resolved, removePeers, rescued, sessionId, draftsStore, onPendingMessageAppeared, asDraft])
 
-  // Deterministic ghost rescue: the runtime reported these queued messages
-  // dead via command_lifecycle discarded (e.g. killed by Stop, or dropped by
-  // the interrupt-and-restart an MCP injection does). The runtime named the
-  // uuid, so restore the ghost's text to the composer right away. Peer ghosts
-  // just drop (their own client restores their text).
-  useEffect(() => {
-    if (discardedCommandUuids.length === 0) return
-    const dead = new Set(discardedCommandUuids)
-    const rescued = (pendingUserMessages ?? []).filter((p) => p.uuid && dead.has(p.uuid))
-    if (rescued.length > 0) {
-      const restored = rescued.map((p) => asDraft(p.text)).filter(Boolean)
-      appendToSessionDraft(draftsStore, sessionId, restored.join('\n\n'), { prepend: true })
-      for (const pending of rescued) {
-        onPendingMessageAppeared?.(pending.localId)
-        consumeDiscardedCommand(sessionId, pending.uuid!)
-      }
-    }
-    for (const peer of peerUserMessages) {
-      if (dead.has(peer.uuid)) {
-        removePeerUserMessage(sessionId, peer.uuid)
-        consumeDiscardedCommand(sessionId, peer.uuid)
-      }
-    }
-  }, [discardedCommandUuids, pendingUserMessages, peerUserMessages, sessionId, draftsStore, onPendingMessageAppeared, asDraft])
-
-  // A pending message resolves only on proof: the transcript shows its id
-  // (materialize effect above), or the host says it never ran (discarded
-  // rescue above, a failed send, a confirmed take-back). Idle plus a transcript
-  // copy without it is not proof - the client's view of both can lag the
-  // host's - so it stays pending until one of those arrives.
-  //
-  // Idle still settles what is not a deliverable message: other viewers'
-  // ghosts (their own client resolves them), and a manual /compact, which
-  // persists as a compact boundary rather than a user message and whose
-  // compact_complete can beat the boundary refetch.
+  // /compact produces a boundary rather than a user row. Older hosts
+  // without a queue snapshot can only retire peer echoes on idle.
   useEffect(() => {
     if (isActive) return
-    const compacts = (pendingUserMessages ?? []).filter(
-      (p) => (p.queued || p.uuid) && classifyUserText(p.text).kind === 'compact'
-    )
-    if (compacts.length === 0 && peerUserMessages.length === 0) return
+    const compacts = (pendingUserMessages ?? []).filter((p) => p.uuid && classifyUserText(p.text).kind === 'compact')
+    const clearPeers = pendingMessages === undefined && peerUserMessages.length > 0
+    if (!compacts.length && !clearPeers) return
     const timerId = setTimeout(() => {
       for (const pending of compacts) onPendingMessageAppeared?.(pending.localId)
-      clearPeerUserMessages(sessionId)
+      if (clearPeers) clearPeerUserMessages(sessionId)
     }, 1500)
     return () => clearTimeout(timerId)
-  }, [pendingUserMessages, peerUserMessages, isActive, onPendingMessageAppeared, sessionId])
+  }, [pendingUserMessages, peerUserMessages, pendingMessages, isActive, onPendingMessageAppeared, sessionId])
 
   // Hidden system messages and redundant interrupt markers must not consume
   // window slots: windowing operates on what the user can see.
@@ -638,8 +564,8 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
 
   // Collect delivered files for each completed turn.
   const turnDeliveredFiles = useMemo(
-    () => collectTurnDeliveredFiles(messages ?? [], !isActive || hasTurnStartingPendingMessage),
-    [messages, isActive, hasTurnStartingPendingMessage]
+    () => collectTurnDeliveredFiles(messages ?? [], !isActive || pendingClosesPreviousTurn),
+    [messages, isActive, pendingClosesPreviousTurn]
   )
   // A file delivered again while it is open in the drawer is rechecked at once.
   const deliveries = useMemo(() => collectDeliveries(messages ?? []), [messages])
@@ -650,7 +576,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
   // Exception: if a pending message exists, streaming belongs to the NEW turn, so the
   // previous turn's elapsed/files should render inline (not deferred after new streaming).
   const deferredElapsedMessageId = useMemo(() => {
-    if (!messages || hasTurnStartingPendingMessage) return null
+    if (!messages || pendingClosesPreviousTurn) return null
     const hasUnpersistedStreaming =
       (streamingMessage && !isStreamingMessagePersisted) ||
       unpersistedStreamingToolUses.length > 0
@@ -663,7 +589,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
       if (isTurnStartingUserMessage(messages[i])) return null
     }
     return null
-  }, [messages, hasTurnStartingPendingMessage, streamingMessage, isStreamingMessagePersisted, unpersistedStreamingToolUses])
+  }, [messages, pendingClosesPreviousTurn, streamingMessage, isStreamingMessagePersisted, unpersistedStreamingToolUses])
 
   // Group persisted history into user-initiated turns, then split each completed
   // turn into visual work phases at queued steering messages. The actual turn
@@ -806,7 +732,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
       actualTurnStartIndex = i
     }
 
-    if (actualTurnStartIndex !== null && (!isActive || hasTurnStartingPendingMessage)) {
+    if (actualTurnStartIndex !== null && (!isActive || pendingClosesPreviousTurn)) {
       // session_idle can precede the final messages refetch. Collapse the
       // persisted work immediately; the still-streamed final text renders below.
       finishActualTurn(visibleMessages.length)
@@ -817,7 +743,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
       completedTurnByItemId: byItemId,
       collapsedMessageById: collapsedById,
     }
-  }, [visibleMessages, isActive, hasTurnStartingPendingMessage, hasOlder])
+  }, [visibleMessages, isActive, pendingClosesPreviousTurn, hasOlder])
 
   // Landing opens the message's turn and keeps it open once the URL drops the request.
   // The target is a send's id, and a send made while the agent was mid-turn is
@@ -898,70 +824,21 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
     })
   }, [completedTurns])
 
-  // Determine which messages could have tool calls that are still running.
-  // Only the trailing assistant messages (after the last user message) can have running tools,
-  // and only if the session is active and there's no pending user message (which means user moved on).
-  const canHaveRunningToolCalls = useMemo(() => {
-    const result = new Set<string>()
-    if (!messages || !isActive || hasTurnStartingPendingMessage) return result
-
-    // Walk backwards - only assistant messages after the last turn-starting user
-    // message can have running tools (queued mid-turn messages don't end the turn)
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (isTurnStartingUserMessage(messages[i])) break
-      if (messages[i].type === 'assistant') {
-        result.add(messages[i].id)
-      }
-    }
-    return result
-  }, [messages, isActive, hasTurnStartingPendingMessage])
-
-  // Peer messages still worth showing optimistically: not our own, and the
-  // persisted copy (by uuid, or — for queued/steering messages whose uuid the
-  // CLI replaces — recent identical text) hasn't been fetched yet.
-  const visiblePeerMessages = useMemo(
-    () =>
-      peerUserMessages.filter(
-        (p) =>
-          (!p.sender || p.sender.id !== user?.id) &&
-          !messages?.some(
-            (m) =>
-              m.type === 'user' &&
-              (carriesSend(m, p.uuid) ||
-                (p.queued &&
-                  isSentText((m.content as { text?: string }).text, p.content.trim()) &&
-                  new Date(m.createdAt).getTime() >= p.receivedAt - 5000))
-          )
-      ),
-    [peerUserMessages, messages, user?.id]
-  )
-
-  // Our own ghosts, less any whose persisted copy (by its server uuid) is already
-  // in the transcript. The materialize effect drops that ghost too, but only after
-  // the commit that first draws the copy, so for one frame the message showed twice.
-  // Text-fallback matches stay with the effect, which claims each persisted copy once.
-  const visiblePendingMessages = useMemo(() => {
-    if (!pendingUserMessages?.some((p) => p.uuid)) return pendingUserMessages
-    const ids = new Set(messages?.flatMap((m) => ('mergedSendUuids' in m && m.mergedSendUuids ? [m.id, ...m.mergedSendUuids] : [m.id])))
-    return pendingUserMessages.filter((p) => !p.uuid || !ids.has(p.uuid))
-  }, [pendingUserMessages, messages])
-
-
   // Cancel a queued message before the agent picks it up. cancelled: false
   // means we lost the race — the agent already has the message, so flip the
   // ghost to a picked-up state (no Cancel) until it materializes.
   // Awaited per call: a second mutate() drops the first call's callbacks, which
   // would strand its ghost and lose its text when two are cancelled at once.
   const handleCancelQueued = useCallback(
-    async (localId: string, uuid: string, text: string) => {
+    async (localId: string, uuid: string, text: string, discardedOnly = false) => {
       setCancellingIds((prev) => new Set(prev).add(localId))
       try {
-        const { cancelled } = await cancelQueuedMessage.mutateAsync({ sessionId, agentSlug, uuid })
+        const { cancelled } = await cancelQueuedMessage.mutateAsync({ sessionId, agentSlug, uuid, ...(discardedOnly && { discardedOnly }) })
         if (cancelled) {
           // The host removed it before pickup: it never ran, so its text goes back.
           appendToSessionDraft(draftsStore, sessionId, asDraft(text), { prepend: true })
           onPendingMessageAppeared?.(localId)
-        } else {
+        } else if (!discardedOnly) {
           setPickedUpIds((prev) => new Set(prev).add(localId))
         }
       } catch {
@@ -977,84 +854,66 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
     [cancelQueuedMessage, sessionId, agentSlug, onPendingMessageAppeared, draftsStore, asDraft]
   )
 
-  // Single render path for both local pending ghosts and peer ghosts.
-  const renderGhost = (ghost: {
-    key: string
-    text: string
-    sentAt: number
-    queued?: boolean
-    sender?: { id: string; name: string; email: string; image?: string | null; avatarColor?: string | null }
-    integration?: ApiMessage['integration']
-    testId?: string
-    /** Set for own queued ghosts once the server uuid is known — enables Cancel. */
-    onCancel?: () => void
-    cancelling?: boolean
-    /** A cancel attempt confirmed the agent already has this message. */
-    pickedUp?: boolean
-  }) => (
-    <MessageErrorBoundary key={ghost.key} kind="message" raw={ghost} itemId={`ghost-${ghost.key}`}>
-      <div className={ghost.queued ? 'opacity-60' : undefined} data-testid={ghost.testId}>
-        <GhostMessageItem
-          id={ghost.key}
-          text={ghost.text}
-          sentAt={ghost.sentAt}
-          sender={ghost.sender}
-          integration={ghost.integration}
-          agentSlug={agentSlug}
-        />
-        {ghost.queued ? (
-          <div className="flex items-center justify-end gap-2 mt-1 text-xs text-muted-foreground italic">
-            <span>{ghost.pickedUp ? 'Picked up by the agent' : 'Queued'}</span>
-            {!ghost.pickedUp && ghost.onCancel && (
+  // A discard can happen while this session is closed. Take it back
+  // through the actor, so a remount or a second window cannot duplicate
+  // the draft. A failed take-back leaves the text and a retry button.
+  const recovering = useRef(new Set<string>())
+  const canWithdraw = !readOnly && canUseAgent(agentSlug)
+  useEffect(() => {
+    if (!canWithdraw) return
+    const dropped = rows.filter((p) => p.discarded && !p.peer)
+    if (!dropped.length) recovering.current.clear()
+    const fresh = dropped.filter((p) => p.uuid && !recovering.current.has(p.uuid))
+    if (!fresh.length) return
+    for (const row of fresh) recovering.current.add(row.uuid!)
+    // Each successful take prepends to the draft. Work backwards so
+    // messages dropped together retain their original order.
+    const restore = async () => {
+      for (const row of fresh.reverse()) await handleCancelQueued(row.localId, row.uuid!, row.text, true)
+    }
+    void restore()
+  }, [canWithdraw, rows, handleCancelQueued])
+
+  const renderPending = (row: PendingRow) => {
+    const { localId, text, uuid, peer } = row
+    const pickedUp = row.pickedUp || pickedUpIds.has(localId)
+    const queued = !!uuid && row.queued && !pickedUp && !row.discarded
+    const cancelling = cancellingIds.has(localId)
+    const testId = peer ? 'peer-user-message' : uuid && row.queued ? 'queued-user-message' : 'pending-user-message'
+    return (
+      <MessageErrorBoundary key={localId} kind="message" raw={row} itemId={`ghost-${localId}`}>
+        <div data-testid={testId} data-turn-anchor-id={!row.queued && !peer ? localId : undefined}>
+          <div className={queued ? '[&>*]:!mb-0 opacity-70' : '[&>*]:!mb-0'}>
+            <GhostMessageItem
+              id={localId}
+              text={text}
+              sentAt={row.sentAt}
+              sender={row.sender}
+              integration={row.integration}
+              agentSlug={agentSlug}
+            />
+          </div>
+          <div className="mt-1 flex items-center justify-end gap-2 text-xs text-muted-foreground">
+            <span role="status">{pendingLabel(row, pickedUp)}</span>
+            {uuid && (queued || row.discarded) && !peer && canWithdraw && (
               <>
                 <span aria-hidden>·</span>
                 <button
                   type="button"
-                  className="not-italic underline hover:no-underline disabled:opacity-50"
-                  onClick={ghost.onCancel}
-                  disabled={ghost.cancelling}
+                  className="underline hover:no-underline disabled:opacity-50"
+                  onClick={() => void handleCancelQueued(localId, uuid, text, row.discarded)}
+                  disabled={cancelling}
                   data-testid="cancel-queued-message"
                 >
-                  {ghost.cancelling ? 'Cancelling…' : 'Cancel'}
+                  {row.discarded ? (cancelling ? 'Restoring…' : 'Restore to draft') : cancelling ? 'Cancelling…' : 'Cancel'}
                 </button>
               </>
             )}
           </div>
-        ) : null}
-      </div>
-    </MessageErrorBoundary>
-  )
-
-  const renderPendingGhost = (pending: PendingMessage) =>
-    renderGhost({
-      key: pending.localId,
-      text: pending.text,
-      sentAt: pending.sentAt,
-      queued: pending.queued,
-      sender: pending.sender,
-      testId: pending.queued ? 'queued-user-message' : 'pending-user-message',
-      // Cancellation keys off the server-assigned uuid, so it's available
-      // only once the POST response has landed (a sub-second window).
-      ...(pending.queued && pending.uuid
-        ? {
-            onCancel: () => void handleCancelQueued(pending.localId, pending.uuid!, pending.text),
-            cancelling: cancellingIds.has(pending.localId),
-            pickedUp: pickedUpIds.has(pending.localId),
-          }
-        : {}),
-    })
-
-  const renderPeerGhost = (peer: (typeof peerUserMessages)[number]) =>
-    renderGhost({
-      key: peer.uuid,
-      text: peer.content,
-      sentAt: peer.receivedAt,
-      queued: peer.queued,
-      sender: peer.sender?.name
-        ? { id: peer.sender.id, name: peer.sender.name, email: peer.sender.email || '', image: peer.sender.image }
-        : undefined,
-      integration: peer.integration,
-    })
+        </div>
+      </MessageErrorBoundary>
+    )
+  }
 
   if (isLoading && !hasPendingMessages) {
     return (
@@ -1272,18 +1131,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
             them, so they render before any streaming content. Queued ghosts
             (sent mid-turn) render at the bottom instead, below the current
             turn's streaming output and running tools. */}
-        {visiblePeerMessages.filter((p) => !p.queued).map((peer) => (
-          <Fragment key={peer.uuid}>
-            {renderPeerGhost(peer)}
-          </Fragment>
-        ))}
-        {visiblePendingMessages?.filter((p) => !p.queued).map((pending) => (
-          <Fragment key={pending.localId}>
-            <div data-turn-anchor-id={pending.localId}>
-              {renderPendingGhost(pending)}
-            </div>
-          </Fragment>
-        ))}
+        {rows.filter((p) => !p.queued).map(renderPending)}
 
         {/* Who else is typing, where their message will land. A message on
             its way into the transcript does not hide it: that message's sender
@@ -1397,8 +1245,7 @@ export function MessageList({ sessionId, agentSlug, pendingUserMessages, pending
 
         {/* Queued ghosts — waiting for the agent loop to pick them up, so they
             always sit below the current turn's streaming output and tools. */}
-        {visiblePeerMessages.filter((p) => p.queued).map(renderPeerGhost)}
-        {visiblePendingMessages?.filter((p) => p.queued).map(renderPendingGhost)}
+        {rows.filter((p) => p.queued).map(renderPending)}
 
         {/* Connection lost warning during active session */}
         {isActive && !isOnline && (

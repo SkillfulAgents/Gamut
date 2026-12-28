@@ -6,7 +6,8 @@
 import { Readable } from 'stream'
 import type { Context } from 'hono'
 import { z } from 'zod'
-import { decodeMediaRef, type AgentOperations, type SubagentTranscriptRef } from '@shared/lib/agent-actor'
+import { getCurrentUserId } from '@shared/lib/auth/config'
+import { decodeMediaRef, type AgentOperations, type PendingMessagesSnapshot, type SubagentTranscriptRef } from '@shared/lib/agent-actor'
 import { MESSAGES_PAGE_MAX_LIMIT, capMessagesPageLimit, clampMessagesPageBytes } from '@shared/lib/messages-page'
 import type { TransformedItem } from '@shared/lib/utils/message-transform'
 
@@ -32,6 +33,11 @@ export const messagesListQuerySchema = z
 
 export type MessagesListQuery = z.infer<typeof messagesListQuerySchema>
 
+/** A send awaiting draft recovery belongs only to the person who wrote it. */
+function visibleSends(c: Context, snapshot: PendingMessagesSnapshot) {
+  return snapshot.pendingMessages?.filter((p) => !p.discarded || (p.sender?.id ?? 'local') === getCurrentUserId(c))
+}
+
 /** The page or delta query of a messages request, or null when it asks for the legacy full list. */
 export function messagesListRequest(c: Context) {
   const raw = {
@@ -55,12 +61,20 @@ export function messagesListRequest(c: Context) {
 export function* messagesPageJsonChunks(page: {
   messages: TransformedItem[]
   nextCursor: string | null
-}): Generator<Buffer> {
+} & PendingMessagesSnapshot): Generator<Buffer> {
   yield Buffer.from('{"messages":[')
   for (let i = 0; i < page.messages.length; i++) {
     yield Buffer.from((i === 0 ? '' : ',') + JSON.stringify(page.messages[i]))
   }
-  yield Buffer.from(`],"nextCursor":${JSON.stringify(page.nextCursor)}}`)
+  yield Buffer.from(`],"nextCursor":${JSON.stringify(page.nextCursor)}`)
+  if (page.pendingMessages) {
+    yield Buffer.from(',"pendingMessages":[')
+    for (const [i, message] of page.pendingMessages.entries()) {
+      yield Buffer.from((i === 0 ? '' : ',') + JSON.stringify(message))
+    }
+    yield Buffer.from(']')
+  }
+  yield Buffer.from('}')
 }
 
 /** Answers a page or delta query on the session's transcript, or with `subagent` on that transcript inside it. */
@@ -95,6 +109,7 @@ export async function pagedMessagesResponse(
     return c.json({
       messages: delta.messages,
       anchor: delta.anchor,
+      pendingMessages: visibleSends(c, delta),
       ...(delta.resync ? { resync: true as const } : {}),
       ...(delta.beyondTail ? { beyondTail: true as const } : {}),
     })
@@ -118,7 +133,8 @@ export async function pagedMessagesResponse(
   // string was one of the transients that made concurrent page fetches
   // OOM the process. Readable.from pulls lazily, so writes see real
   // backpressure from the socket.
-  return c.body(Readable.toWeb(Readable.from(messagesPageJsonChunks(page))) as ReadableStream, 200, {
+  const chunks = messagesPageJsonChunks({ ...page, pendingMessages: visibleSends(c, page) })
+  return c.body(Readable.toWeb(Readable.from(chunks)) as ReadableStream, 200, {
     'Content-Type': 'application/json',
   })
 }

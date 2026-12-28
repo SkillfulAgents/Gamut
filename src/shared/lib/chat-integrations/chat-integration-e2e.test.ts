@@ -77,7 +77,10 @@ vi.mock('@shared/lib/services/agent-service', () => ({
 // Mock session service — track registered sessions
 const registeredSessions = new Map<string, { name: string }>()
 
-vi.mock('@shared/lib/services/session-service', () => ({
+vi.mock('@shared/lib/services/session-service', async (importOriginal) => ({
+  // The mock container writes real transcript rows. Let the actor confirm
+  // them even when the integration has no session viewer attached.
+  normalizeQueuedCommandEntry: (await importOriginal<typeof sessionService>()).normalizeQueuedCommandEntry,
   registerSession: vi.fn(async (_agentSlug: string, sessionId: string, name?: string) => {
     registeredSessions.set(sessionId, { name: name || 'New Session' })
   }),

@@ -545,7 +545,21 @@ function createMessageOps(
   return {
     deliver: (request) => delivery.deliver(request),
     // A message held while the session recovers never reached the container.
-    cancelQueued: async (sessionId, uuid) => live.dropCoalesced(sessionId, uuid) || (await client()).cancelQueuedMessage(sessionId, uuid),
+    cancelQueued: async (sessionId, uuid, { userId, discardedOnly }) => {
+      const message = live.pendingSends(sessionId)?.get(uuid)
+      if (message && (message.readOnly || (message.sender?.id ?? 'local') !== userId)) return false
+      // Only one window can take a discarded message. This path must
+      // never reach the container, even for a stale or repeated request.
+      if (discardedOnly || message?.discarded) {
+        return !!message?.discarded && live.withdrawSend(sessionId, uuid)
+      }
+      const cancelled = live.dropCoalesced(sessionId, uuid) || await (await client()).cancelQueuedMessage(sessionId, uuid)
+      // A concurrent stop can discard this send, and a second window can
+      // claim it, while the container is answering the first window.
+      if (cancelled) return !message || live.withdrawSend(sessionId, uuid)
+      live.pendingSends(sessionId)?.pickedUp(uuid)
+      return false
+    },
     stop: async (sessionId, options) => {
       const result = await delivery.stop(sessionId, options)
       if (options.denyReviews && result.path !== 'skipped-idle') settleStoppedSession(state, sessionId)
@@ -559,14 +573,18 @@ function createMessageOps(
       readTranscriptView(sessionService.streamSessionMessagesWithCompact(store, sessionId), opts),
     findDeliveredFile: (sessionId, deliveryId) =>
       findDeliveredFile(sessionService.streamSessionMessagesWithCompact(store, sessionId), deliveryId),
-    page: async (sessionId, { subagent, ...opts }) =>
-      subagent
-        ? sessionService.getTranscriptMessagesPage(store, await transcripts.subagentTranscriptFile(store, sessionId, subagent), opts)
-        : sessionService.getSessionMessagesPage(store, sessionId, opts),
-    delta: async (sessionId, { subagent, ...opts }) =>
-      subagent
-        ? sessionService.getTranscriptMessagesDelta(store, await transcripts.subagentTranscriptFile(store, sessionId, subagent), opts)
-        : sessionService.getSessionMessagesDelta(store, sessionId, opts),
+    page: async (sessionId, { subagent, ...opts }) => {
+      if (subagent) return sessionService.getTranscriptMessagesPage(store, await transcripts.subagentTranscriptFile(store, sessionId, subagent), opts)
+      const read = () => sessionService.getSessionMessagesPage(store, sessionId, opts)
+      const pending = opts.cursor ? undefined : live.pendingSends(sessionId)
+      return pending ? pending.withMessages(read, opts.signal) : read()
+    },
+    delta: async (sessionId, { subagent, ...opts }) => {
+      if (subagent) return sessionService.getTranscriptMessagesDelta(store, await transcripts.subagentTranscriptFile(store, sessionId, subagent), opts)
+      const read = () => sessionService.getSessionMessagesDelta(store, sessionId, opts)
+      const pending = live.pendingSends(sessionId)
+      return pending ? pending.withMessages(read, opts.signal) : read()
+    },
     findLastEntry: (sessionId, query, options) =>
       sessionService.findLastSessionEntry(store, sessionId, matchesTranscriptQuery(query), options),
     remove: (sessionId, messageUuid) => sessionService.removeMessage(store, sessionId, messageUuid),

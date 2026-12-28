@@ -625,7 +625,7 @@ export interface MessageOps {
    */
   deliver(request: DeliverRequest): Promise<DeliverResult>
   /** Cancel a queued (not yet picked up) message, the copy held while recovering included. False: too late. */
-  cancelQueued(sessionId: string, uuid: string): Promise<boolean>
+  cancelQueued(sessionId: string, uuid: string, options: { userId: string; discardedOnly?: boolean }): Promise<boolean>
   /**
    * Stop the session's turn and mark it interrupted, in one turn of the
    * actor: the container is asked when it runs, and the session is marked
@@ -647,9 +647,9 @@ export interface MessageOps {
   page(
     sessionId: string,
     opts: { limit: number; cursor?: string; signal?: AbortSignal; byteBudget?: number; media?: 'ref'; subagent?: SubagentTranscriptRef },
-  ): Promise<SessionMessagesPage>
+  ): Promise<SessionMessagesPage & PendingMessagesSnapshot>
   /** `getSessionMessagesDelta`; with `subagent`, the delta of that subagent's transcript. */
-  delta(sessionId: string, opts: { after: string; signal?: AbortSignal; media?: 'ref'; subagent?: SubagentTranscriptRef }): Promise<SessionMessagesDelta>
+  delta(sessionId: string, opts: { after: string; signal?: AbortSignal; media?: 'ref'; subagent?: SubagentTranscriptRef }): Promise<SessionMessagesDelta & PendingMessagesSnapshot>
   /**
    * `findLastSessionEntry`: the last transcript entry `query` names, read
    * from the tail. `endOffset` stops the search at that byte of the transcript.
@@ -755,11 +755,32 @@ export interface UserMessageEcho {
   sender?: { id: string; name: string; image?: string | null; avatarColor?: PersonColor }
   /** The integration card the message arrived with. */
   integration?: unknown
+  /** Server notices and integration messages have no composer to return to. */
+  readOnly?: true
+}
+
+/** The actor owns this send until its user row is readable or it is withdrawn. */
+export interface PendingSend extends UserMessageEcho {
+  uuid: string
+  wroteAt: string
+  /** Joined a running turn. Stays below its output even after pickup. */
+  queued: boolean
+  /** The runtime took it but its transcript write can still be in flight. */
+  pickedUp?: true
+  /** Never ran. Held for the sender to take back into their draft once. */
+  discarded?: true
+}
+
+export interface PendingMessagesSnapshot {
+  /** Absent on older pages, subagents and hosts without live state. */
+  pendingMessages?: PendingSend[]
 }
 
 /** A session to create and take live, as `sessions.start` takes it. */
 export interface StartSessionRequest {
   create: CreateSessionOptions
+  /** The first message as shown to viewers, without any agent-only context. */
+  echo?: UserMessageEcho
   name: string
   /** Registered with the session, and read for the stream's lifecycle. */
   metadata?: Partial<SessionMetadata>

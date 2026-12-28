@@ -77,6 +77,8 @@ export type {
   StopSessionResult,
   UsageOps,
   UserMessageEcho,
+  PendingSend,
+  PendingMessagesSnapshot,
   VolumeUploadOps,
   WidgetOps,
   WriteOptions,

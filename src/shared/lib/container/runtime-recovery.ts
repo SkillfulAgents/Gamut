@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto'
 import { addErrorBreadcrumb, captureException } from '@shared/lib/error-reporting'
 import { background } from '@shared/lib/background'
 import type { ContainerClient } from './types'
+import { MessageNotAcceptedError } from './message-dispatch-error'
 import type { CoalescedUserMessage, RuntimeFatalKind, UnexpectedDeathPlan } from './runtime-death'
 
 // Session lifecycle here: active --(unexpected death)--> isRecovering --> either
@@ -19,6 +20,7 @@ export type RuntimeRecoveryDeps = {
   settleRecoveringSessions: (sessionIds: string[]) => void
   markRecovered: (sessionIds: string[]) => void
   takeCoalescedUserMessages: (sessionId: string) => CoalescedUserMessage[]
+  discardSend: (sessionId: string, uuid: string) => void
   isSessionRecovering: (sessionId: string) => boolean
   isSubscribed: (sessionId: string) => boolean
   subscribeToSession: (
@@ -283,6 +285,9 @@ async function deliverCoalescedMessages(
       // become a turn of its own now.
       await client.sendMessage(sessionId, message.text, message.uuid, { shouldQuery: message.shouldQuery ?? true, messageContext: message.messageContext })
     } catch (error) {
+      // An ambiguous network failure may still land. Only a certain
+      // refusal makes it safe to return the content for another send.
+      if (error instanceof MessageNotAcceptedError) deps.discardSend(sessionId, message.uuid)
       captureException(error, {
         tags: { area: 'container', op: 'runtime.recovery.deliverCoalesced' },
         extra: { agentId: deps.agentId, sessionId },

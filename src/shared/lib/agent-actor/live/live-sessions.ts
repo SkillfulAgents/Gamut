@@ -50,6 +50,7 @@ import type { Capability } from './tool-calls'
 import { WorkflowTailers } from './workflow-tailers'
 import { waitForIdle, type WaitForIdleOptions } from './wait-for-idle'
 import { OrderedSends } from '../ordered-sends'
+import type { PendingSends } from './pending-sends'
 
 /** The agent's container runtime, as its sessions need it. */
 export interface SessionsRuntime extends SessionRuntime {
@@ -143,6 +144,21 @@ export class LiveSessions {
   /** The host holds the session's live state, whether or not its turn runs. */
   has(sessionId: string): boolean {
     return this.states.has(sessionId)
+  }
+
+  pendingSends(sessionId: string): PendingSends | undefined {
+    return this.states.get(sessionId)?.pendingSends
+  }
+
+  /** The first window to remove a pending send gets its text back. */
+  withdrawSend(sessionId: string, uuid: string): boolean {
+    if (!this.pendingSends(sessionId)?.remove(uuid)) return false
+    this.emit(sessionId, { type: 'messages_updated' })
+    return true
+  }
+
+  discardSend(sessionId: string, uuid: string): void {
+    this.states.get(sessionId)?.discardSend(uuid)
   }
 
   isAwaitingInput(sessionId: string): boolean {

@@ -17,6 +17,8 @@ import { createUserMessage, createAssistantMessage, createToolCall, createCompac
 import type { ProviderErrorPresentation } from '@shared/lib/llm-provider/error-presentation'
 import type { ApiMessageOrBoundary } from '@shared/lib/types/api'
 import type { IntegrationMessageDisplay } from '@shared/lib/agent-integrations/message-display-schema'
+import type { PendingMessage } from './pending-message'
+import type { PendingSend } from '@shared/lib/agent-actor'
 
 // Mock useMessages
 const mockFetchOlder = vi.fn()
@@ -27,6 +29,8 @@ const mockMessagesData: {
   fetchOlder: typeof mockFetchOlder
   hasOlder: boolean
   isFetchingOlder: boolean
+  pendingMessages?: PendingSend[]
+  pendingRead?: number
 } = {
   data: undefined,
   isLoading: false,
@@ -193,6 +197,8 @@ describe('MessageList', () => {
     mockMessagesData.error = null
     mockMessagesData.hasOlder = false
     mockMessagesData.isFetchingOlder = false
+    mockMessagesData.pendingMessages = undefined
+    mockMessagesData.pendingRead = undefined
     mockIsOnline = true
     mockCurrentUser = null
     mockCanUseAgent = true
@@ -1130,8 +1136,8 @@ describe('MessageList', () => {
     // Both tool calls render, but only the one after last user msg should show as "running"
     // The first one (before user msg) should show as "cancelled"
     // We can verify this by checking the render output of the test IDs
-    expect(screen.getByTestId('tool-call-Bash')).toBeInTheDocument()
-    expect(screen.getByTestId('tool-call-Read')).toBeInTheDocument()
+    expect(screen.getByTestId('tool-call-Bash')).toHaveAttribute('data-running', 'false')
+    expect(screen.getByTestId('tool-call-Read')).toHaveAttribute('data-running', 'true')
   })
 
   // ---- Connection lost warning ----
@@ -1310,9 +1316,7 @@ describe('MessageList', () => {
   })
 
   // The second transcript is a shared agent's, where the agent received the sender prefix.
-  it.each(['My message', '\\[Ann]: My message'])('falls back to text+time matching when the uuid differs (queued/steering messages): %s', (transcriptText) => {
-    // The CLI re-ids messages sent mid-turn (queued_command attachments), so
-    // the persisted copy never carries the client uuid — text fallback must fire.
+  it.each(['My message', '\\[Ann]: My message'])('does not confuse a queued send with identical text under a different UUID: %s', (transcriptText) => {
     const onAppeared = vi.fn()
     const sentAt = new Date('2025-01-01T00:00:00Z').getTime()
 
@@ -1334,7 +1338,8 @@ describe('MessageList', () => {
       />
     )
 
-    expect(onAppeared).toHaveBeenCalledWith('uuid-1')
+    expect(onAppeared).not.toHaveBeenCalled()
+    expect(screen.getByTestId('queued-user-message')).toHaveTextContent('My message')
   })
 
   it('does not restore /compact over a draft typed while manual compaction runs', async () => {
@@ -1520,7 +1525,7 @@ describe('MessageList', () => {
     const sentAt = Date.now()
 
     mockMessagesData.data = [
-      createUserMessage({ id: 'cli-uuid-1', content: { text: 'Do it' }, createdAt: new Date() }),
+      createUserMessage({ id: 'uuid-1', content: { text: 'Do it' }, createdAt: new Date() }),
     ]
     mockStreamState.isActive = true
 
@@ -1617,7 +1622,7 @@ describe('MessageList', () => {
     expect(onAppeared).not.toHaveBeenCalled()
   })
 
-  it('text-fallback applies while the POST response (uuid) is still pending', () => {
+  it('an older message with identical text cannot retire a send awaiting its POST', () => {
     const onAppeared = vi.fn()
 
     mockMessagesData.data = [
@@ -1633,7 +1638,8 @@ describe('MessageList', () => {
       />
     )
 
-    expect(onAppeared).toHaveBeenCalledWith('l1')
+    expect(onAppeared).not.toHaveBeenCalled()
+    expect(screen.getByTestId('pending-user-message')).toHaveTextContent('Sending')
   })
 
   it('keeps a queued message pending at idle until the host says it never ran', async () => {
@@ -1653,7 +1659,7 @@ describe('MessageList', () => {
           <MessageList
             sessionId="s-1"
             agentSlug="agent-1"
-            pendingUserMessages={[{ localId: 'l1', text: 'lost message', sentAt: Date.now(), queued: true }]}
+            pendingUserMessages={[{ localId: 'l1', uuid: 'srv-1', text: 'lost message', sentAt: Date.now(), queued: true }]}
             onPendingMessageAppeared={onAppeared}
           />
           <DraftProbe />
@@ -2018,7 +2024,8 @@ describe('MessageList', () => {
     // Too late — the ghost stays and will materialize normally, its text not returned
     expect(onAppeared).not.toHaveBeenCalled()
     expect(screen.getByTestId('draft-probe')).toHaveTextContent('')
-    expect(screen.getByTestId('queued-user-message')).toBeInTheDocument()
+    expect(screen.getByTestId('queued-user-message')).toHaveTextContent('Picked up by the agent')
+    expect(screen.queryByTestId('cancel-queued-message')).toBeNull()
   })
 
   it('drops the sender own user_message echo from peer state immediately', () => {
@@ -2236,30 +2243,39 @@ describe('MessageList', () => {
     expect(filesPos).toBeLessThan(streamingPos)
   })
 
-  // ---- canHaveRunningToolCalls excludes when pendingUserMessage exists ----
-
-  it('does not mark tools as running when pendingUserMessage exists', () => {
-    mockStreamState.isActive = true
-    mockMessagesData.data = [
-      createAssistantMessage({
-        id: 'msg-1',
-        content: { text: '' },
-        toolCalls: [createToolCall({ id: 'tc-1', name: 'Bash', result: undefined })],
-      }),
-    ]
-
-    renderWithProviders(
-      <MessageList
-        sessionId="s-1"
-        agentSlug="agent-1"
-        pendingUserMessages={[{ localId: 'pm-1', uuid: 'pm-1', text: 'New message', sentAt: Date.now() }]}
-      />
-    )
-
-    // The tool call renders, but since a turn-starting pending message exists,
-    // canHaveRunningToolCalls is empty → tool is not considered running
-    expect(screen.getByTestId('tool-call-Bash')).toBeInTheDocument()
-  })
+  it.each(['sending', 'sent', 'queued', 'actor', 'paged'])(
+    'keeps the current tool visible and running with an outstanding %s copy',
+    (source) => {
+      mockStreamState.isActive = true
+      mockMessagesData.hasOlder = source === 'paged'
+      mockMessagesData.data = [
+        ...(source === 'paged' ? [] : [createUserMessage({ content: { text: 'Run a command' } })]),
+        createAssistantMessage({
+          id: 'msg-1',
+          content: { text: 'Working' },
+          toolCalls: [createToolCall({ id: 'tc-1', name: 'Bash', result: undefined })],
+        }),
+        createUserMessage({ content: { text: 'More detail' }, queued: true }),
+      ]
+      const text = 'Outstanding message'
+      const uuid = 'pending-id'
+      if (source === 'actor') mockMessagesData.pendingMessages = [
+        { uuid, content: text, queued: false, pickedUp: true, wroteAt: new Date().toISOString() },
+      ]
+      renderWithProviders(
+        <MessageList
+          sessionId="s-1"
+          agentSlug="agent-1"
+          pendingUserMessages={source === 'actor' ? [] : [{
+            localId: 'local', uuid: source === 'sending' ? undefined : uuid, text, sentAt: Date.now(), queued: source === 'queued',
+          }]}
+        />
+      )
+      expect(screen.getByText(text)).toBeVisible()
+      expect(screen.getByTestId('tool-call-Bash')).toHaveAttribute('data-running', 'true')
+      expect(screen.queryByText(/Worked for/)).not.toBeInTheDocument()
+    },
+  )
 
   // ---- Deferred elapsed time ----
 
@@ -3515,7 +3531,11 @@ describe('MessageList', () => {
   })
 
   describe('new-turn scroll anchoring', () => {
-    const pending = { localId: 'pending-turn', text: 'What changed?', sentAt: Date.now() }
+    // Fresh per test: a list marks the ghost it takes as a send.
+    let pending: PendingMessage
+    beforeEach(() => {
+      pending = { localId: 'pending-turn', text: 'What changed?', sentAt: Date.now() }
+    })
 
     // Live-edge following is convergence-driven: the scroll hook's
     // ResizeObserver on the content wrapper re-pins after every resize.
@@ -3644,6 +3664,52 @@ describe('MessageList', () => {
       expect(anchor.getBoundingClientRect().top).toBe(101)
       expect(geometry.scrollTop).toBe(1099)
       expect(screen.getByTestId('turn-anchor-spacer')).toHaveStyle({ height: '400px' })
+    })
+
+    // The same geometry the send case uses, in place before the list mounts.
+    function withMountGeometry(run: (spacer: () => number) => void, history = [createAssistantMessage({ content: { text: 'Previous response' } })]) {
+      mockMessagesData.data = history
+      const proto = HTMLElement.prototype
+      const saved = { rect: proto.getBoundingClientRect, ch: Object.getOwnPropertyDescriptor(proto, 'clientHeight'), sh: Object.getOwnPropertyDescriptor(proto, 'scrollHeight') }
+      const isList = (el: HTMLElement) => el.dataset?.testid === 'message-list'
+      const spacer = () => Number.parseFloat((document.querySelector('[data-testid="turn-anchor-spacer"]') as HTMLElement | null)?.style.height || '0') || 0
+      vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)', media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }) as unknown as MediaQueryList)
+      proto.getBoundingClientRect = function (this: HTMLElement) {
+        const top = this.dataset?.turnAnchorId ? 1200 - (document.querySelector('[data-testid="message-list"]')?.scrollTop ?? 0) : 0
+        return { top, bottom: top, height: 0, left: 0, right: 0, width: 0, x: 0, y: top, toJSON: () => ({}) } as DOMRect
+      }
+      Object.defineProperty(proto, 'clientHeight', { configurable: true, get(this: HTMLElement) { return isList(this) ? 600 : 0 } })
+      Object.defineProperty(proto, 'scrollHeight', { configurable: true, get(this: HTMLElement) { return isList(this) ? 1300 + spacer() : 0 } })
+      try {
+        run(spacer)
+      } finally {
+        proto.getBoundingClientRect = saved.rect
+        for (const [k, d] of [['clientHeight', saved.ch], ['scrollHeight', saved.sh]] as const) {
+          if (d) Object.defineProperty(proto, k, d); else delete (proto as unknown as Record<string, unknown>)[k]
+        }
+      }
+    }
+
+    it("anchors a new session's first message on the list's first mount", () => {
+      withMountGeometry((spacer) => {
+        renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" pendingUserMessages={[pending]} />)
+        const anchor = screen.getByText('What changed?').closest('[data-turn-anchor-id]') as HTMLElement
+        // Same reading line as a send into an open list: TURN_ANCHOR_TOP + the 1px live-edge allowance.
+        expect(anchor.getBoundingClientRect().top).toBe(101)
+        expect(spacer()).toBe(400)
+      }, [])
+    })
+
+    it('reserves no reading line for a message an earlier mount already anchored', () => {
+      withMountGeometry((spacer) => {
+        const first = renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" pendingUserMessages={[pending]} />)
+        expect(spacer()).toBeGreaterThan(0)
+        first.unmount()
+        // The reader comes back to the session: the store hands the new list a
+        // rebuilt entry (the POST assigned its uuid), carrying the mark.
+        renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" pendingUserMessages={[{ ...pending, uuid: 'srv-1' }]} />)
+        expect(spacer()).toBe(0)
+      })
     })
 
     it('holds the reading line when content mounts above the anchored turn', async () => {
@@ -4992,6 +5058,62 @@ describe('MessageList', () => {
 
       renderWithProviders(<MessageList sessionId="s-1" agentSlug="agent-1" />)
       expect(screen.queryByTestId('thinking-block')).not.toBeInTheDocument()
+    })
+  })
+
+  describe('pending messages after leaving the session', () => {
+    // A pending bubble outlives the MessageList that could clear it (a session
+    // switch unmounts the list, the shell keeps the bubble). The owner below
+    // stands in for AgentShell's per-agent store: it drops a bubble only when the
+    // list reports it through onPendingMessageAppeared.
+    function makeOwner(initial: PendingMessage[]) {
+      const appeared: string[] = []
+      let current = initial
+      function Owner({ view }: { view: 'S' | 'other' }) {
+        const [pending, setPending] = useState(initial)
+        current = pending
+        return view === 'S' ? (
+          <MessageList
+            key="S"
+            sessionId="S"
+            agentSlug="agent-1"
+            pendingUserMessages={pending}
+            onPendingMessageAppeared={(localId) => {
+              appeared.push(localId)
+              setPending((cur) => cur.filter((p) => p.localId !== localId))
+            }}
+          />
+        ) : (
+          <div>other session</div>
+        )
+      }
+      return { Owner, appeared, pending: () => current }
+    }
+
+    const U = '46c36d89-3735-4a18-bf0a-98b40f872316'
+    const sentAt = Date.parse('2026-11-19T08:15:15.248Z')
+    const before = [createAssistantMessage({ id: 'a-before', createdAt: new Date(sentAt - 60_000) })]
+    // More than the 300-item trailing page lands after the send.
+    const overnight = Array.from({ length: 320 }, (_, i) =>
+      createAssistantMessage({ id: `a-${i}`, createdAt: new Date(sentAt + 60_000 + i * 1000) })
+    )
+
+    it('a picked-up bubble whose copy is past the loaded page clears on return', () => {
+      const { Owner, appeared, pending } = makeOwner([{ localId: 'l1', uuid: U, acknowledged: 1, text: 'Start it', sentAt }])
+      mockMessagesData.data = before
+      const { rerender } = renderWithProviders(<Owner view="S" />)
+      rerender(<Owner view="other" />)
+
+      // A fresh load brings the trailing page and the actor's empty queue.
+      mockMessagesData.data = overnight.slice(-300)
+      mockMessagesData.hasOlder = true
+      mockMessagesData.pendingMessages = []
+      mockMessagesData.pendingRead = 2
+      rerender(<Owner view="S" />)
+
+      expect(appeared).toEqual(['l1'])
+      expect(pending()).toEqual([])
+      expect(screen.queryByText('Start it')).not.toBeInTheDocument()
     })
   })
 })

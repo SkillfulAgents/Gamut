@@ -9,11 +9,9 @@ import { SessionPage } from '../pages/session.page'
  * Uses the mock's SlowWorkScenario ("work slowly" pattern) to hold the session
  * in the working state. Messages sent mid-turn take the mock's busy path,
  * which mirrors the real CLI's steering behavior: no user JSONL entry, then a
- * queued_command attachment (with a CLI-generated source_uuid, NOT the client
- * uuid) at pickup, followed by assistant output.
- *
- * This covers the full loop: send mid-turn → queued ghost → attachment
- * conversion (session-service) → text-fallback materialization (message-list).
+ * queued_command attachment with the send UUID in source_uuid at pickup,
+ * followed by assistant output. The live copy and the transcript row must
+ * agree on that UUID, even for identical text.
  */
 test.describe('Message queueing while agent is working', () => {
   let appPage: AppPage
@@ -155,39 +153,35 @@ test.describe('Message queueing while agent is working', () => {
     await sessionPage.sendMessage('please work slowly for the pickup race')
     await expect(sessionPage.getStopButton()).toBeVisible({ timeout: 10000 })
 
-    await sessionPage.typeMessage('cancel me too late')
-    await sessionPage.getSendButton().click()
-
-    const ghost = page.locator('[data-testid="queued-user-message"]')
-    await expect(ghost).toBeVisible({ timeout: 5000 })
-    const cancelBtn = page.locator('[data-testid="cancel-queued-message"]')
-    await expect(cancelBtn).toBeVisible({ timeout: 3000 })
-
-    // Hold transcript GETs so the picked-up ghost cannot materialize while we
-    // stage the lost race. Send (POST) and cancel (DELETE …/queued-messages/:uuid)
-    // use other method/URL shapes and pass through. The trailing * covers the
-    // ?limit= query string (Playwright globs match the full URL) without
-    // matching …/queued-messages/* (the literal /messages can't match /queued-).
-    let holdTranscript = true
-    let pickupRefetchSeen = false
+    // Freeze only this browser's transcript, then verify the pickup through
+    // a second reader. A GET alone proves nothing: queueing also refreshes.
+    const hold = Promise.withResolvers<void>()
     await page.route('**/sessions/*/messages*', async (route) => {
-      if (route.request().method() !== 'GET') return route.continue()
-      pickupRefetchSeen = true
-      while (holdTranscript) await new Promise((r) => setTimeout(r, 100))
+      if (route.request().method() === 'GET') await hold.promise
       await route.continue()
     })
+    const ghost = page.getByTestId('queued-user-message')
+    try {
+      const ack = page.waitForResponse((r) => r.url().endsWith('/messages') && r.request().method() === 'POST')
+      await sessionPage.typeMessage('cancel me too late')
+      await sessionPage.getSendButton().click()
+      const response = await ack
+      const { uuid } = await response.json()
+      await expect(ghost).toHaveText(/Queued/)
+      await expect.poll(async () => {
+        const read = await page.request.get(response.url() + '?limit=10')
+        const body = await read.json()
+        return body.messages.some((row: { id: string }) => row.id === uuid)
+      }).toBe(true)
 
-    await expect.poll(() => pickupRefetchSeen, { timeout: 5000 }).toBe(true)
-
-    // Cancel loses the race (cancelled: false): the ghost flips to the
-    // picked-up state and its Cancel affordance disappears.
-    await cancelBtn.click()
-    await expect(ghost).toContainText('Picked up by the agent', { timeout: 5000 })
-    await expect(page.locator('[data-testid="cancel-queued-message"]')).toHaveCount(0)
-
-    // Release the transcript — the picked-up ghost materializes as a real
-    // message and the steering ack confirms the agent used it.
-    holdTranscript = false
+      const cancelled = page.waitForResponse((r) => r.url().endsWith('/queued-messages/' + uuid))
+      await page.getByTestId('cancel-queued-message').click()
+      expect(await (await cancelled).json()).toEqual({ cancelled: false })
+      await expect(ghost).toContainText('Picked up by the agent')
+      await expect(page.getByTestId('cancel-queued-message')).toHaveCount(0)
+    } finally {
+      hold.resolve()
+    }
     await expect(ghost).not.toBeAttached({ timeout: 15000 })
     await sessionPage.waitForUserMessageCount(2, 15000)
     await sessionPage.expectUserMessage('cancel me too late', 1)

@@ -82,6 +82,7 @@ import {
   deliveryFailure,
   type AgentOperations,
   type DeliverResult,
+  type UserMessageEcho,
   type FileStat,
   type SessionSortBy,
 } from '@shared/lib/agent-actor'
@@ -2441,6 +2442,7 @@ agents.post('/:id/sessions', AgentUser(), async (c) => {
           },
         },
         name: name || 'New Session',
+        echo: appMessageEcho(c, message.trim()),
         metadata: receipt ? { ...initialMetadata, creationSetup: receipt } : initialMetadata,
         ...(computerUse ? { grantComputerUse: true } : {}),
         context: appOrigin(c),
@@ -2603,14 +2605,11 @@ agents.get('/:id/sessions/:sessionId/messages', AgentRead(), async (c) => {
       // transcript, not a missing one — answer the empty page so the client
       // keeps showing the running turn and picks the lines up as they land.
       // (sessionIsKnown keeps the containment guarantee for the id.)
-      if ((await actor.sessions.live(sessionId)).isActive && (await actor.sessions.isKnown(sessionId))) {
-        return paging ? c.json({ messages: [], nextCursor: null }) : c.json([])
+      if (!(await actor.sessions.live(sessionId)).isActive || !(await actor.sessions.isKnown(sessionId))) {
+        return c.json({ error: 'Session transcript not found' }, 404)
       }
-      // No JSONL transcript on disk — e.g. it was deleted by the CLI's
-      // retention cleanup while the metadata entry lingers in the nav. Signal
-      // this distinctly from an empty (but present) transcript so the UI can
-      // show a clear message.
-      return c.json({ error: 'Session transcript not found' }, 404)
+      // The page reader handles a missing file and includes live sends.
+      if (!paging) return c.json([])
     }
 
     if (paging) {
@@ -2916,6 +2915,17 @@ async function attributedForAgent(c: Context, agentSlug: string, text: string): 
   return formatSenderPrefix((c.get('user' as never) as UserSenderSource).name) + text
 }
 
+/** Keep the viewer's text separate from the attributed prompt. System
+ * notices and /compact have their own UI and produce no ordinary bubble. */
+function appMessageEcho(c: Context, content: string, wroteAt = new Date()): UserMessageEcho | undefined {
+  if (isSystemMessageText(content) || /^\/compact(?:\s|$)/.test(content)) return undefined
+  return {
+    content,
+    wroteAt: wroteAt.toISOString(),
+    ...(isAuthMode() && { sender: toUserSender(c.get('user' as never) as UserSenderSource) }),
+  }
+}
+
 // POST /api/agents/:id/sessions/:sessionId/messages - Send a message
 agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
   try {
@@ -3002,11 +3012,7 @@ agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
         cancelAwaiting: true,
         coalesce: true,
         context: appOrigin(c),
-        echo: wroteAt ? {
-          content: text,
-          wroteAt: wroteAt.toISOString(),
-          sender: toUserSender(c.get('user' as never) as UserSenderSource),
-        } : undefined,
+        echo: appMessageEcho(c, text, wroteAt),
       })
     } catch (error) {
       // A message that certainly never went (refused, or the session is
@@ -3053,7 +3059,10 @@ agents.delete('/:id/sessions/:sessionId/queued-messages/:uuid', AgentUser(), asy
     const withdrawMentions = () => notificationManager.withdrawSessionMentions(uuidParam.data).catch((error) => {
       console.error('Failed to withdraw mentions:', error)
     })
-    const cancelled = await actor.messages.cancelQueued(sessionId, uuidParam.data)
+    const cancelled = await actor.messages.cancelQueued(sessionId, uuidParam.data, {
+      userId: getCurrentUserId(c),
+      discardedOnly: c.req.query('discarded') === 'true',
+    })
     if (cancelled) {
       await withdrawMentions()
       // Nor did its author write in the session: left behind, the row would

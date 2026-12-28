@@ -22,6 +22,7 @@ export const NO_LIVE_SESSIONS: RuntimeSessions = {
   settleRecovering: () => {},
   markRecovered: () => {},
   takeCoalesced: () => [],
+  discardSend: () => {},
   isRecovering: () => false,
   isSubscribed: () => false,
   subscribe: async () => {},

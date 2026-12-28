@@ -1353,7 +1353,7 @@ describe('background Bash task tracking', () => {
     const forwarded = sseEvents.filter(e => e.type === 'command_lifecycle')
     expect(forwarded).toEqual([
       { type: 'command_lifecycle', commandUuid: 'u1', state: 'queued' },
-      { type: 'command_lifecycle', commandUuid: 'u1', state: 'discarded' },
+      { type: 'command_lifecycle', commandUuid: 'u1', state: 'discarded', recoverable: false },
       { type: 'command_lifecycle', commandUuid: 'u2', state: 'some_future_state' },
     ])
     // The discarded message never ran: the host takes its mentions back.

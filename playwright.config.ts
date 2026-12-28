@@ -138,7 +138,7 @@ export default defineConfig({
     // compositor regressions above in their three independent serial runs.
     {
       name: 'web-webkit-navigation',
-      testMatch: ['**/navigation.spec.ts', '**/router-upgrade.spec.ts', '**/memory-history.spec.ts', '**/router-response-guard.spec.ts'],
+      testMatch: ['**/navigation.spec.ts', '**/router-upgrade.spec.ts', '**/memory-history.spec.ts', '**/router-response-guard.spec.ts', '**/session-message-reconciliation.spec.ts'],
       fullyParallel: false,
       timeout: webkitTestTimeout,
       use: { ...devices['Desktop Safari'], trace: webkitTrace },

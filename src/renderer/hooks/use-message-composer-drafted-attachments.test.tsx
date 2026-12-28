@@ -235,6 +235,36 @@ describe('useMessageComposer drafted attachments (real queue)', () => {
 
     const sentChip: Attachment = { type: 'file', id: 'sent', file: text('sent.txt'), upload: { status: 'done', path: '/workspace/sent.txt', agentSlug: 'agent-a' } }
 
+    it.each(['', 'more notes'])('restores a rejected send to the original composer after navigation with draft "%s"', async (newer) => {
+      const request = Promise.withResolvers<void>()
+      const onSubmit = vi.fn(() => request.promise)
+      const view = renderLeavable({ text: 'old message' }, {
+        agentSlug: 'agent-a', uploadFile: vi.fn(), uploadFolder: vi.fn(), onSubmit,
+      })
+      let sending!: Promise<boolean>
+      await act(async () => { sending = view.latest.composer.submitMessage('old message') })
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce())
+      expect(view.latest.store.get(KEY)?.text).toBeUndefined()
+      view.leaveAndComeBack()
+      act(() => { view.latest.composer.setMessage(newer) })
+      view.latest.store.set('session:unrelated', { text: 'unrelated' })
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        await act(async () => {
+          request.reject(new Error('refused'))
+          expect(await sending).toBe(false)
+        })
+      } finally {
+        error.mockRestore()
+      }
+      const expected = ['old message', newer].filter(Boolean).join('\n\n')
+      expect(view.latest.store.get(KEY)?.text).toBe(expected)
+      expect(view.latest.composer.message).toBe(expected)
+      view.leaveAndComeBack()
+      expect(view.latest.composer.message).toBe(expected)
+      expect(view.latest.store.get('session:unrelated')?.text).toBe('unrelated')
+    })
+
     async function sendThenComeBack() {
       let finish!: () => void
       const onSubmit = vi.fn(() => new Promise<void>((resolve) => { finish = resolve }))

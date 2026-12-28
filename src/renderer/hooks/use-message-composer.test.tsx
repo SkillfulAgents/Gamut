@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
-import { createElement } from 'react'
+import { createElement, useLayoutEffect } from 'react'
 import type { Attachment } from '@renderer/components/messages/attachment-preview'
 import type { FolderGroup } from '@renderer/lib/file-utils'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -11,7 +11,7 @@ import { formatChipMarker } from '@renderer/lib/chip-marker'
 import { parseMentions } from '@shared/lib/utils/mentions'
 import { appendDictationNote } from '@shared/lib/utils/dictation-note'
 import { appendAttachedFiles } from '@shared/lib/utils/attached-files'
-import { DraftsProvider, useDraftText } from '@renderer/context/drafts-context'
+import { appendToSessionDraft, DraftsProvider, useDraftsStore, useDraftText } from '@renderer/context/drafts-context'
 
 // --- Mocks ---
 
@@ -981,6 +981,39 @@ describe('useMessageComposer', () => {
       // Simulate an outside caller (e.g. a file comment) writing to the same key.
       act(() => result.current.draft[1]('injected from outside'))
       expect(result.current.composer.message).toBe('injected from outside')
+    })
+
+    it('never writes an earlier recovery over the next one when they land one render apart', () => {
+      const { result } = renderHook(() => {
+        const store = useDraftsStore()
+        const composer = useMessageComposer({ ...defaultOptions(), draftKey: 'session:abc' })
+        // Simulate the second take-back resolving before effects for the
+        // first have finished. A stale write here loses an entire message.
+        useLayoutEffect(() => {
+          if (composer.message === 'second\n\nmy draft') {
+            appendToSessionDraft(store, 'abc', 'first', { prepend: true })
+          }
+        }, [store, composer.message])
+        return { composer, store }
+      }, { wrapper: createWrapper() })
+      act(() => result.current.composer.setMessage('my draft'))
+      act(() => appendToSessionDraft(result.current.store, 'abc', 'second', { prepend: true }))
+      expect(result.current.store.get('session:abc')?.text).toBe('first\n\nsecond\n\nmy draft')
+      expect(result.current.composer.message).toBe('first\n\nsecond\n\nmy draft')
+    })
+
+    it('preserves a keystroke and a return to draft in the same event loop turn', () => {
+      const { result } = renderHook(() => ({
+        composer: useMessageComposer({ ...defaultOptions(), draftKey: 'session:abc' }),
+        store: useDraftsStore(),
+      }), { wrapper: createWrapper() })
+      act(() => {
+        result.current.composer.setMessage('new text')
+        appendToSessionDraft(result.current.store, 'abc', 'returned', { prepend: true })
+        result.current.composer.setMessage((current) => current + '!')
+      })
+      expect(result.current.composer.message).toBe('returned\n\nnew text!')
+      expect(result.current.store.get('session:abc')?.text).toBe('returned\n\nnew text!')
     })
 
     it('does not touch the store when no draftKey is provided', () => {
