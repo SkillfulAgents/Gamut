@@ -118,6 +118,13 @@ const fake = vi.hoisted(() => {
       session.openRequests = [request(`s-${session.id}`, 'secret', { secretName: 'API_KEY', reason: 'to call the API' })]
       return
     }
+    // Asked, and working on: the call returned, and the person answers later.
+    if (prompt.includes('[asks and works on]')) {
+      say(session, 'I asked for the key and am drafting meanwhile.')
+      session.awaiting = true
+      session.openRequests = [request(`s-${session.id}`, 'secret', { secretName: 'API_KEY', detached: true })]
+      return
+    }
     if (prompt.includes('[deliver]')) {
       session.delivered.push({ deliveryId: 'd1', filename: 'report.md', sizeBytes: 5, filePath: '/workspace/output/report.md' })
     }
@@ -144,7 +151,11 @@ vi.mock('@shared/lib/agent-actor/registry', () => ({
           isKnown: async (id: string) => !!find(id),
           live: async (id: string) => {
             const session = find(id)
-            return { isActive: !!session?.active, isAwaitingInput: !!session?.awaiting, openRequests: session?.openRequests ?? [] }
+            const held = !!session?.active && session.openRequests.some((request) => !request.payload.detached)
+            return {
+              isActive: !!session?.active, isAwaitingInput: !!session?.awaiting, openRequests: session?.openRequests ?? [],
+              activity: held ? 'awaiting' : session?.active ? 'working' : 'idle',
+            }
           },
           waitForIdle: async (id: string, opts: { timeoutMs?: number } = {}) => {
             fake.state.waitCalls++
@@ -440,6 +451,20 @@ describe('sessions waiting on a person', () => {
     expect(answered).toMatchObject({ session_id: asked.session_id, status: 'completed', last_message: 'Thanks for {"Which colour?":"Blue"}' })
     // Answered, not delivered as a new message.
     expect(fake.state.sessions.get(asked.session_id)!.prompts).toEqual(['Paint it [question]'])
+  })
+
+  it('a request the agent works on without: still running, with what to tell the person, and a prompt is delivered', async () => {
+    const asked = (await call(invokeAgentTool, { agent: 'alpha', prompt: 'Draft it [asks and works on]', wait_seconds: 1 }, person('alice'))).value
+    expect(asked).toMatchObject({ status: 'running', last_message: 'I asked for the key and am drafting meanwhile.', pending_request: { kind: 'secret', open_in_gamut_url: `https://gamut.test/agents/alpha/sessions/${asked.session_id}` } })
+    expect(asked.note).toMatch(/still working.*not paused.*tell them now/)
+
+    // Its turn ends with the request open: now it waits, and says what it did.
+    fake.state.sessions.get(asked.session_id)!.active = false
+    expect((await call(waitForSessionTool, { agent: 'alpha', session_id: asked.session_id }, person('alice'))).value).toMatchObject({ status: 'awaiting_input', pending_request: { kind: 'secret' } })
+
+    await call(invokeAgentTool, { agent: 'alpha', session_id: asked.session_id, prompt: 'Also add a title [slow]', wait_seconds: 0 }, person('alice'))
+    expect(fake.state.sessions.get(asked.session_id)!.prompts).toEqual(['Draft it [asks and works on]', 'Also add a title [slow]'])
+    expect(fake.state.sessions.get(asked.session_id)!.openRequests).toHaveLength(1)
   })
 
   it('any other request: pending_request with the link to open the session in Gamut, and a prompt is not delivered', async () => {

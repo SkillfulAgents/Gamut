@@ -126,6 +126,21 @@ describe('Live WebRTC lifecycle', () => {
     expect(announcements()).toHaveLength(2)
   })
 
+  it('says a request the agent does not wait on pauses neither the agent nor the conversation', async () => {
+    const { adapter } = setup()
+    await adapter.start()
+    const channel = FakePeer.last.channel
+    channel.receive({ type: 'session.started' })
+    channel.send.mockClear()
+    adapter.setInputRequests([{ id: 'question:1', message: 'Pick a database in the question card.', answerLater: true }])
+
+    const sent = channel.send.mock.calls.map(([text]) => JSON.parse(text))
+    expect(sent.map(event => event.type)).toEqual(['session.commentary.append'])
+    expect(sent[0].content).toMatch(/^Application input request: Pick a database in the question card\. The backend agent is not paused/)
+    expect(track.enabled).toBe(true)
+    adapter.close()
+  })
+
   it('announces only still-pending requests when the voice connection becomes ready', async () => {
     const { adapter } = setup()
     adapter.setPaused(true)

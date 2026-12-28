@@ -18,12 +18,15 @@ const wait = (overrides: Partial<SessionWaitData> = {}): SessionWaitData => ({
   ...overrides,
 })
 
-const idle = (overrides: Partial<CalleeLook> = {}): CalleeLook => ({ running: false, asks: [], lastActivityAt: NOW, waits: [], cards: [], ...overrides })
+const idle = (overrides: Partial<CalleeLook> = {}): CalleeLook => ({ running: false, asks: [], asked: [], lastActivityAt: NOW, waits: [], cards: [], ...overrides })
 
 describe('what a waiter hears about its callee', () => {
   it('a pause while the callee\'s turn waits on a person, or for a call held on a card since the row opened, but not on a request it had open before the row', () => {
     expect(judgeCallee(wait({ cardsBefore: ['old'] }), idle({ running: true, asks: ['old', 'new'] }), undefined, NOW)).toEqual({ kind: 'paused', causes: ['person'] })
     expect(judgeCallee(wait({ cardsBefore: ['old'] }), idle({ running: true, asks: ['old'] }), undefined, NOW)).toEqual({ kind: 'running' })
+    // One it works on without is told apart from one that holds its turn.
+    expect(judgeCallee(wait({ cardsBefore: ['old'] }), idle({ running: true, asked: ['old', 'new'] }), undefined, NOW)).toEqual({ kind: 'paused', causes: ['asked'] })
+    expect(judgeCallee(wait({ cardsBefore: ['old'] }), idle({ running: true, asked: ['old'] }), undefined, NOW)).toEqual({ kind: 'running' })
     expect(judgeCallee(wait({ cardsBefore: ['old'] }), idle({ cards: ['old', 'new'] }), { outcome: 'completed', at: NOW }, NOW)).toEqual({ kind: 'paused', causes: ['person'] })
     expect(judgeCallee(wait({ cardsBefore: ['old'] }), idle({ cards: ['old'] }), { outcome: 'completed', at: NOW }, NOW)).toEqual({ kind: 'finished', outcome: 'completed' })
   })

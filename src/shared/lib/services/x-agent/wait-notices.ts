@@ -32,7 +32,7 @@ import {
   type Settle,
   type WaitOutcome,
 } from '@shared/lib/session-waits'
-import { PARKED_CALL_KINDS } from '@shared/lib/tools/requests/request-schema'
+import { PARKED_CALL_KINDS, isDetachedRequest } from '@shared/lib/tools/requests/request-schema'
 import { readLastAssistantReply, type LastAssistantReply } from './last-assistant-reply'
 import { finishNotice, pauseNotice } from './wait-notice-message'
 
@@ -250,7 +250,8 @@ async function calleeLook(on: SessionRef, attach: boolean): Promise<CalleeLook |
   const personRequests = ofKind(held, 'user-request').filter((request) => request.notice?.outcome !== 'closed')
   return {
     running: live.isActive,
-    asks: live.isActive && live.isAwaitingInput ? openAsks(live, on.sessionId) : [],
+    asks: live.activity === 'awaiting' ? openAsks(live, on.sessionId) : [],
+    asked: live.isActive ? live.openRequests.filter(isDetachedRequest).map((request) => request.id) : [],
     lastActivityAt: session.lastActivityAt.getTime(),
     waits: [
       ...(wake ? [{ cause: 'wake' as const, openedAt: wake.createdAt.getTime(), resumesAt: wake.nextExecutionAt.getTime() }] : []),

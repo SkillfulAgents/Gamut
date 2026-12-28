@@ -30,6 +30,8 @@ vi.mock('./last-assistant-reply', () => ({ readLastAssistantReply: (...args: unk
 const stored = new Map<string, { lastActivityAt: number }>()
 let calleeRunning = true
 let calleeAwaiting = false
+/** What it asked is answered later: it works on meanwhile. */
+let calleeAsked = false
 let streamAttached = true
 let containerStatus = 'running'
 const deliver = vi.fn(async (_request: DeliverRequest) => ({ status: 'sent' as const, queued: false }))
@@ -48,7 +50,11 @@ function fakeAgent(slug: string, name: string) {
         return session ? { id, lastActivityAt: new Date(session.lastActivityAt) } : null
       },
       metadata: async (id: string) => (stored.has(`${slug}/${id}`) ? {} : null),
-      live: async () => ({ isActive: calleeRunning, isAwaitingInput: calleeAwaiting, streamAttached, openRequests: calleeAwaiting ? [{ id: 'q1', kind: 'question', scope: { sessionId: 's9' } }] : [] }),
+      live: async () => ({
+        isActive: calleeRunning, isAwaitingInput: calleeAwaiting, streamAttached,
+        activity: !calleeRunning ? 'idle' : calleeAwaiting && !calleeAsked ? 'awaiting' : 'working',
+        openRequests: calleeAwaiting ? [{ id: 'q1', kind: 'question', scope: { sessionId: 's9' }, payload: { detached: calleeAsked } }] : [],
+      }),
       broadcastUpdate: vi.fn(async (_id: string) => {}),
       attach: vi.fn(async (_id: string, _options?: unknown) => { streamAttached = true }),
     },
@@ -116,6 +122,7 @@ beforeEach(async () => {
   mockLookAgain.mockClear()
   await cancelSweep()
   calleeAwaiting = false
+  calleeAsked = false
   streamAttached = true
   containerStatus = 'running'
 })
@@ -473,6 +480,25 @@ describe('a session waiting on the session it invoked', () => {
       expect(sent(1)).toMatchObject({ content: expect.stringContaining('finished: completed.'), options: { shouldQuery: true } })
       expect(await agentWaitsHeldBy(waiter(A))).toEqual([])
     }
+  })
+
+  it('is told once that a callee still at work asked the user for something, then that it paused on it', async () => {
+    await openWait()
+    calleeAsked = true
+    calleeAwaiting = true
+    await afterCalleeEvent({ type: 'session_awaiting_input', ...B })
+    await afterCalleeEvent({ type: 'session_awaiting_input', ...B })
+    expect(deliver).toHaveBeenCalledOnce()
+    expect(sent().content).toBe('[SYSTEM] Agent "Helper B" (b, session s9) asked the user for something and is still working. Tell the user it needs their answer, on the card in that session. You will be notified when it finishes.')
+
+    await userRequestWaits.open({
+      waiter: waiter(B),
+      request: { id: 'q1', kind: 'question', scope: { sessionId: 's9' }, blocking: true, autoApproved: false, payload: { detached: true } },
+    })
+    calleeRunning = false
+    await settled(B, 'completed')
+    expect(deliver).toHaveBeenCalledTimes(2)
+    expect(sent(1).content).toContain('paused: it is waiting for a person.')
   })
 
   it('gets a pause notice, not the finish, when the callee settles holding a request a person answers later', async () => {

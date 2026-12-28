@@ -159,6 +159,8 @@ export interface CalleeLook {
   running: boolean
   /** While its turn is held on a person, the requests it has open: a question or approval it waits for. */
   asks: string[]
+  /** While its turn runs, the requests a person answers later: it works on without them. */
+  asked: string[]
   lastActivityAt: number
   /** Its pending wake, its own waits and its requests to a person, with when each opened (epoch ms), and when a wake fires. */
   waits: Array<{ cause: 'wake' | 'wait' | 'person'; openedAt: number; resumesAt?: number }>
@@ -175,15 +177,20 @@ export type CalleeVerdict =
   | { kind: 'finished'; outcome: WaitOutcome; error?: string }
 
 /**
- * What the waiter hears about its callee: nothing while it runs, unless its
- * turn waits on a person on a request newer than the row; a pause notice
+ * What the waiter hears about its callee: nothing while it runs, unless it
+ * asked a person something newer than the row, which its turn waits on
+ * (`person`) or works on without (`asked`); a pause notice
  * while it holds a wait it opened since the prompt started being delivered;
  * else the finish notice, with the settle just heard (`settled`) or, when a
  * pause ended without a new turn, the one heard before it. Idle with no settle
  * heard is lost after a minute, so a settle in flight is not taken for one.
  */
 export function judgeCallee(wait: SessionWaitData, look: CalleeLook, settled: Settle | undefined, now: number): CalleeVerdict {
-  if (look.running) return look.asks.some((id) => !wait.cardsBefore.includes(id)) ? { kind: 'paused', causes: ['person'] } : { kind: 'running' }
+  const isNew = (id: string) => !wait.cardsBefore.includes(id)
+  if (look.running) {
+    const cause = look.asks.some(isNew) ? 'person' : look.asked.some(isNew) ? 'asked' : null
+    return cause ? { kind: 'paused', causes: [cause] } : { kind: 'running' }
+  }
   const causes = new Set<PauseCause>()
   let resumesAt: number | undefined
   for (const held of look.waits) {
@@ -191,7 +198,7 @@ export function judgeCallee(wait: SessionWaitData, look: CalleeLook, settled: Se
     causes.add(held.cause)
     resumesAt ??= held.resumesAt
   }
-  if (look.cards.some((id) => !wait.cardsBefore.includes(id))) causes.add('person')
+  if (look.cards.some(isNew)) causes.add('person')
   if (causes.size > 0) return { kind: 'paused', causes: [...causes], ...(resumesAt ? { resumesAt } : {}) }
   const heard = settled ?? wait.settled
   if (heard) return { kind: 'finished', outcome: heard.outcome, ...(heard.error ? { error: heard.error } : {}) }

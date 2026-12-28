@@ -8,7 +8,7 @@ const LINE_BREAK = /\r\n|\r|\n|\u2028|\u2029/
 const NAME_LIMIT = 80
 const ERROR_LIMIT = 200
 
-const PAUSE_REASONS: Record<Exclude<PauseCause, 'wake'>, string> = {
+const PAUSE_REASONS: Record<Exclude<PauseCause, 'wake' | 'asked'>, string> = {
   wait: 'it is waiting on another agent',
   person: 'it is waiting for a person',
 }
@@ -33,7 +33,11 @@ export function finishNotice(on: SessionRef, name: string | undefined, outcome: 
 }
 
 export function pauseNotice(on: SessionRef, name: string | undefined, causes: PauseCause[], resumesAt: number | undefined, lastMessage: string | undefined): string {
-  const reasons = causes.map((cause) => cause !== 'wake'
+  // Alone on a running callee (`judgeCallee`): nothing is paused, but only the user can answer.
+  if (causes.includes('asked')) {
+    return `${PREFIX}${calleeLabel(on, name)} asked the user for something and is still working. Tell the user it needs their answer, on the card in that session. You will be notified when it finishes.`
+  }
+  const reasons = causes.map((cause) => cause === 'wait' || cause === 'person'
     ? PAUSE_REASONS[cause]
     : `it scheduled a wake-up${resumesAt ? ` for ${new Date(resumesAt).toISOString()}` : ''}`).join('; ')
   const header = `${PREFIX}${calleeLabel(on, name)} paused: ${reasons}. You will be notified when it finishes.`

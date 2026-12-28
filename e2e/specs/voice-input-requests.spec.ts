@@ -4,12 +4,12 @@ import { installLiveVoiceMocks } from '../helpers/live-voice'
 import { SessionPage } from '../pages/session.page'
 
 for (const scenario of [
-  { kind: 'question', trigger: 'ask question', details: ['question card', 'Which database should we use?'] },
-  { kind: 'secret', trigger: 'ask secret', details: ['secret card', 'OPENAI_API_KEY', 'Needed for API access'] },
-  { kind: 'connected account', trigger: 'ask account', details: ['connection card', 'github', 'Need access to your GitHub repositories'] },
-  { kind: 'browser input', trigger: 'subagent browser input', details: ['browser', 'Log in to GitHub', 'Complete 2FA if prompted'] },
+  { kind: 'question', trigger: 'ask question', answerLater: true, details: ['question card', 'Which database should we use?'] },
+  { kind: 'secret', trigger: 'ask secret', answerLater: true, details: ['secret card', 'OPENAI_API_KEY', 'Needed for API access'] },
+  { kind: 'connected account', trigger: 'ask account', answerLater: true, details: ['connection card', 'github', 'Need access to your GitHub repositories'] },
+  { kind: 'browser input', trigger: 'subagent browser input', answerLater: false, details: ['browser', 'Log in to GitHub', 'Complete 2FA if prompted'] },
 ]) {
-  test(`Live announces a ${scenario.kind} request while the voice composer is paused`, async ({ page, request }) => {
+  test(`Live announces a ${scenario.kind} request, and ${scenario.answerLater ? 'the conversation goes on' : 'pauses until it is dealt with'}`, async ({ page, request }) => {
     await page.route('**/api/voice/configured', route => route.fulfill({ json: {
       capabilities: { stt: true, tts: true, conversation: 'openai-live' },
     } }))
@@ -32,12 +32,13 @@ for (const scenario of [
     })
     expect(response.ok()).toBe(true)
     await expect(page.getByTestId('pending-request-slot')).toBeVisible()
-    await expect(page.getByTestId('voice-mode-composer')).toBeHidden()
+    // The agent works on while a person answers later, so only a request that holds it pauses the conversation.
+    await expect(page.getByTestId('voice-mode-composer')).toBeVisible({ visible: scenario.answerLater })
     const commentary = () => live.evaluate(state => state.events
       .filter(event => event.type === 'session.commentary.append')
       .map(event => event.content).join(' '))
     for (const detail of scenario.details) await expect.poll(commentary).toContain(detail)
-    await expect.poll(() => live.evaluate(state => state.microphoneEnabled())).toBe(false)
+    await expect.poll(() => live.evaluate(state => state.microphoneEnabled())).toBe(scenario.answerLater)
 
     if (scenario.kind === 'question') {
       await new SessionPage(page).answerQuestion('PostgreSQL')

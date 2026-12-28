@@ -27,3 +27,11 @@ export function computeActivity(state: ActivityState): SessionActivity {
   if (state.isStreaming && !state.hasToolUse) return 'streaming'
   return 'working'
 }
+
+/**
+ * Nothing goes on until a person answers: the turn is held on them, or it ended with a request
+ * open. A turn that runs on while a request of its own is answered later is still at work.
+ */
+export function waitsOnPerson(live: { activity: SessionActivity; isActive: boolean; isAwaitingInput: boolean }): boolean {
+  return live.isAwaitingInput && (!live.isActive || live.activity === 'awaiting')
+}

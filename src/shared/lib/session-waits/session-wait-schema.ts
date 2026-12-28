@@ -23,8 +23,11 @@ export type WaitOn = z.infer<typeof waitOnSchema>
 export const settleSchema = z.object({ outcome: sessionTurnOutcomeSchema.shape.status, error: z.string().optional(), at: z.number() })
 export type Settle = z.infer<typeof settleSchema>
 
-/** Why a callee that settled has not finished: each gets the waiter one note. */
-const pauseCauseSchema = z.enum(['wake', 'wait', 'person'])
+/**
+ * What the waiter is told of before the callee finishes, one note each. `asked`: it asked a person
+ * something and works on. The rest are why one that settled, or holds its turn, has not finished.
+ */
+const pauseCauseSchema = z.enum(['asked', 'wake', 'wait', 'person'])
 export type PauseCause = z.infer<typeof pauseCauseSchema>
 
 export const WAIT_OUTCOMES = [...sessionTurnOutcomeSchema.shape.status.options, 'deleted', 'lost'] as const
