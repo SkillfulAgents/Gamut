@@ -15,7 +15,9 @@ jobs:
 
   build-mac:
     needs: lima-image
-    runs-on: blacksmith-6vcpu-macos-26
+    # GitHub's runner, not Blacksmith's: the Live Activity needs Xcode 27.3, and
+    # Blacksmith's macOS 26 and 27 images stopped at 27.2 (Dec 2026).
+    runs-on: xcode-27
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
