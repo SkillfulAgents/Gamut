@@ -720,6 +720,25 @@ describe('AgentDurableObject with pending jobs on its saved files', () => {
     expect(jobsOf(agent.object)).toEqual([])
   })
 
+  it('removes a cold file that the container changed and then removed, with its staged copy', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {})
+    const agent = runningAgent(false)
+    const container = { running: true }
+    Object.assign(agent.ctx, { container })
+    agent.r2.seed('data/leads.csv', 'name\nDana\n', { mode: '644' })
+    agent.r2.seed('the-leads', 'name\nDana\nLee\n', { mode: '644' }, { prefix: STAGED })
+    await agent.object.holdChange({ key: 'data/leads.csv', version: null, staged: 'the-leads' })
+    await agent.object.removeSaved([{ key: 'data/leads.csv', version: null }], true)
+
+    container.running = false
+    internalsOf(agent.object).onContainerExit('code 0')
+    await internalsOf(agent.object).storeLock
+
+    expect(agent.r2.saved()).toEqual([])
+    expect(agent.r2.staged()).toEqual([])
+    expect(jobsOf(agent.object)).toEqual([])
+  })
+
   it('returns the staged bytes and metadata on the first sleeping read', async () => {
     const agent = await pending()
     const [part, stat] = await Promise.all([
