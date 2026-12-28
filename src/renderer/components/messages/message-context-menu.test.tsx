@@ -41,6 +41,27 @@ describe('MessageContextMenu', () => {
     }
   })
 
+  it.each([
+    ['the Markdown of a message', true, '1. **first**\n2. [docs](https://x.co)'],
+    ['only the name of a tool call, whatever its card shows', false, 'Bash'],
+  ])('copies %s when nothing is selected', (_, rendersText, text) => {
+    renderWithProviders(
+      <MessageContextMenu text={text} rendersText={rendersText}>
+        <div><ol><li><strong>first</strong></li><li>docs</li></ol></div>
+      </MessageContextMenu>
+    )
+    const writeText = vi.fn()
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
+    try {
+      window.getSelection()!.removeAllRanges()
+      fireEvent.contextMenu(screen.getByText('first'))
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Copy' }))
+      expect(writeText).toHaveBeenCalledExactlyOnceWith(text)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('opens the right-clicked web link in a new tab', () => {
     renderMenu()
     fireEvent.contextMenu(screen.getByText('Creative Brief'))

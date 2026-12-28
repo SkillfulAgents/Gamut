@@ -12,7 +12,10 @@ import { copyTextToClipboard } from '@renderer/lib/clipboard'
 import { copyMessage, copyMessageSelection, selectedMessageRange, serializeMessageCopy } from './message-clipboard'
 
 interface MessageContextMenuProps {
+  /** What Copy puts on the clipboard as plain text when nothing is selected. */
   text: string
+  /** The children are `text` rendered, so Copy adds them as rich text. */
+  rendersText?: boolean
   children: React.ReactNode
   onRemove?: () => void
   /** Offered on a reply that can be read aloud: start it, or stop the reading in progress. */
@@ -26,7 +29,7 @@ function webLinkAt(target: EventTarget | null): string | null {
   return anchor.protocol === 'http:' || anchor.protocol === 'https:' ? anchor.href : null
 }
 
-export function MessageContextMenu({ text, children, onRemove, readAloud }: MessageContextMenuProps) {
+export function MessageContextMenu({ text, rendersText, children, onRemove, readAloud }: MessageContextMenuProps) {
   const trigger = useRef<HTMLSpanElement>(null)
   const menuRange = useRef<Range | null>()
   const [linkHref, setLinkHref] = useState<string | null>(null)
@@ -34,7 +37,7 @@ export function MessageContextMenu({ text, children, onRemove, readAloud }: Mess
   const handleCopy = async () => {
     try {
       const selection = menuRange.current ?? null
-      const copy = trigger.current && serializeMessageCopy(trigger.current, selection)
+      const copy = trigger.current && (selection || rendersText) ? serializeMessageCopy(trigger.current, selection, text) : null
       if (copy) await copyMessage(copy)
       else await copyTextToClipboard(selection?.toString() || text)
     } catch (error) {
