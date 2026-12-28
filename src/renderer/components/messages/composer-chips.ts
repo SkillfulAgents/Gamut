@@ -46,6 +46,8 @@ export interface ComposerChipKind {
   /** The editor draws Content into the data-chip-content element. */
   render: (chip: Chip) => DOMOutputSpec
   Content?: ComponentType<{ chip: Chip; context: ChipContext }>
+  /** Opt into keyboard selection and activation with Enter. */
+  activate?: (element: HTMLElement) => void
   /** The chip's right-click menu, built on `ChipMenuAt`. Omitted, the browser's own. */
   Menu?: ComponentType<ChipMenuProps>
   /**
@@ -100,9 +102,17 @@ export function isChipBacked(chip: Chip, context: ChipContext): boolean {
   return chipKinds.get(chip.kind)?.isBacked?.(chip, context) ?? true
 }
 
-/** What a draft says without its markers, and the keys that may be typed into it. */
+/** What a draft says without its markers, and the keys that may be typed into it or held in the prose of a chip. */
 export function inspectComposerDraft(text: string) {
-  return { plainText: UserMessage.fromDraft(text).presentationString, potentialSecrets: findPotentialSecrets(text) }
+  const potentialSecrets = findPotentialSecrets(text)
+  const plainText = UserMessage.fromDraft(text).present((excerpt, name, marker, start) => {
+    for (const match of findPotentialSecrets(excerpt, { literal: true })) {
+      const end = start + marker.length
+      potentialSecrets.push({ id: start + ':' + end + ':' + match.start, start, end, value: match.value, chip: { marker, name } })
+    }
+  })
+  potentialSecrets.sort((a, b) => a.start - b.start)
+  return { plainText, potentialSecrets }
 }
 
 /** The registered chips in a draft, in order. */

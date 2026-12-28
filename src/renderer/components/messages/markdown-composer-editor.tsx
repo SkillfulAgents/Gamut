@@ -31,6 +31,7 @@ import 'prosemirror-view/style/prosemirror.css'
 import { cn } from '@shared/lib/utils'
 import { Popover, PopoverAnchor, PopoverContent } from '@renderer/components/ui/popover'
 import { openExternalUrl } from '@renderer/lib/open-external'
+import { ignoreHeldEnter } from '@renderer/lib/held-enter'
 import { findPotentialSecrets, type PotentialSecret } from '@renderer/lib/secret-detection'
 import { chipViews } from './chip-views'
 import { InlinePart } from '@shared/lib/user-message/inline-parts'
@@ -79,7 +80,7 @@ const chipNodeSpec: NodeSpec = {
   selectable: false,
   attrs: { kind: {}, referent: {}, label: {} },
   parseDOM: [{
-    tag: 'span[data-chip]',
+    tag: ':is(span,button)[data-chip]',
     getAttrs: (dom) => {
       const marker = (dom as HTMLElement).dataset.chip ?? ''
       const found = chipAt(marker)
@@ -771,7 +772,7 @@ function findPotentialSecretRanges(
 ): Array<{ from: number; to: number }> {
   const matches: Array<{ from: number; to: number }> = []
   for (const candidate of potentialSecrets) {
-    if (!candidate.value) continue
+    if (!candidate.value || candidate.chip) continue
     doc.descendants((node, pos) => {
       if (!node.isText || !node.text) return
       let index = node.text.indexOf(candidate.value)
@@ -800,8 +801,13 @@ function buildComposerDecorations(
       class: 'rounded-[3px] outline outline-1 outline-dotted outline-amber-500/90',
     })
   )
+  const flaggedChips = new Set(potentialSecrets.flatMap(candidate => candidate.chip ? [candidate.chip.marker] : []))
   doc.descendants((node, pos) => {
-    if (node.type !== markdownSchema.nodes.chip || isChipBacked(chipOf(node), chipContext)) return
+    if (node.type !== markdownSchema.nodes.chip) return
+    if (flaggedChips.size && flaggedChips.has(formatChipMarker(chipOf(node)))) {
+      decorations.push(Decoration.node(pos, pos + node.nodeSize, { 'data-chip-warning': '', 'data-testid': 'potential-secret' }))
+    }
+    if (isChipBacked(chipOf(node), chipContext)) return
     const fix = chipViews.get(chipOf(node).kind)?.Menu ? '. Right-click to fix it' : ''
     decorations.push(Decoration.node(pos, pos + node.nodeSize, {
       'data-unbacked': 'true',
@@ -829,6 +835,10 @@ function copyOrCut(view: EditorView, event: ClipboardEvent) {
     view.dispatch(view.state.tr.deleteSelection().scrollIntoView().setMeta('uiEvent', 'cut'))
   }
   return true
+}
+
+function chipActivation(node: ProseMirrorNode | null) {
+  return node?.type === markdownSchema.nodes.chip ? chipViews.get(chipOf(node).kind)?.activate : undefined
 }
 
 interface ChipTarget { chip: Chip; pos: number }
@@ -910,6 +920,13 @@ function chipSlotKey(slot: HTMLElement): string {
 const composerDecorationsKey = new PluginKey<DecorationSet>('composer-decorations')
 const composerDecorationsMeta = 'composer-decorations:update'
 const editorViews = new WeakMap<HTMLElement, EditorView>()
+
+export function insertComposerChip(element: HTMLElement, chip: Chip) {
+  const view = editorViews.get(element)
+  if (!view?.editable) return
+  view.dispatch(view.state.tr.replaceSelectionWith(markdownSchema.nodes.chip.create(chip)).scrollIntoView())
+  view.focus()
+}
 
 /** Programmatic selection for composer integrations that insert text and tests
  * that need to exercise editing at an exact document position. Positions use
@@ -1098,9 +1115,18 @@ export function MarkdownComposerEditor({
         }
         return node.type.name.endsWith('_break') ? '\n' : node.type.spec.leafText?.(node) ?? ''
       }),
+      decorations: ({ doc, selection }) => {
+        if (selection.empty) return null
+        const selected: Decoration[] = []
+        doc.nodesBetween(selection.from, selection.to, (node, pos) => {
+          if (chipActivation(node)) selected.push(Decoration.node(pos, pos + node.nodeSize, { 'data-chip-selected': '' }))
+        })
+        return DecorationSet.create(doc, selected)
+      },
       editable: () => !latestRef.current.disabled,
       attributes: {
         role: 'textbox',
+        'data-composer-input': '',
         'aria-multiline': 'true',
         dir: 'auto',
         placeholder,
@@ -1150,11 +1176,40 @@ export function MarkdownComposerEditor({
             event.stopPropagation()
           }
 
+          // Pause on interactive atoms so Enter, delete and cut work without
+          // a separate cycling shortcut. Ordinary chips keep their arrow behavior.
+          const { selection, doc } = editorView.state
+          const activate = selection.to === selection.from + 1 && chipActivation(doc.nodeAt(selection.from))
+          if (!event.metaKey && !event.altKey && !event.ctrlKey && !event.shiftKey
+            && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+            const left = event.key === 'ArrowLeft'
+            if (activate) {
+              event.preventDefault()
+              editorView.dispatch(editorView.state.tr.setSelection(TextSelection.create(doc, left ? selection.from : selection.to)))
+              return true
+            }
+            const neighbor = left ? selection.$from.nodeBefore : selection.$from.nodeAfter
+            if (selection.empty && chipActivation(neighbor)) {
+              const head = selection.from + (left ? -1 : 1)
+              event.preventDefault()
+              editorView.dispatch(editorView.state.tr.setSelection(TextSelection.create(doc, selection.from, head)))
+              return true
+            }
+          }
           const isUnmodifiedEnter = event.key === 'Enter'
             && !event.shiftKey
             && !event.metaKey
             && !event.ctrlKey
             && !event.altKey
+          if (isUnmodifiedEnter && activate) {
+            event.preventDefault()
+            const element = editorView.nodeDOM(selection.from)
+            if (!event.repeat && element instanceof HTMLElement) {
+              activate(element)
+              ignoreHeldEnter()
+            }
+            return true
+          }
           if (isUnmodifiedEnter && codeFenceCommand(
             editorView.state,
             (tr) => editorView.dispatch(tr)

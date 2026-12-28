@@ -113,13 +113,18 @@ export function useMessageComposer(options: UseMessageComposerOptions) {
   // typing more characters and backspacing over them.
   useEffect(() => {
     setDismissedSecrets((current) => {
-      const next = new Map([...current].filter(([value]) => message.includes(value)))
+      // A key in a quote is only found through its chip: the marker holds it encoded.
+      const next = new Map([...current].filter(([value]) =>
+        message.includes(value) || detected.some(candidate => candidate.value === value)
+      ))
       return next.size === current.size ? current : next
     })
-  }, [message])
+  }, [message, detected])
 
   const potentialSecrets = useMemo(() => detected.filter(candidate => {
     if (dismissedSecrets.has(candidate.value)) return false
+    // All keys in a chip share one position and cannot be edited individually.
+    if (candidate.chip) return true
     // Only extend a dismissal at the same token. A second key may share its prefix.
     for (const [value, start] of dismissedSecrets) {
       if (candidate.start === start && candidate.value.startsWith(value)) return false
@@ -136,7 +141,7 @@ export function useMessageComposer(options: UseMessageComposerOptions) {
     savedSecret: { key: string; envVar: string }
   ) => {
     setMessage((current) => {
-      if (current.slice(candidate.start, candidate.end) !== candidate.value) return current
+      if (current.slice(candidate.start, candidate.end) !== (candidate.chip?.marker ?? candidate.value)) return current
       return `${current.slice(0, candidate.start)}${secretMarker(savedSecret)}${current.slice(candidate.end)}`
     })
   }, [])
