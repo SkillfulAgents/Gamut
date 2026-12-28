@@ -77,7 +77,7 @@ export function useMessageComposer(options: UseMessageComposerOptions) {
     }
   }, [draftKey, draftsStore])
   const [message, setMessage] = useState(draft ?? options.initialMessage ?? '')
-  const [dismissedSecretValues, setDismissedSecretValues] = useState<Set<string>>(() => new Set())
+  const [dismissedSecrets, setDismissedSecrets] = useState<Map<string, number>>(() => new Map())
   const chips = useComposerChips(agentSlug)
   const chipContext = chips.context
   const [isUploading, setIsUploading] = useState(false)
@@ -108,27 +108,26 @@ export function useMessageComposer(options: UseMessageComposerOptions) {
 
   const { plainText, potentialSecrets: detected } = useMemo(() => inspectComposerDraft(message), [message])
 
-  // A dismissal lasts while that exact value remains in the draft. Removing it
-  // and pasting/typing it again is treated as a fresh safety signal.
+  // Keep the dismissed value until it leaves the draft, including while
+  // typing more characters and backspacing over them.
   useEffect(() => {
-    setDismissedSecretValues((current) => {
-      const next = new Set([...current].filter((value) => message.includes(value)))
-      if (next.size === current.size) return current
-      return next
+    setDismissedSecrets((current) => {
+      const next = new Map([...current].filter(([value]) => message.includes(value)))
+      return next.size === current.size ? current : next
     })
   }, [message])
 
-  const potentialSecrets = useMemo(
-    () => detected.filter((candidate) => !dismissedSecretValues.has(candidate.value)),
-    [detected, dismissedSecretValues]
-  )
+  const potentialSecrets = useMemo(() => detected.filter(candidate => {
+    if (dismissedSecrets.has(candidate.value)) return false
+    // Only extend a dismissal at the same token. A second key may share its prefix.
+    for (const [value, start] of dismissedSecrets) {
+      if (candidate.start === start && candidate.value.startsWith(value)) return false
+    }
+    return true
+  }), [detected, dismissedSecrets])
 
   const dismissPotentialSecret = useCallback((candidate: PotentialSecret) => {
-    setDismissedSecretValues((current) => {
-      const next = new Set(current)
-      next.add(candidate.value)
-      return next
-    })
+    setDismissedSecrets(current => new Map(current).set(candidate.value, candidate.start))
   }, [])
 
   const securePotentialSecret = useCallback((
