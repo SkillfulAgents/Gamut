@@ -168,15 +168,18 @@ vi.mock('fs', () => ({
   createWriteStream: (...args: unknown[]) => mockCreateWriteStream(...args),
 }))
 
-// child_process — the run-script route executes approved scripts via
-// promisify(exec)/promisify(execFile); the callback-style mocks below resolve
-// through promisify. Also covers the fire-and-forget execFile in the
-// open-workspace-directory route.
-const mockExec = vi.fn()
+// The fire-and-forget execFile in the open-workspace-directory route.
 const mockExecFile = vi.fn()
 vi.mock('child_process', () => ({
-  exec: (...args: unknown[]) => mockExec(...args),
+  exec: vi.fn(),
+  spawn: vi.fn(),
   execFile: (...args: unknown[]) => mockExecFile(...args),
+}))
+
+// What the run-script route runs on the machine.
+const mockRunScript = vi.fn()
+vi.mock('@shared/lib/host/script', () => ({
+  runHostScript: (...args: unknown[]) => mockRunScript(...args),
 }))
 
 const mockCredentialSuggest = vi.fn()
@@ -12611,13 +12614,7 @@ describe('POST /:id/sessions/:sessionId/run-script — once-grants are single-us
     mockContainerFetch.mockResolvedValue(
       new Response(JSON.stringify({ success: true }), { status: 200 }),
     )
-    // Callback-style exec resolving through promisify(exec) in the route.
-    mockExec.mockImplementation((_cmd: unknown, _opts: unknown, cb: unknown) => {
-      ;(cb as (err: null, result: { stdout: string; stderr: string }) => void)(
-        null,
-        { stdout: 'ok', stderr: '' },
-      )
-    })
+    mockRunScript.mockResolvedValue({ exitCode: 0, stdout: 'ok', stderr: '' })
   })
 
   afterEach(async () => {
@@ -12633,7 +12630,7 @@ describe('POST /:id/sessions/:sessionId/run-script — once-grants are single-us
     const res = await approveScript('tool-once-1', 'once')
 
     expect(res.status).toBe(200)
-    expect(mockExec).toHaveBeenCalledTimes(1)
+    expect(mockRunScript).toHaveBeenCalledTimes(1)
     expect(mockLiveSessions.completeRequest).toHaveBeenCalledWith('test-agent', 'sess-1', 'tool-once-1', 'answered', )
 
     // The next request_script_run must prompt again, not auto-execute.
@@ -12670,7 +12667,7 @@ describe('POST /:id/sessions/:sessionId/run-script — once-grants are single-us
     })
 
     expect(res.status).toBe(409)
-    expect(mockExec).not.toHaveBeenCalled()
+    expect(mockRunScript).not.toHaveBeenCalled()
     expect(mutateSettings).toHaveBeenCalled()
   })
 })

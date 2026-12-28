@@ -1,36 +1,34 @@
-import { exec, execFile } from 'child_process'
-import { promisify } from 'util'
 import type { HostScriptOutput } from '@shared/lib/agent-actor/host-port'
+import { startScriptProcess, type ScriptProcess } from './script-process'
 
-const execAsync = promisify(exec)
-const execFileAsync = promisify(execFile)
+/** How long a script may run. */
+export const SCRIPT_TIMEOUT_MS = 30_000
 
-const SCRIPT_TIMEOUT_MS = 30_000
+/** Starts a script the user approved on this machine, with the interpreter for its type. */
+export function startHostScript(script: string, scriptType: string): ScriptProcess {
+  switch (scriptType) {
+    // The whole script as one -e: osascript reads its line breaks, blank lines included, as they are.
+    case 'applescript': return startScriptProcess('osascript', ['-e', script])
+    case 'shell': return startScriptProcess('/bin/zsh', ['-c', script])
+    default: return startScriptProcess('powershell.exe', ['-Command', script])
+  }
+}
 
 /**
  * Run a script the user approved on this machine, with a 30-second limit. A
  * script that fails or times out still resolves: its exit code and output are
- * the result the agent reads.
+ * the result the agent reads. One that times out is stopped with everything it
+ * started, and the result says so.
  */
 export async function runHostScript(script: string, scriptType: string): Promise<HostScriptOutput> {
-  try {
-    let result: { stdout: string; stderr: string }
-    if (scriptType === 'applescript') {
-      // execFile, not a shell: no escaping trouble with quotes or newlines.
-      // osascript takes a multi-line script as one -e per line.
-      const args = script.split('\n').filter((line) => line.trim()).flatMap((line) => ['-e', line])
-      result = await execFileAsync('osascript', args, { timeout: SCRIPT_TIMEOUT_MS })
-    } else if (scriptType === 'shell') {
-      result = await execAsync(script, { timeout: SCRIPT_TIMEOUT_MS, shell: '/bin/zsh' })
-    } else {
-      // PowerShell, also through execFile.
-      result = await execFileAsync('powershell.exe', ['-Command', script], { timeout: SCRIPT_TIMEOUT_MS })
-    }
-    return { exitCode: 0, stdout: result.stdout || '', stderr: result.stderr || '' }
-  } catch (error) {
-    // `code` is the exit status, or a spawn error's name (ENOENT) when the
-    // interpreter itself could not run.
-    const failed = error as { stdout?: string; stderr?: string; code?: number | string }
-    return { exitCode: failed.code ?? 1, stdout: failed.stdout || '', stderr: failed.stderr || '' }
-  }
+  const running = startHostScript(script, scriptType)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timedOut = new Promise<'timed_out'>((resolve) => {
+    timer = setTimeout(() => resolve('timed_out'), SCRIPT_TIMEOUT_MS)
+  })
+  const outcome = await Promise.race([running.ended, timedOut])
+  clearTimeout(timer)
+  if (outcome !== 'timed_out') return { exitCode: outcome, ...running.output() }
+  await running.stop()
+  return { exitCode: 'timed_out', timedOutAfterMs: SCRIPT_TIMEOUT_MS, ...running.output() }
 }
