@@ -9,7 +9,7 @@ import {
 } from '@renderer/components/ui/context-menu'
 import { openExternalUrl } from '@renderer/lib/open-external'
 import { copyTextToClipboard } from '@renderer/lib/clipboard'
-import { copyMessage, copyMessageSelection, serializeMessageCopy } from './message-clipboard'
+import { copyMessage, copyMessageSelection, selectedMessageRange, serializeMessageCopy } from './message-clipboard'
 
 interface MessageContextMenuProps {
   text: string
@@ -28,11 +28,12 @@ function webLinkAt(target: EventTarget | null): string | null {
 
 export function MessageContextMenu({ text, children, onRemove, readAloud }: MessageContextMenuProps) {
   const trigger = useRef<HTMLSpanElement>(null)
+  const menuRange = useRef<Range | null>()
   const [linkHref, setLinkHref] = useState<string | null>(null)
 
   const handleCopy = async () => {
     try {
-      const selection = window.getSelection()
+      const selection = menuRange.current ?? null
       const copy = trigger.current && serializeMessageCopy(trigger.current, selection)
       if (copy) await copyMessage(copy)
       else await copyTextToClipboard(selection?.toString() || text)
@@ -42,16 +43,29 @@ export function MessageContextMenu({ text, children, onRemove, readAloud }: Mess
   }
 
   return (
-    <ContextMenu>
+    <ContextMenu onOpenChange={open => { if (!open) menuRange.current = undefined }}>
       <ContextMenuTrigger
         ref={trigger}
         asChild
         onCopy={copyMessageSelection}
-        onContextMenu={(event) => setLinkHref(webLinkAt(event.target))}
+        onMouseDown={event => {
+          // WebKit auto-selects a word on right-click. Snapshot the user's
+          // own selection before that happens or the menu takes focus.
+          if (event.button === 2 || event.ctrlKey) menuRange.current = selectedMessageRange(event.currentTarget)
+        }}
+        onContextMenu={event => {
+          // A keyboard-opened menu has no preceding mouse event.
+          if (menuRange.current === undefined) menuRange.current = selectedMessageRange(event.currentTarget)
+          setLinkHref(webLinkAt(event.target))
+        }}
       >
         {children}
       </ContextMenuTrigger>
-      <ContextMenuContent>
+      <ContextMenuContent onCloseAutoFocus={event => {
+        // The user may already have pasted and moved focus to a new chip
+        // while the menu was closing. Don't pull focus back to the old one.
+        if (document.activeElement !== document.body) event.preventDefault()
+      }}>
         {linkHref && (
           <ContextMenuItem onClick={() => void openExternalUrl(linkHref)} data-testid="context-open-link">
             <ExternalLink className="h-4 w-4 mr-2" />

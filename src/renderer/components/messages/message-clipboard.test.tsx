@@ -2,7 +2,7 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { MarkdownComposerEditor, selectAllMarkdownComposer } from './markdown-composer-editor'
-import { copyChip, serializeMessageCopy, restoreClipboardChips } from './message-clipboard'
+import { copyChip, serializeMessageCopy, selectedMessageRange, restoreClipboardChips } from './message-clipboard'
 
 function clipboard() {
   const fields = new Map<string, string>()
@@ -66,10 +66,10 @@ describe('message clipboard', () => {
       range.selectNodeContents(label)
       selection.removeAllRanges()
       selection.addRange(range)
-      expect(serializeMessageCopy(bubble, selection)?.markers).toEqual(['[[user:p1|Sam]]'])
+      expect(serializeMessageCopy(bubble, selectedMessageRange(bubble))?.markers).toEqual(['[[user:p1|Sam]]'])
       range.setStart(label, 2)
       range.setEnd(bubble.querySelector('em')!.lastChild!, 3)
-      expect(serializeMessageCopy(bubble, selection)).toMatchObject({ text: 'amtod', markers: [] })
+      expect(serializeMessageCopy(bubble, selectedMessageRange(bubble))).toMatchObject({ text: 'amtod', markers: [] })
       expect(serializeMessageCopy(bubble, null)?.text).toBe('Ask @Sam today')
     } finally {
       selection.removeAllRanges()

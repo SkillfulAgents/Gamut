@@ -20,6 +20,27 @@ function renderMenu() {
 }
 
 describe('MessageContextMenu', () => {
+  it.each([true, false])('only copies a selection made before right-click (selected first: %s)', selectedFirst => {
+    renderMenu()
+    const label = screen.getByText('Plain text')
+    const selection = window.getSelection()!
+    const writeText = vi.fn()
+    vi.stubGlobal('navigator', { clipboard: { writeText } })
+    try {
+      selection.removeAllRanges()
+      if (selectedFirst) selection.selectAllChildren(label)
+      fireEvent.mouseDown(label, { button: 2 })
+      // WebKit selects the right-clicked word before dispatching contextmenu.
+      if (!selectedFirst) selection.selectAllChildren(label)
+      fireEvent.contextMenu(label)
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Copy' }))
+      expect(writeText).toHaveBeenCalledWith(selectedFirst ? 'Plain text' : 'reply')
+    } finally {
+      selection.removeAllRanges()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('opens the right-clicked web link in a new tab', () => {
     renderMenu()
     fireEvent.contextMenu(screen.getByText('Creative Brief'))
