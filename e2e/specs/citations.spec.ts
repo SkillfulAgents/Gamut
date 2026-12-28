@@ -54,8 +54,12 @@ test('holding the Enter that quotes inserts one quote and does not send it', asy
   const before = await sent.count()
   await page.locator('[data-quote-source] p').first().selectText()
   await expect(page.getByRole('button', { name: 'Quote Enter' })).toBeVisible()
-  // Every down after the first is a key repeat.
-  for (let i = 0; i < 4; i++) await page.keyboard.down('Enter')
+  await page.keyboard.down('Enter')
+  await expect(input.locator('[data-citation]')).toHaveCount(1)
+  // Both downs are repeats, even after another key has come and gone.
+  await page.keyboard.down('Enter')
+  await page.keyboard.press('Shift')
+  await page.keyboard.down('Enter')
   await page.keyboard.up('Enter')
   await expect(input.locator('[data-citation]')).toHaveCount(1)
   await expect(sent).toHaveCount(before)

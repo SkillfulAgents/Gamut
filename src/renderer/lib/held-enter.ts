@@ -5,17 +5,22 @@
  */
 export function ignoreHeldEnter(): void {
   function onKeyDown(event: KeyboardEvent) {
-    if (event.key !== 'Enter' || !event.repeat) return end()
+    if (event.key !== 'Enter') return
+    // A fresh press means we missed the previous release.
+    if (!event.repeat) return end()
     event.preventDefault()
     event.stopImmediatePropagation()
   }
+  function onKeyUp(event: KeyboardEvent) {
+    if (event.key === 'Enter') end()
+  }
   function end() {
     document.removeEventListener('keydown', onKeyDown, true)
-    document.removeEventListener('keyup', end, true)
+    document.removeEventListener('keyup', onKeyUp, true)
     window.removeEventListener('blur', end)
   }
   document.addEventListener('keydown', onKeyDown, true)
-  document.addEventListener('keyup', end, true)
+  document.addEventListener('keyup', onKeyUp, true)
   // The key can come up in another window.
   window.addEventListener('blur', end)
 }

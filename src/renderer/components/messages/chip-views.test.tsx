@@ -89,6 +89,8 @@ it('selects and activates the new chip, copies readable text and flags keys anyw
   fireEvent.keyDown(editor, { key: 'Enter' })
   expect(editor.querySelector('[data-chip-selected]')).toHaveAttribute('data-activated', 'yes')
   // The key is still down: its repeats must reach neither the editor nor what the chip opened.
+  fireEvent.keyDown(editor, { key: 'Shift' })
+  fireEvent.keyUp(editor, { key: 'Shift' })
   const onKeyDown = vi.fn()
   editor.addEventListener('keydown', onKeyDown)
   fireEvent.keyDown(editor, { key: 'Enter', repeat: true })
