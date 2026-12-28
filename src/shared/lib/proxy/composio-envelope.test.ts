@@ -165,6 +165,23 @@ describe('envelopeToResponse', () => {
     })
   })
 
+  describe('null-body status', () => {
+    it.each([
+      [204, undefined],
+      [204, null],
+      [204, ''],
+      [205, null],
+      [304, null],
+    ])('returns an empty body for upstream %i with data %j', async (status, data) => {
+      const res = await envelopeToResponse(
+        envelope({ status, data, headers: { etag: '"abc"' } })
+      )
+      expect(res.status).toBe(status)
+      expect(res.body).toBeNull()
+      expect(res.headers.get('etag')).toBe('"abc"')
+    })
+  })
+
   describe('string data', () => {
     it('passes string body through unchanged', async () => {
       const res = await envelopeToResponse(
