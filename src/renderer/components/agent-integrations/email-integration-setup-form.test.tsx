@@ -132,6 +132,22 @@ it.each(['setup', 'settings'])('requires the whole visible domain list to be val
   expect(mutation.mock.calls[0][0].config.allowedDomains).toEqual(['first.example', 'directory.example'])
 })
 
+it('saves reply-all by itself as it is switched, and shows it only where the deployment has it', () => {
+  const settings = { address: 'agent@company.org', accessLevel: 'agent-users', allowedDomains: [] }
+  const card = (replyAll?: boolean, canManageAccess = true) =>
+    <EmailSettingsCard integration={{ id: 'email', agentSlug: 'agent', settings: { ...settings, replyAll } } as unknown as PublicAgentIntegration} canManageAccess={canManageAccess} />
+  const view = render(card(true))
+  const toggle = () => screen.getByRole('switch', { name: 'Reply all (recommended)' })
+  expect(toggle()).toBeChecked()
+  fireEvent.click(toggle())
+  expect(state.update).toHaveBeenCalledExactlyOnceWith({ id: 'email', config: { replyAll: false } })
+  view.rerender(card(false, false))
+  expect(toggle()).not.toBeChecked()
+  expect(toggle()).toBeDisabled()
+  view.rerender(card(undefined))
+  expect(screen.queryByRole('switch')).not.toBeInTheDocument()
+})
+
 it('keeps overflow editable and saves the chosen 50 domains after one is removed', () => {
   state.create.mockResolvedValue({ id: 'email' })
   renderSetup()

@@ -33,6 +33,11 @@ export function recipientAllowed(config: EmailIntegrationConfig, value: string, 
   if (config.accessLevel === 'agent-users') return members.has(address)
   return true
 }
+/** Whether an address is an agent's inbox: the gateway gives every organization a subdomain of one mail root. */
+export function isAgentInbox(config: EmailIntegrationConfig, address: string): boolean {
+  const root = config.address.toLowerCase().split('@')[1].split('.').slice(1).join('.')
+  return address.toLowerCase().endsWith(`.${root}`)
+}
 export function inboundAllowed(config: EmailIntegrationConfig, message: EmailMessage, members: ReadonlySet<string>, contacted: boolean): boolean {
   const sender = emailAddress(message.from)
   if (!sender || message.direction !== 'inbound' || message.status === 'automated') return false

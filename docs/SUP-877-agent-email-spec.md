@@ -87,7 +87,7 @@ The Email Gateway owns normalized message IDs, thread IDs, parsed-message handli
 5. Internal message IDs, RFC Message-ID headers, and provider delivery IDs are separate fields. Round-trip tests must prove that actual delivered IDs resolve correctly. In the SES alternative, SES replaces supplied Message-ID headers. [SES header behavior](https://docs.aws.amazon.com/ses/latest/dg/header-fields.html)
 6. A context clear creates a fresh app session for the same email thread; previous app context is not silently restored. This is the explicit exception to one thread/one session. A missing runtime session follows the same documented recovery behavior.
 7. Do not send intermediate tokens, tool traces, typing indicators, or partial assistant messages. Deliver a completed response once. Collect attachments for that response into its email.
-8. Proposed reply behavior: reply to the sender by default; support explicit reply-all with recipient checks. Never expose Bcc recipients, add quoted addresses automatically, or trust a changed Reply-To to bypass policy. To/Cc/Bcc scope needs confirmation.
+8. Reply behavior: automatic replies are reply-all by default, with an owner setting for sender-only (see [agent-email.md](agent-email.md)); explicit reply-all is supported with recipient checks. Never expose Bcc recipients, add quoted addresses automatically, or trust a changed Reply-To to bypass policy. To/Cc/Bcc scope needs confirmation.
 9. Automated responses, bounces, and delivery reports do not start ordinary agent turns by default. Add loop prevention for automatic messages and repeated exchanges.
 
 ## Permissions and untrusted input
@@ -174,7 +174,7 @@ If SES is selected, use one SES tenant per organization with explicit tenant sup
 1. Domain allowlist matching: proposed exact domains with subdomains explicitly listed, restricting both inbound and outbound for internal-only behavior.
 2. All platform-connected installations or hosted cloud only? Proposed: all, with offline backlog and one assigned consumer.
 3. Exact mail root and stable org-domain allocation, including Resend per-subdomain provisioning and domain capacity if that MVP option is selected.
-4. Recipient behavior: proposed sender-only automatic replies and explicit reply-all; confirm To/Cc/Bcc support.
+4. Recipient behavior: decided. Automatic replies are reply-all by default, with an owner setting for sender-only.
 5. Protected sender authentication standard and non-auth-mode identity rules.
 6. Numeric message/attachment sizes, recipient limits, outbound quotas, incoming-run budget, backlog cap, and retention periods. These must be set before launch; indefinite retention is not implied.
 7. Prompt-injection filtering implementation, review surface, and failure behavior; clarify whether open inbound gets any additional execution restrictions.

@@ -50,7 +50,7 @@ It accepts mail from the agent's users and replies to its own emails. Only the o
   serialize(record) {
     const { config, ...fields } = record
     const parsed = parseEmailConfig(config)
-    return { ...fields, name: record.name ?? parsed.displayName, hasCredentials: true, settings: { address: parsed.address, displayName: parsed.displayName, localPart: parsed.localPart, accessLevel: parsed.accessLevel, allowedDomains: parsed.allowedDomains } }
+    return { ...fields, name: record.name ?? parsed.displayName, hasCredentials: true, settings: { address: parsed.address, displayName: parsed.displayName, localPart: parsed.localPart, accessLevel: parsed.accessLevel, allowedDomains: parsed.allowedDomains, replyAll: parsed.replyAll } }
   },
   async updateSettings(record, input) {
     if (input.config === undefined && input.name === undefined) return

@@ -74,8 +74,9 @@ idempotency key. Up to 20 recent conversations are listed. Optional email fields
 include `cc`, `bcc`, `reply_all`, and `attachment_paths` (workspace file paths).
 Every recipient must pass the current access policy.
 
-In a session started by incoming email, your response is sent back automatically;
-do not also send it with the tool. Use `deliver_file` to attach files to that reply.
+In a session started by incoming email, your response is sent back automatically,
+to the sender and by default everyone else on To and Cc; do not also send it with
+the tool. Use `deliver_file` to attach files to that reply.
 
 Reuse the same idempotency key and identical payload when retrying a send.
 A queued response means accepted, not delivered. If the tool schema has no
