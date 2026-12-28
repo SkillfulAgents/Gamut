@@ -35,14 +35,13 @@ import { findPotentialSecrets, type PotentialSecret } from '@renderer/lib/secret
 import { chipViews } from './chip-views'
 import { InlinePart } from '@shared/lib/user-message/inline-parts'
 import { copyComposerChips, restoreClipboardChips } from './message-clipboard'
-import { CHIP_MARKER, formatChipMarker, type Chip } from '@renderer/lib/chip-marker'
+import { CHIP_MARKER, formatChipMarker, type Chip, type ChipContext } from '@shared/lib/user-message/chip-marker'
 import {
   COMPOSER_CHIP_TRIGGERS,
   chipAt,
   escapeRegExp,
   isChipBacked,
   registeredChip,
-  type ChipContext,
   type ChipPickerHandle,
   type ComposerChipTrigger,
 } from './composer-chips'

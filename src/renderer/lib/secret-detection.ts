@@ -1,4 +1,4 @@
-import { CHIP_MARKER } from './chip-marker'
+import { CHIP_MARKER } from '@shared/lib/user-message/chip-marker'
 
 const MIN_SECRET_LENGTH = 20
 

@@ -1,15 +1,13 @@
 import type { ComponentType, ForwardRefExoticComponent, ReactNode, RefAttributes } from 'react'
 import type { DOMOutputSpec } from 'prosemirror-model'
 import type { QueryClient } from '@tanstack/react-query'
-import { CHIP_MARKER, type Chip, type ChipContext } from '@renderer/lib/chip-marker'
+import { CHIP_MARKER, type Chip, type ChipContext } from '@shared/lib/user-message/chip-marker'
 import { UserMessage } from '@shared/lib/user-message'
 import { chipAt, draftPart } from '@shared/lib/user-message/draft'
 import { chipKinds } from '@shared/lib/user-message/registry'
 import { findPotentialSecrets } from '@renderer/lib/secret-detection'
 import { chipViews } from './chip-views'
 import { mentionTrigger } from './mention-chips'
-
-export type { ChipAgent, ChipContext, ChipPerson } from '@renderer/lib/chip-marker'
 
 /** What a kind's right-click menu receives. It stays mounted until it calls `onClose`. */
 export interface ChipMenuProps {

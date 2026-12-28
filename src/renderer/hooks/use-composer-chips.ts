@@ -1,7 +1,8 @@
 import { useCallback, useMemo, useState, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useUser } from '@renderer/context/user-context'
-import { checkBeforeSend, type ChipContext, type ChipSend } from '@renderer/components/messages/composer-chips'
+import type { ChipContext } from '@shared/lib/user-message/chip-marker'
+import { checkBeforeSend, type ChipSend } from '@renderer/components/messages/composer-chips'
 import { useMentionDirectory } from '@renderer/components/messages/mention-chip'
 import { useAgentSecrets } from './use-secrets'
 

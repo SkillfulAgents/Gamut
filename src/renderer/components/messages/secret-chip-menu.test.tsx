@@ -6,7 +6,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import userEvent from '@testing-library/user-event'
 import { apiFetch } from '@renderer/lib/api'
 import { MarkdownComposerEditor } from './markdown-composer-editor'
-import type { ChipContext } from './composer-chips'
+import type { ChipContext } from '@shared/lib/user-message/chip-marker'
 import { secretMarker } from './secret-chip'
 
 vi.mock('@renderer/lib/api', () => ({ apiFetch: vi.fn() }))

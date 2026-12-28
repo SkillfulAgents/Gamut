@@ -12,7 +12,7 @@ import {
   setMarkdownComposerSelection,
 } from './markdown-composer-editor'
 import { findPotentialSecrets } from '@renderer/lib/secret-detection'
-import type { ChipContext } from './composer-chips'
+import type { ChipContext } from '@shared/lib/user-message/chip-marker'
 import { secretMarker } from './secret-chip'
 
 function ControlledEditor({ initialValue = '', chipContext }: { initialValue?: string; chipContext?: ChipContext }) {

@@ -1,4 +1,4 @@
-import { formatChipMarker, type Chip } from '@renderer/lib/chip-marker'
+import { formatChipMarker, type Chip } from '@shared/lib/user-message/chip-marker'
 import { useAgentSecrets } from '@renderer/hooks/use-secrets'
 
 export const SECRET_CHIP_CLASS = 'rounded-[3px] bg-amber-500/10 outline outline-1 outline-amber-500/70'
