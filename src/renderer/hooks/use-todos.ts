@@ -14,7 +14,7 @@ import { fromStoredRuntimeOptions } from '@shared/lib/container/runtime-options'
 import { useAnalyticsTracking } from '@renderer/context/analytics-context'
 import { useAgentSuggestion, type AgentSuggestion } from './use-agent-suggestion'
 import { useCreateAgentForPrompt } from './use-create-agent-for-prompt'
-import { appendAttachedFiles, appendMountedFolders } from '@shared/lib/utils/attached-files'
+import { formatUserMessage } from '@shared/lib/user-message/draft'
 import { mountPathOf } from '@shared/lib/volumes/base-mountable-volume'
 import { useExperiment } from './use-experiment'
 import { useAddMount, useRemoveMount } from './use-mounts'
@@ -263,7 +263,7 @@ export function useStartTodo() {
             agentSlug: slug,
             origin: 'todo',
             name: claimed.title.trim() || undefined,
-            message: appendAttachedFiles(appendMountedFolders(todoPrompt(claimed), bound), pointedPaths(list)),
+            message: formatUserMessage(todoPrompt(claimed), { mountedFolders: bound, attachedFiles: pointedPaths(list) }),
             ...fromStoredRuntimeOptions(claimed),
           })).id
         } catch (error) {

@@ -7,12 +7,12 @@ import { apiFetch } from '@renderer/lib/api'
 import type { AgentMember } from '@shared/lib/agent-members-schema'
 import { toast } from 'sonner'
 import { NotOnGamutBadge } from '@renderer/components/agents/not-on-gamut-badge'
-import type { Chip } from '@renderer/lib/chip-marker'
+import type { Chip, ChipContext } from '@shared/lib/user-message/chip-marker'
 import { useUser } from '@renderer/context/user-context'
 import { Popover, PopoverAnchor, PopoverContent } from '@renderer/components/ui/popover'
 import { UserAvatar } from '@renderer/components/ui/user-avatar'
 import { AgentAvatar } from '@renderer/components/agents/agent-avatar/agent-avatar'
-import type { ChipContext, ChipPickerHandle, ChipPickerProps } from './composer-chips'
+import type { ChipPickerHandle, ChipPickerProps } from './composer-chips'
 
 export type MentionCandidate =
   | { kind: 'user'; id: string; name: string; email: string; image: string | null; avatarColor?: string | null; hasAccess: boolean; notOnGamut?: boolean }

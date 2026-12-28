@@ -283,6 +283,8 @@ export interface ApiToolCall {
  */
 export interface ApiMessageContent {
   text: string
+  /** UTF-16 starts of subsequent queued sends in the SDK's combined text. */
+  sendOffsets?: number[]
 }
 
 /**

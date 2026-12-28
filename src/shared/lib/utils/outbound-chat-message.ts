@@ -1,4 +1,5 @@
 import type { JsonlMessageEntry } from '@shared/lib/types/agent'
+import { messageTextContent } from './message-content'
 import { SYSTEM_MESSAGE_PREFIX } from './system-message'
 
 const notice = `${SYSTEM_MESSAGE_PREFIX}A message was sent to the user on your behalf via chat integration`
@@ -17,9 +18,7 @@ export function outboundChatBody(entry: JsonlMessageEntry): string | null {
     ? entry.queueTranscriptOnly === true
     : entry.message.role === undefined && entry.message.id === undefined
   if (!isReceipt) return null
-  const content = entry.message.content
-  if (typeof content !== 'string' && !Array.isArray(content)) return null
-  const text = typeof content === 'string' ? content : content.filter(block => block.type === 'text').map(block => block.text).join('')
+  const { text } = messageTextContent(entry)
 
   if (text.startsWith(header)) {
     const end = text.indexOf('\n\n')

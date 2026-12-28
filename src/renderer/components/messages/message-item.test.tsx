@@ -143,6 +143,36 @@ describe('MessageItem', () => {
     const mike = { kind: 'user' as const, id: 'mike-id', name: 'Mike Smith', email: 'mike@acme.com' }
     const billing = { kind: 'agent' as const, slug: 'billing-agent-k3j4h5g6f7', name: 'Billing Agent' }
 
+    it('keeps the same inline parts and Markdown in a command and a later queued send', () => {
+      const first = appendMentions('/deploy **with @Mike Smith today**', [mike]) + '\n'
+      const second = 'Plain @Mike Smith'
+      const content = { text: first + second, sendOffsets: [first.length] }
+      render(<MessageItem message={createUserMessage({ content })} />)
+      expect(screen.getByTestId('user-mention').closest('strong')).toHaveTextContent('with @Mike Smith today')
+      expect(screen.getByTestId('message-user')).toHaveTextContent('Plain @Mike Smith')
+    })
+
+    it('shows a message the runtime merged behind a voice-mode notice, without the notice', () => {
+      const notice = '[SYSTEM] The user left voice mode.\n'
+      const content = { text: notice + '\\[Dana]: Please ship it', sendOffsets: [notice.length] }
+      render(<MessageItem message={createUserMessage({ content })} />)
+      expect(screen.getByTestId('message-user')).toHaveTextContent('Please ship it')
+      expect(screen.getByTestId('message-user')).not.toHaveTextContent(/SYSTEM|\[Dana\]/)
+      expect(screen.getByTestId('message-meta')).toHaveTextContent('Dana')
+      expect(screen.queryByTestId('voice-mode-boundary')).toBeNull()
+    })
+
+    it.each([
+      ['[SYSTEM] The user left voice mode.', 'voice-mode-boundary', 'Voice mode: off'],
+      ['[Request interrupted by user for tool use]', 'interrupt-marker', 'Stopped before the tool ran'],
+    ])('renders the matching send when a hidden notice precedes %s', (notice, testId, label) => {
+      const hidden = '[SYSTEM] Hidden\n'
+      const content = { text: hidden + notice, sendOffsets: [hidden.length] }
+      render(<MessageItem message={createUserMessage({ content })} />)
+      expect(screen.getByTestId(testId)).toHaveTextContent(label)
+      expect(screen.queryByText(/Hidden/)).toBeNull()
+    })
+
     it('draws each mention as a chip where its name stands, without the list the agent reads', () => {
       const text = appendMentions('Ask @Billing Agent, then ping @Mike Smith', [billing, mike])
       render(<MessageItem message={createUserMessage({ content: { text } })} agentSlug="support01x" />)

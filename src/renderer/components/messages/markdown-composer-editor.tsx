@@ -19,7 +19,7 @@ import {
   defaultMarkdownSerializer,
   schema as commonmarkSchema,
 } from 'prosemirror-markdown'
-import { DOMParser as ProseMirrorDOMParser, DOMSerializer, Fragment, Schema, Slice, type MarkType, type Node as ProseMirrorNode, type NodeSpec, type ResolvedPos } from 'prosemirror-model'
+import { DOMSerializer, Fragment, Schema, Slice, type MarkType, type Node as ProseMirrorNode, type NodeSpec, type ResolvedPos } from 'prosemirror-model'
 import {
   liftListItem,
   sinkListItem,
@@ -32,15 +32,16 @@ import { cn } from '@shared/lib/utils'
 import { Popover, PopoverAnchor, PopoverContent } from '@renderer/components/ui/popover'
 import { openExternalUrl } from '@renderer/lib/open-external'
 import { findPotentialSecrets, type PotentialSecret } from '@renderer/lib/secret-detection'
-import { CHIP_MARKER, formatChipMarker, type Chip } from '@renderer/lib/chip-marker'
+import { chipViews } from './chip-views'
+import { InlinePart } from '@shared/lib/user-message/inline-parts'
+import { copyComposerChips, restoreClipboardChips } from './message-clipboard'
+import { CHIP_MARKER, formatChipMarker, type Chip, type ChipContext } from '@shared/lib/user-message/chip-marker'
 import {
   COMPOSER_CHIP_TRIGGERS,
   chipAt,
   escapeRegExp,
-  getChipKind,
   isChipBacked,
   registeredChip,
-  type ChipContext,
   type ChipPickerHandle,
   type ComposerChipTrigger,
 } from './composer-chips'
@@ -87,7 +88,7 @@ const chipNodeSpec: NodeSpec = {
   }],
   toDOM: (node) => {
     const chip = chipOf(node)
-    return ['span', { 'data-chip': formatChipMarker(chip) }, getChipKind(chip)!.render(chip)]
+    return ['span', { 'data-chip': formatChipMarker(chip) }, chipViews.get(chip.kind)!.render(chip)]
   },
   leafText: (node) => formatChipMarker(chipOf(node)),
 }
@@ -478,9 +479,7 @@ const plainPasteNodes = new Set(['doc', 'paragraph', 'text', 'hard_break', 'soft
  * headings...). Code editors put unstyled HTML beside Markdown source, and
  * that source should still be read as Markdown from text/plain.
  */
-function htmlHasRichFormatting(html: string): boolean {
-  const body = new window.DOMParser().parseFromString(html, 'text/html').body
-  const slice = ProseMirrorDOMParser.fromSchema(markdownSchema).parseSlice(body)
+function hasRichFormatting(slice: Slice): boolean {
   let rich = false
   slice.content.descendants((node) => {
     if (node.isText ? node.marks.length > 0 : !plainPasteNodes.has(node.type.name)) rich = true
@@ -803,7 +802,7 @@ function buildComposerDecorations(
   )
   doc.descendants((node, pos) => {
     if (node.type !== markdownSchema.nodes.chip || isChipBacked(chipOf(node), chipContext)) return
-    const fix = getChipKind(chipOf(node))?.Menu ? '. Right-click to fix it' : ''
+    const fix = chipViews.get(chipOf(node).kind)?.Menu ? '. Right-click to fix it' : ''
     decorations.push(Decoration.node(pos, pos + node.nodeSize, {
       'data-unbacked': 'true',
       class: 'opacity-60 line-through',
@@ -811,6 +810,25 @@ function buildComposerDecorations(
     }))
   })
   return DecorationSet.create(doc, decorations)
+}
+
+function copyOrCut(view: EditorView, event: ClipboardEvent) {
+  const { selection } = view.state
+  if (!event.clipboardData || selection.empty) return false
+  const slice = selection.content()
+  let hasChip = false
+  slice.content.descendants(node => {
+    if (node.type === markdownSchema.nodes.chip) hasChip = true
+    return !hasChip
+  })
+  if (!hasChip) return false
+  const { dom, text } = view.serializeForClipboard(slice)
+  copyComposerChips(event.clipboardData, dom, text)
+  event.preventDefault()
+  if (event.type === 'cut' && view.editable) {
+    view.dispatch(view.state.tr.deleteSelection().scrollIntoView().setMeta('uiEvent', 'cut'))
+  }
+  return true
 }
 
 interface ChipTarget { chip: Chip; pos: number }
@@ -880,12 +898,12 @@ function caretAnchor(view: EditorView, pos: number) {
   }
 }
 
-const iconSlotKeys = new WeakMap<HTMLElement, string>()
-let nextIconSlotKey = 0
-/** A stable React key per icon slot element. */
-function iconSlotKey(slot: HTMLElement): string {
-  let key = iconSlotKeys.get(slot)
-  if (!key) iconSlotKeys.set(slot, (key = `chip-icon-${nextIconSlotKey++}`))
+const chipSlotKeys = new WeakMap<HTMLElement, string>()
+let nextChipSlotKey = 0
+/** A stable React key per chip slot element. */
+function chipSlotKey(slot: HTMLElement): string {
+  let key = chipSlotKeys.get(slot)
+  if (!key) chipSlotKeys.set(slot, (key = `chip-content-${nextChipSlotKey++}`))
   return key
 }
 
@@ -1006,8 +1024,8 @@ export function MarkdownComposerEditor({
   // Escape closes the picker until the caret leaves this trigger.
   const dismissedPickRef = useRef<number | null>(null)
   const pickerRef = useRef<ChipPickerHandle>(null)
-  // Where each chip's kind draws its React icon (an avatar), keyed by the chip's slot element.
-  const [iconSlots, setIconSlots] = useState<ReadonlyMap<HTMLElement, Chip>>(() => new Map())
+  // React owns each chip's live contents, including avatars and interactive controls.
+  const [chipSlots, setChipSlots] = useState<ReadonlyMap<HTMLElement, Chip>>(() => new Map())
 
   latestRef.current = {
     onChange,
@@ -1044,17 +1062,20 @@ export function MarkdownComposerEditor({
       ],
     })
 
-    // A chip whose kind has an Icon gets a slot the component fills through a portal.
+    // Keep the text fallback in clipboard HTML, but only the portal in the live editor.
     const chipView: NodeViewConstructor = (node) => {
       const { dom } = DOMSerializer.renderSpec(document, chipNodeSpec.toDOM!(node))
-      const slot = (dom as HTMLElement).querySelector<HTMLElement>('[data-chip-icon]')
-      if (slot && getChipKind(chipOf(node))?.Icon) setIconSlots((slots) => new Map(slots).set(slot, chipOf(node)))
+      const slot = (dom as HTMLElement).querySelector<HTMLElement>('[data-chip-content]')
+      if (slot && chipViews.get(chipOf(node).kind)?.Content) {
+        slot.replaceChildren()
+        setChipSlots((slots) => new Map(slots).set(slot, chipOf(node)))
+      }
       return {
         dom,
         // React owns the slot's contents.
         ignoreMutation: () => true,
         destroy: () => {
-          if (slot) setIconSlots((slots) => {
+          if (slot) setChipSlots((slots) => {
             if (!slots.has(slot)) return slots
             const next = new Map(slots)
             next.delete(slot)
@@ -1066,9 +1087,17 @@ export function MarkdownComposerEditor({
 
     // ProseMirror says whether a paste is plain (Cmd+Shift+V) only to its text hooks, which run before handlePaste.
     let plainPaste = false
+    let pasteData: DataTransfer | null = null
     const view = new EditorView(hostRef.current, {
       state,
       nodeViews: { chip: chipView },
+      clipboardTextSerializer: slice => slice.content.textBetween(0, slice.content.size, '\n\n', node => {
+        if (node.type === markdownSchema.nodes.chip) {
+          const chip = chipOf(node)
+          return new InlinePart(chip).clipboardText
+        }
+        return node.type.name.endsWith('_break') ? '\n' : node.type.spec.leafText?.(node) ?? ''
+      }),
       editable: () => !latestRef.current.disabled,
       attributes: {
         role: 'textbox',
@@ -1085,6 +1114,13 @@ export function MarkdownComposerEditor({
         class: managedClassNameRef.current,
       },
       handleDOMEvents: {
+        copy: copyOrCut,
+        cut: copyOrCut,
+        paste: (_, event) => {
+          // ProseMirror next calls transformPastedHTML without the native event.
+          pasteData = event.clipboardData
+          return false
+        },
         mousedown: () => typeof document.elementFromPoint !== 'function',
         blur: () => {
           setPick(null)
@@ -1093,7 +1129,7 @@ export function MarkdownComposerEditor({
         contextmenu: (editorView, event) => {
           const dom = editorView.editable && event.target instanceof Element ? event.target.closest('[data-chip]') : null
           const target = dom && chipForDOM(editorView, dom)
-          if (!target || !getChipKind(target.chip)?.Menu) return false
+          if (!target || !chipViews.get(target.chip.kind)?.Menu) return false
           event.preventDefault()
           setChipMenu({ ...target, anchor: { x: event.clientX, y: event.clientY } })
           return true
@@ -1159,6 +1195,7 @@ export function MarkdownComposerEditor({
         if (link) setLinkCard({ href: link.getAttribute('href')!, anchor: { current: link } })
         return false
       },
+      transformPastedHTML: html => restoreClipboardChips(html, pasteData),
       transformPastedText: (text, plain) => {
         plainPaste = plain
         return text
@@ -1168,7 +1205,8 @@ export function MarkdownComposerEditor({
         plainPaste = false
         return false
       },
-      handlePaste: (editorView, event) => {
+      handlePaste: (editorView, event, slice) => {
+        pasteData = null
         const plain = plainPaste
         plainPaste = false
         const hasFiles = Array.from(event.clipboardData?.items ?? [])
@@ -1195,7 +1233,7 @@ export function MarkdownComposerEditor({
         // Copying rendered content (a chat message, a web page) puts its formatting
         // only in text/html; ProseMirror's own paste reads that through the schema.
         const html = event.clipboardData?.getData('text/html')
-        if (html && htmlHasRichFormatting(html)) return false
+        if (html && (hasRichFormatting(slice) || html.includes('data-gamut-chip'))) return false
         event.preventDefault()
         editorView.dispatch(
           editorView.state.tr
@@ -1272,7 +1310,7 @@ export function MarkdownComposerEditor({
     const pos = locateChip(view.state.doc, target)
     if (pos !== null) view.dispatch(view.state.tr.setNodeMarkup(pos, undefined, next))
   }
-  const ChipMenu = chipMenu && getChipKind(chipMenu.chip)?.Menu
+  const ChipMenu = chipMenu && chipViews.get(chipMenu.chip.kind)?.Menu
 
   const insertPicked = (chip: Chip) => {
     const view = viewRef.current
@@ -1295,9 +1333,9 @@ export function MarkdownComposerEditor({
   return (
     <>
       <div ref={hostRef} className="contents" />
-      {[...iconSlots].map(([slot, chip]) => {
-        const Icon = getChipKind(chip)?.Icon
-        return Icon && createPortal(<Icon chip={chip} context={chipContext} />, slot, iconSlotKey(slot))
+      {[...chipSlots].map(([slot, chip]) => {
+        const Content = chipViews.get(chip.kind)?.Content
+        return Content && createPortal(<Content chip={chip} context={chipContext} />, slot, chipSlotKey(slot))
       })}
       {openPick && (
         <openPick.trigger.Picker

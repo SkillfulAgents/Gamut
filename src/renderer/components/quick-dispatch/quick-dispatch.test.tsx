@@ -28,6 +28,7 @@ const state = vi.hoisted(() => ({
 
 const composerMock = vi.hoisted(() => ({
   message: '',
+  get plainText() { return this.message },
   attachments: [] as unknown[],
   isUploading: false,
   canSubmit: true,
@@ -671,6 +672,20 @@ describe('Auto agent', () => {
     update({ message: `${TEXT} for the board` })
     expect(state.suggestAsked?.enabled).toBe(false)
     expect(agentTrigger()).toHaveTextContent('Ops')
+  })
+
+  it('uses readable chip text for suggestions and preserves the chosen agent when reopened', () => {
+    const plain = vi.spyOn(composerMock, 'plainText', 'get').mockImplementation(() => composerMock.message.replace('[[marker]]', '@Sam'))
+    try {
+      const { listeners, update, choose } = mount('Check [[marker]]')
+      expect(state.suggestAsked?.text).toEqual({ message: 'Check @Sam' })
+      choose('Ops')
+      act(() => listeners.shown())
+      update({ message: 'Check [[marker]] today' })
+      expect(state.suggestAsked?.enabled).toBe(false)
+    } finally {
+      plain.mockRestore()
+    }
   })
 
   it('holds a choice by hand for its message, and picks again for the next one', async () => {

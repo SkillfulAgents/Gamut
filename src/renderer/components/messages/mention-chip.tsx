@@ -1,12 +1,10 @@
 import { useMemo } from 'react'
 import { Bot } from 'lucide-react'
 import type { ApiAgent } from '@shared/lib/types/api'
-import type { Mention } from '@shared/lib/utils/mentions'
-import type { Chip } from '@renderer/lib/chip-marker'
+import { agentForSlug, formatChipMarker, type Chip, type ChipAgent, type ChipContext, type ChipPerson } from '@shared/lib/user-message/chip-marker'
 import { useAgents } from '@renderer/hooks/use-agents'
 import { useAgentMembers } from '@renderer/hooks/use-agent-members'
 import { AgentAvatar } from '@renderer/components/agents/agent-avatar/agent-avatar'
-import type { ChipAgent, ChipContext, ChipPerson } from './composer-chips'
 
 /** A mention reads the same in the composer and in a sent bubble. */
 export const MENTION_CHIP_CLASS =
@@ -38,11 +36,6 @@ export function useMentionDirectory(agentSlug: string | undefined): Pick<ChipCon
   return useMemo(() => ({ members, agents }), [members, agents])
 }
 
-/** An agent by any slug the agents tools accept: its id, or a display slug ending in it. */
-export function agentForSlug(agents: ReadonlyMap<string, ChipAgent> | undefined, slug: string): ChipAgent | undefined {
-  return agents?.get(slug) ?? agents?.get(slug.slice(slug.lastIndexOf('-') + 1))
-}
-
 function AgentIcon({ agent }: { agent: ChipAgent | undefined }) {
   return agent?.avatar
     ? <AgentAvatar agent={agent} size={AVATAR_SIZE} />
@@ -54,16 +47,19 @@ export function AgentMentionIcon({ chip, context }: { chip: Chip; context: ChipC
 }
 
 /** A mention in a sent message: the same chip the composer drew. A teammate's is just their name. */
-export function MentionChip({ mention, agentSlug }: { mention: Mention; agentSlug?: string }) {
+export function MentionChip({ chip, agentSlug }: { chip: Chip; agentSlug?: string }) {
   const { agents } = useMentionDirectory(agentSlug)
+  const agent = chip.kind === 'agent' ? agentForSlug(agents, chip.referent) : undefined
+  // The transcript uses a display slug, the editor and access checks use the id.
+  const marker = formatChipMarker(agent ? { ...chip, referent: agent.slug } : chip)
   return (
-    <span className={MENTION_CHIP_CLASS} data-testid={`${mention.kind}-mention`}>
-      {mention.kind === 'agent' && (
+    <span data-chip={marker} className={MENTION_CHIP_CLASS} data-testid={`${chip.kind}-mention`}>
+      {chip.kind === 'agent' && (
         <span data-chip-icon="">
-          <AgentIcon agent={agentForSlug(agents, mention.slug)} />
+          <AgentIcon agent={agent} />
         </span>
       )}
-      <span><span className={MENTION_AT_CLASS}>@</span>{mention.name}</span>
+      <span><span className={MENTION_AT_CLASS}>@</span>{chip.label}</span>
     </span>
   )
 }

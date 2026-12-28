@@ -11,7 +11,7 @@ import { AttachmentPreview, type Attachment } from './attachment-preview'
 import { SecretDetectionPrompt } from './secret-detection-prompt'
 import type { PotentialSecret } from '@renderer/lib/secret-detection'
 import { MarkdownComposerEditor } from './markdown-composer-editor'
-import type { ChipContext } from './composer-chips'
+import type { ChipContext } from '@shared/lib/user-message/chip-marker'
 
 const EMPTY_POTENTIAL_SECRETS: PotentialSecret[] = []
 

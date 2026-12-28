@@ -5,7 +5,7 @@ import type { AgentRole } from '@shared/lib/types/agent'
 import type { AgentMember } from '@shared/lib/agent-members-schema'
 import { apiFetch } from '@renderer/lib/api'
 import { loadAgentMembers } from '@renderer/lib/agent-members-loader'
-import type { Chip } from '@renderer/lib/chip-marker'
+import { agentForSlug, type Chip, type ChipContext } from '@shared/lib/user-message/chip-marker'
 import { Button } from '@renderer/components/ui/button'
 import {
   Dialog,
@@ -18,8 +18,7 @@ import {
 import { Label } from '@renderer/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@renderer/components/ui/select'
 import { RoleSelectItems } from '@renderer/components/agents/agent-members-pane'
-import type { ChipContext, ChipSend } from './composer-chips'
-import { agentForSlug } from './mention-chip'
+import type { ChipSend } from './composer-chips'
 
 type Decision = 'allow' | 'review' | 'block'
 type Operation = 'read' | 'invoke'

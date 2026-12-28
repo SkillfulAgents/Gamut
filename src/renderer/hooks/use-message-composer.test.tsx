@@ -6,8 +6,7 @@ import type { Attachment } from '@renderer/components/messages/attachment-previe
 import type { FolderGroup } from '@renderer/lib/file-utils'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { secretMarker } from '@renderer/components/messages/secret-chip'
-import type { ChipContext } from '@renderer/components/messages/composer-chips'
-import { formatChipMarker } from '@renderer/lib/chip-marker'
+import { formatChipMarker, type ChipContext } from '@shared/lib/user-message/chip-marker'
 import { parseMentions } from '@shared/lib/utils/mentions'
 import { appendDictationNote } from '@shared/lib/utils/dictation-note'
 import { appendAttachedFiles } from '@shared/lib/utils/attached-files'
@@ -228,6 +227,19 @@ describe('useMessageComposer', () => {
     })
     expect(onVoiceTranscript).toHaveBeenCalledTimes(1)
     expect(result.current.message).toBe('spoken')
+  })
+
+  it('keeps a dismissal while more is typed onto the key', () => {
+    const { result } = renderHook(() => useMessageComposer(defaultOptions()), { wrapper: createWrapper() })
+    const key = ['sk-', 'TestOnly0123456789ABCDEfGHIjklmnop'].join('')
+    act(() => result.current.setMessage(`Use ${key}`))
+    act(() => result.current.dismissPotentialSecret(result.current.potentialSecrets[0]))
+    act(() => result.current.setMessage(`Use ${key}x`))
+    expect(result.current.potentialSecrets).toEqual([])
+    act(() => result.current.setMessage('Use ' + key + 'x and ' + key + 'y'))
+    expect(result.current.potentialSecrets.map(candidate => candidate.value)).toEqual([key + 'y'])
+    act(() => result.current.setMessage(`Use ${key}`))
+    expect(result.current.potentialSecrets).toEqual([])
   })
 
   it('detects, dismisses, and re-detects a potential secret after it is removed', () => {

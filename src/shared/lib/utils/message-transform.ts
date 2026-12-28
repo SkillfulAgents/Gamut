@@ -9,7 +9,8 @@ import { ContentBlock, JsonlMessageEntry, JsonlSystemEntry } from '@shared/lib/t
 import type { ProviderErrorPresentation } from '@shared/lib/llm-provider/error-presentation'
 import type { IntegrationMessageDisplay } from '@shared/lib/agent-integrations/message-display-schema'
 import { subagentReport } from './subagent-report'
-import type { ApiAgent, ApiOutboundChatMessage, ApiToolCall } from '@shared/lib/types/api'
+import type { ApiAgent, ApiMessageContent, ApiOutboundChatMessage, ApiToolCall } from '@shared/lib/types/api'
+import { messageTextContent, parseCommandMessage } from './message-content'
 import { outboundChatBody } from './outbound-chat-message'
 import { makeThinkingBlockId } from '@shared/lib/utils/thinking-block-id'
 import { isSyntheticPlaceholderMessage } from '@shared/lib/utils/synthetic-message'
@@ -27,7 +28,7 @@ export interface TransformedThinkingBlock {
 export interface TransformedMessage {
   id: string
   type: 'user' | 'assistant'
-  content: { text: string }
+  content: ApiMessageContent
   toolCalls: Array<{
     id: string
     name: string
@@ -140,48 +141,6 @@ export type TransformedItem =
   | TransformedInformational
   | TransformedMonitorEvent
   | ApiOutboundChatMessage
-
-/**
- * Parse a user message that may contain SDK-injected slash command XML tags.
- *
- * Claude Code SDK injects slash commands as user messages with XML markup:
- * - Command invocation: `<command-name>X</command-name>` optionally with `<command-args>Y</command-args>`
- * - Command output: `<local-command-stdout>...</local-command-stdout>`
- */
-type ParsedCommand =
-  | { type: 'slash-command'; name: string; args?: string }
-  | { type: 'command-output'; content: string }
-
-export function parseCommandMessage(text: string): ParsedCommand | null {
-  const trimmed = text.trim()
-
-  // Match <local-command-stdout>...</local-command-stdout>
-  const stdoutMatch = trimmed.match(/^<local-command-stdout>([\s\S]*)<\/local-command-stdout>$/)
-  if (stdoutMatch) {
-    return { type: 'command-output', content: stdoutMatch[1] }
-  }
-
-  // Match command invocations — tags can appear in any order:
-  // <command-name>, <command-message>, <command-args>
-  // Only <command-name> is required; the others are optional.
-  const nameMatch = trimmed.match(/<command-name>\/?([^<]+)<\/command-name>/)
-  if (!nameMatch) return null
-
-  // Verify the entire text is only these XML tags (no other content)
-  const stripped = trimmed
-    .replace(/<command-name>[^<]*<\/command-name>/g, '')
-    .replace(/<command-message>[^<]*<\/command-message>/g, '')
-    .replace(/<command-args>[\s\S]*?<\/command-args>/g, '')
-    .trim()
-  if (stripped !== '') return null
-
-  const argsMatch = trimmed.match(/<command-args>([\s\S]*?)<\/command-args>/)
-  return {
-    type: 'slash-command',
-    name: nameMatch[1],
-    args: argsMatch?.[1]?.trim() || undefined,
-  }
-}
 
 /**
  * Check if a user message only contains tool results (not a real user message)
@@ -624,19 +583,15 @@ export function transformMessages(entries: (JsonlMessageEntry | JsonlSystemEntry
     }
 
     const content = entry.message.content
-    let text = ''
+    const body = messageTextContent(entry)
     let messageType: 'user' | 'assistant' = entry.type
     const toolCalls: TransformedMessage['toolCalls'] = []
     // Extracted during the merge pass (needs per-entry timestamps for durations)
     const thinking = thinkingByEntry.get(entry)
 
-    if (typeof content === 'string') {
-      text = content
-    } else if (Array.isArray(content)) {
+    if (Array.isArray(content)) {
       for (const block of content as ContentBlock[]) {
-        if (block.type === 'text') {
-          text += block.text
-        } else if (block.type === 'tool_use') {
+        if (block.type === 'tool_use') {
           const toolResult = toolResults.get(block.id)
           // Use toolUseResult.stdout if available, otherwise use content
           // Use ?? instead of || to preserve empty string as valid result (e.g., mkdir has no output)
@@ -686,17 +641,11 @@ export function transformMessages(entries: (JsonlMessageEntry | JsonlSystemEntry
     }
 
     // Transform SDK-injected slash command messages
-    if (entry.type === 'user' && text) {
-      const parsed = parseCommandMessage(text)
-      if (parsed) {
-        if (parsed.type === 'slash-command') {
-          text = parsed.args ? `/${parsed.name} ${parsed.args}` : `/${parsed.name}`
-        } else if (parsed.type === 'command-output') {
-          // Flip to assistant so output renders as an agent response
-          messageType = 'assistant'
-          text = parsed.content
-        }
-      }
+    const command = entry.type === 'user' ? parseCommandMessage(body) : null
+    if (command) {
+      body.text = command.text
+      // Flip to assistant so output renders as an agent response
+      if (command.type === 'command-output') messageType = 'assistant'
     }
 
     const afterBackgroundWake = wokenByBackgroundTask && messageType === 'assistant'
@@ -705,7 +654,7 @@ export function transformMessages(entries: (JsonlMessageEntry | JsonlSystemEntry
     result.push({
       id: entry.uuid,
       type: messageType,
-      content: { text },
+      content: body,
       toolCalls,
       createdAt: new Date(entry.timestamp),
       ...(entry.error && { apiError: entry.error }),

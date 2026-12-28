@@ -9,6 +9,7 @@ import { systemMessage } from './system'
 import { voiceModeNotice } from './voice-mode'
 import type { UserMessageKindSpec } from './types'
 import type { ApiMessage } from '@shared/lib/types/api'
+import { splitSends } from '@shared/lib/utils/message-content'
 
 export type { UserMessageKind, UserMessageKindSpec, UserMessageRenderProps } from './types'
 
@@ -42,21 +43,40 @@ export function classifyUserText(text: string): UserMessageKindSpec {
   return USER_MESSAGE_KINDS.find((spec) => spec.match(text)) ?? plainMessage
 }
 
-/**
- * Classify a transcript entry: host metadata first, then the text. `text`
- * overrides the content text when the caller already peeled it (the bubble
- * classifies after lifting sender, files and folders). Non-user entries and
- * non-text content are plain.
- */
-export function classifyUserMessage(m: {
+interface MessageInput {
   type: string
-  content?: { text?: string } | string | null
+  content?: Partial<ApiMessage['content']> | string | null
   integration?: ApiMessage['integration']
-}, text?: string): UserMessageKindSpec {
-  if (m.type !== 'user') return plainMessage
+}
+
+interface UserMessageMatch {
+  spec: UserMessageKindSpec
+  /** The send that selected this kind. Metadata kinds use the whole message. */
+  text?: string
+}
+
+/**
+ * Prefer the person's bubble over any notice merged into the same turn.
+ * A standalone row needs the exact send that matched, even when a hidden
+ * notice precedes it or another notice follows it.
+ */
+export function matchUserMessage(m: MessageInput, sends?: readonly string[]): UserMessageMatch {
+  if (m.type !== 'user') return { spec: plainMessage }
   const byMetadata = USER_MESSAGE_KINDS.find((spec) => spec.matchMessage?.(m))
-  if (byMetadata) return byMetadata
-  if (text !== undefined) return classifyUserText(text)
-  if (typeof m.content !== 'object' || !m.content) return plainMessage
-  return classifyUserText(m.content.text ?? '')
+  if (byMetadata) return { spec: byMetadata }
+  if (!sends) {
+    if (typeof m.content !== 'object' || !m.content) return { spec: plainMessage }
+    sends = splitSends({ ...m.content, text: m.content.text ?? '' })
+  }
+  let fallback: UserMessageMatch | undefined
+  for (const text of sends) {
+    const spec = classifyUserText(text)
+    if (!spec.hidden && (spec.chrome ?? 'bubble') === 'bubble') return { spec, text }
+    if (!fallback || (fallback.spec.hidden && !spec.hidden)) fallback = { spec, text }
+  }
+  return fallback ?? { spec: plainMessage }
+}
+
+export function classifyUserMessage(m: MessageInput, sends?: readonly string[]): UserMessageKindSpec {
+  return matchUserMessage(m, sends).spec
 }
