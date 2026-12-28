@@ -150,57 +150,38 @@ runs the whole relay through such a tunnel against a mock-agent app. It
 covers signatures, filters, handshakes, Teams tokens against Microsoft's live
 keys, limits, and switching off and back on.
 
-### Receiving (`ingest.ts`)
+### Receiving
 
-`ANY /hooks/<id>` runs the platform proxy's pipeline
-(`apps/proxy/src/webhooks/hooks.ts` in SkillfulAgents/platform), with the same
-answers:
+`ANY /hooks/<id>` is handled by the
+[`webhook-ingest`](https://github.com/SkillfulAgents/webhook-ingest) package,
+which the platform proxy uses too. So a sender gets the same answers, and a
+consumer the same envelope (`webhookEnvelopeSchema`), from either relay. The
+package owns:
 
-1. An id that isn't `whep_<uuid>`, or an unknown or disabled endpoint, gets the same 404.
-2. A per-endpoint rate limit of 120 a minute (AppState fixed window
-   `rate:webhook-relay-endpoint`) returns 429 with `retry-after`. It runs after
-   the lookup, so random ids never create counters.
-3. A body cap of 1,000,000 bytes returns 413. The body is read from the stream
-   and the read stops at the cap, whatever `content-length` says.
-4. Registration handshakes are answered before verification, since a profile
-   is usually set only after registration. These are Slack `url_verification`,
-   MS Graph `validationToken`, Meta `hub.challenge` and Dropbox `challenge`. An
-   echo is `text/plain` with `nosniff`, capped at 8 KB. Zoom URL validation and
-   SNS confirmations are recognized but get a plain 200: SubscribeURL is never
-   fetched. Handshakes are kept and delivered as `kind: 'handshake'`. Slack's
-   connector checks them against its secret.
-5. Verification:
-   - **HMAC profiles** (`verification.ts`). Algorithm, encoding, header,
-     prefix, template over `{body}` `{timestamp}` `{webhook_id}` `{url}`
-     `{method}`, replay tolerance and secret encoding. They cover GitHub,
-     Stripe, Slack, Shopify, Linear, Square, HubSpot, Intercom and Standard
-     Webhooks/Svix. A mismatch is 401 and keeps nothing. A stored profile the
-     engine can't honor soft-fails to `verified: false`. `{url}` is the public
-     URL the sender posted to, built from `WEBHOOK_RELAY_PUBLIC_URL`, never
-     from the Host header.
-   - **Microsoft Teams** (`microsoft-teams.ts`). The Bot Connector JWT must be
-     RS256 from the Bot Framework, for this bot's app id, and name the
-     activity's service URL. Its key must be endorsed for `msteams`, and the
-     activity must be addressed to this bot and tenant. Keys come from
-     Microsoft's published metadata, cached per relay. An Adaptive Card action
-     gets its receipt on the same request. Other invokes, except file consent,
-     are refused with 501. A Teams endpoint answers no unauthenticated
-     handshake, and the bearer token is kept nowhere.
-6. Filter (`filter.ts`): the endpoint's CEL expression over `body`,
-   `headers`, `query`, `method`, `verified` and `content_type`. `false` keeps
-   the delivery as `filtered` and never delivers it. An error fails open:
-   the event is delivered with the error recorded. `matches()` and nested
-   comprehensions are refused, and large bodies fail open for comprehensions.
-7. Keep, then answer 200 `{"ok":true}` (or Teams' receipt). The envelope is
-   the platform's (`webhookEnvelopeSchema`), so consumers can't tell the two
-   relays apart.
+- the order of checks, and what each failure answers;
+- registration handshakes (Slack, MS Graph, Meta, Dropbox);
+- signature profiles, and the Microsoft Teams token check;
+- the filter language and its limits;
+- the body cap and the envelope.
 
-`verification.ts`, `filter.ts` and `microsoft-teams.ts` are ports of the
-platform's modules. Their tests are the platform's own suites. The platform's
-recorded deliveries are in `local/__fixtures__/hooks`, and
-`ingest.conformance.test.ts` replays each one against this ingest. When the
-platform changes one of these, port the change and copy its fixtures over
-unchanged.
+It also has the rules for endpoint names, showing a profile without its secret,
+delivery previews and filter dry runs. Change any of these there, with a test,
+release it, and raise the version in both repositories' `package.json`. Don't
+add a check in front of it here.
+
+The relay gives it the rest (`handleRequest` in `local-webhook-relay-service.ts`):
+
+- the endpoint, read fresh from the database;
+- a rate limit of 120 a minute per endpoint (AppState fixed window
+  `rate:webhook-relay-endpoint`). It is counted after the lookup, so random ids
+  never create counters. If AppState fails, the delivery is admitted;
+- `keep()`, which logs a delivery and hands it on, or answers 503 with
+  `retry-after` when nothing can take it;
+- the URL the sender posted to, built from the configured public URL, never
+  from the Host header. Profiles that sign the URL are checked against it.
+
+Handshakes are delivered too (`kind: 'handshake'`): Slack's connector checks
+them against its secret.
 
 ### Delivering
 

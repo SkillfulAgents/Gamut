@@ -4,8 +4,8 @@
  * The operator gives the host a public URL that reaches its webhook listener
  * (a reverse proxy, a load balancer, a tunnel). Endpoints are minted at
  * `<public URL>/hooks/<id>`, kept in the app database, and checked on every
- * delivery exactly as the platform proxy checks its own (handshake replies,
- * HMAC profiles, Teams tokens, CEL filters: see ingest.ts). Where the platform
+ * delivery by the `webhook-ingest` package, as the platform proxy checks its
+ * own (handshake replies, signatures, Teams tokens, filters). Where the platform
  * stores a delivery for the host to claim, this relay hands it straight to
  * the consumer that owns the endpoint, through the same delivery the platform
  * relay uses (consumer-delivery.ts): per-event results, retries with backoff,
@@ -18,12 +18,28 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import {
+  ENDPOINT_ID,
+  ingestWebhook,
+  inspectionLimit,
+  previewDelivery,
+  redactVerification,
+  testFilter,
+  validateEndpointName,
+  validateFilterExpression,
+  validateVerificationProfile,
+  type IngestDelivery,
+  type KeptDelivery,
+  type TeamsSigningKeys,
+  type VerificationProfile,
+} from 'webhook-ingest'
 import { background } from '@shared/lib/background'
 import { PassTask, taskManager } from '@shared/lib/background-work'
 import { captureException } from '@shared/lib/error-reporting'
 import {
+  CUSTOM_WEBHOOK_TRIGGER_TYPE,
+  webhookEndpointEventSchema,
   webhookEndpointSchema,
-  type WebhookEndpointEvent,
   type WebhookFilterTestResult,
 } from '@shared/lib/services/webhook-endpoint-schema'
 import { RelayDelivery } from '../consumer-delivery'
@@ -42,15 +58,11 @@ import type {
 } from '../types'
 import type { LocalWebhookRelayConfig } from './config'
 import { deliveryBytes, DeliveryLog, type DeliveryLogOptions, type LoggedDelivery } from './delivery-log'
-import { LOCAL_ENDPOINT_ID, MAX_ENDPOINT_NAME_LENGTH, type LocalWebhookEndpoint, type StoredVerificationProfile } from './endpoint-schema'
+import type { LocalWebhookEndpoint } from './endpoint-schema'
 import { disableLocalEndpoint, type LocalEndpointStore } from './endpoint-store'
-import { evaluateFilter, filterContextFromEnvelope, validateFilterExpression } from './filter'
-import { CUSTOM_WEBHOOK_TRIGGER_TYPE, handleIngest, jsonMessage, type IngestDelivery } from './ingest'
 import type { WebhookInbound } from './inbound'
 import type { WebhookListener } from './listener'
-import type { TeamsSigningKeys } from './microsoft-teams'
 import { PROBE_PATH, PROBE_SERVICE, probePublicUrl, type UrlProbes } from './probe'
-import { validateVerificationProfile } from './verification'
 import type { WebhookRelayUrlTestResult } from '../settings-schema'
 
 export interface LocalWebhookRelayDeps {
@@ -90,15 +102,15 @@ interface PendingEvent {
   receivedAt: number
 }
 
-// As on the platform's inspection routes.
-const DEFAULT_EVENT_LIMIT = 20
-const MAX_EVENT_LIMIT = 50
-const MAX_EVENT_BODY_PREVIEW = 2048
 const BATCH_SIZE = 50
 
-function clampLimit(value: number | undefined): number {
-  if (value === undefined || !Number.isFinite(value)) return DEFAULT_EVENT_LIMIT
-  return Math.min(Math.max(Math.trunc(value), 1), MAX_EVENT_LIMIT)
+function notFound(): Response {
+  return Response.json({ message: 'Not found' }, { status: 404 })
+}
+
+/** Nothing can take a delivery now: the sender tries again later, as after any transient failure. */
+function backlogged(): Response {
+  return Response.json({ message: 'Webhook backlog is full; retry later' }, { status: 503, headers: { 'retry-after': '60' } })
 }
 
 function errorMessage(error: unknown): string {
@@ -332,27 +344,19 @@ export class LocalWebhookRelayService implements WebhookRelayService {
     try {
       pathname = new URL(request.url).pathname
     } catch {
-      return jsonMessage('Not found', 404)
+      return notFound()
     }
     if (pathname === '/healthz' && (request.method === 'GET' || request.method === 'HEAD')) {
       return Response.json({ ok: true, service: 'gamut-webhook-relay' })
     }
     const prefix = [`${this.basePath}/hooks/`, '/hooks/'].find((candidate) => pathname.startsWith(candidate))
-    if (!prefix) return jsonMessage('Not found', 404)
+    if (!prefix) return notFound()
     if (pathname.slice(prefix.length) === PROBE_PATH && request.method === 'GET') return this.answerProbe(request)
 
-    const { response } = await handleIngest(request, pathname.slice(prefix.length), {
+    const { response } = await ingestWebhook<LocalWebhookEndpoint>(request, pathname.slice(prefix.length), {
       lookupEndpoint: (id) => this.deps.store.get(id),
-      admit: async (id) => {
-        try {
-          return await this.deps.admit(id)
-        } catch (error) {
-          // Best-effort abuse protection, never an availability gate.
-          console.warn(`[WebhookRelay] Rate limit check failed; admitting: ${errorMessage(error)}`)
-          return true
-        }
-      },
-      keep: (delivery) => this.keep(delivery),
+      rateLimit: { admit: (id) => this.deps.admit(id) },
+      keep: (delivery) => this.keep(delivery) || backlogged(),
       publicUrl: (id, search) => `${this.endpointUrl(id)}${search}`,
       teamsKeys: this.deps.teamsKeys,
       nowSecs: () => this.now() / 1000,
@@ -381,7 +385,7 @@ export class LocalWebhookRelayService implements WebhookRelayService {
   // ==========================================================================
 
   /** Logs a delivery and hands it on: to its consumer now, or to wait for one. False when it can't wait either. */
-  private keep({ endpoint, envelope, filtered }: IngestDelivery): boolean {
+  private keep({ endpoint, envelope, filtered }: IngestDelivery<LocalWebhookEndpoint>): boolean {
     const event: RelayEvent = {
       id: `whe_${randomUUID()}`,
       endpointId: endpoint.id,
@@ -476,7 +480,7 @@ export class LocalWebhookRelayService implements WebhookRelayService {
     for (const endpointId of unaudited) this.audited.add(endpointId)
     background((async () => {
       for (const endpointId of unaudited) {
-        const known = LOCAL_ENDPOINT_ID.test(endpointId) ? await this.deps.store.get(endpointId).catch(() => null) : null
+        const known = ENDPOINT_ID.test(endpointId) ? await this.deps.store.get(endpointId).catch(() => null) : null
         if (!known) {
           console.warn(`[WebhookRelay] Endpoint ${endpointId} was not minted by this host's relay, so no webhooks will arrive for it here` +
             (endpointId.startsWith('ti_') ? ' (Composio trigger events reach only the platform relay)' : ''))
@@ -500,31 +504,24 @@ export class LocalWebhookRelayService implements WebhookRelayService {
   }
 
   private toWire(endpoint: LocalWebhookEndpoint): RelayEndpoint {
-    const verification = endpoint.verification
-      ? {
-          ...Object.fromEntries(Object.entries(endpoint.verification).filter(([key]) => key !== 'secret')),
-          has_secret: 'secret' in endpoint.verification && endpoint.verification.secret.length > 0,
-        }
-      : null
     return webhookEndpointSchema.parse({
       id: endpoint.id,
       url: this.endpointUrl(endpoint.id),
       name: endpoint.name,
       status: endpoint.status,
-      verification,
+      verification: redactVerification(endpoint.verification),
       filter_exp: endpoint.filterExp,
       created_at: endpoint.createdAt,
     })
   }
 
   private validName(value: string): string {
-    const name = value.trim()
-    if (!name) throw new WebhookEndpointError('name is required', 400)
-    if (name.length > MAX_ENDPOINT_NAME_LENGTH) throw new WebhookEndpointError(`name exceeds ${MAX_ENDPOINT_NAME_LENGTH} characters`, 400)
-    return name
+    const validated = validateEndpointName(value)
+    if (!validated.ok) throw new WebhookEndpointError(validated.error, 400)
+    return validated.name
   }
 
-  private validVerification(value: unknown): StoredVerificationProfile {
+  private validVerification(value: unknown): VerificationProfile {
     const validated = validateVerificationProfile(value)
     if (!validated.ok) throw new WebhookEndpointError(`Invalid verification profile: ${validated.error}`, 400)
     return validated.profile
@@ -537,7 +534,7 @@ export class LocalWebhookRelayService implements WebhookRelayService {
   }
 
   private async existing(endpointId: string): Promise<LocalWebhookEndpoint> {
-    const endpoint = LOCAL_ENDPOINT_ID.test(endpointId) ? await this.deps.store.get(endpointId) : null
+    const endpoint = ENDPOINT_ID.test(endpointId) ? await this.deps.store.get(endpointId) : null
     if (!endpoint) throw new WebhookEndpointError('Webhook endpoint not found', 404)
     return endpoint
   }
@@ -590,7 +587,7 @@ export class LocalWebhookRelayService implements WebhookRelayService {
   // Endpoints live in this host's database, so one can be taken down whether
   // or not the listener is up.
   async disableEndpoint(_scope: RelayScope, endpointId: string): Promise<void> {
-    const updated = LOCAL_ENDPOINT_ID.test(endpointId) &&
+    const updated = ENDPOINT_ID.test(endpointId) &&
       await disableLocalEndpoint(this.deps.store, endpointId, new Date(this.now()).toISOString())
     if (!updated) throw new WebhookEndpointError('Webhook endpoint not found', 404)
     console.log(`[WebhookRelay] Disabled endpoint ${endpointId}`)
@@ -601,53 +598,21 @@ export class LocalWebhookRelayService implements WebhookRelayService {
     const endpoint = await this.existing(endpointId)
     return {
       filterExp: endpoint.filterExp,
-      events: this.log.recent(endpointId, clampLimit(limit)).map(eventToWire),
+      events: this.recentDeliveries(endpointId, limit).map((delivery) => webhookEndpointEventSchema.parse(previewDelivery(delivery))),
     }
   }
 
   async testEndpointFilter(_scope: RelayScope, endpointId: string, filterExp: string, limit?: number): Promise<WebhookFilterTestResult> {
     this.requireAvailable()
     await this.existing(endpointId)
-    const expression = this.validFilter(filterExp)
-    const entries = this.log.recent(endpointId, clampLimit(limit))
-    const summary = { passed: 0, filtered: 0, error: 0, skipped: 0 }
-    const results = entries.map((entry) => {
-      const context = filterContextFromEnvelope(entry.envelope)
-      if (!context) {
-        summary.skipped += 1
-        return { event_id: entry.id, created_at: entry.createdAt, stored_status: entry.status, outcome: 'skipped' }
-      }
-      const evaluation = evaluateFilter(expression, context)
-      summary[evaluation.outcome] += 1
-      return {
-        event_id: entry.id,
-        created_at: entry.createdAt,
-        stored_status: entry.status,
-        outcome: evaluation.outcome,
-        ...(evaluation.outcome === 'error' ? { error: evaluation.error } : {}),
-      }
-    })
-    return { filter_exp: expression, evaluated: entries.length, summary, results }
+    return testFilter(this.validFilter(filterExp), this.recentDeliveries(endpointId, limit))
+  }
+
+  private recentDeliveries(endpointId: string, limit: number | undefined): KeptDelivery[] {
+    return this.log.recent(endpointId, inspectionLimit(limit)).map(toKeptDelivery)
   }
 }
 
-/** A logged delivery as the inspection route shows it: a capped preview, never the whole body. */
-function eventToWire(entry: LoggedDelivery): WebhookEndpointEvent {
-  const { envelope } = entry
-  const body = typeof envelope.body === 'string' ? envelope.body : null
-  return {
-    id: entry.id,
-    created_at: entry.createdAt,
-    status: entry.status,
-    kind: envelope.kind,
-    verified: envelope.verified === true,
-    filter: envelope.filter ?? null,
-    method: envelope.method ?? null,
-    content_type: envelope.content_type ?? null,
-    headers: envelope.headers ?? null,
-    query: envelope.query ?? null,
-    body: body === null ? null : body.slice(0, MAX_EVENT_BODY_PREVIEW),
-    body_truncated: body !== null && body.length > MAX_EVENT_BODY_PREVIEW,
-    body_encoding: envelope.body_encoding ?? null,
-  }
+function toKeptDelivery(entry: LoggedDelivery): KeptDelivery {
+  return { id: entry.id, created_at: entry.createdAt, status: entry.status, payload: entry.envelope }
 }

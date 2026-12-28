@@ -1,33 +1,19 @@
+import {
+  ENDPOINT_ID,
+  MAX_ENDPOINT_NAME_LENGTH,
+  MAX_FILTER_EXP_LENGTH,
+  validateVerificationProfile,
+  type VerificationProfile,
+} from 'webhook-ingest'
 import { z } from 'zod'
-import { MAX_FILTER_EXP_LENGTH } from './filter'
 
-/** Endpoint ids, as the platform mints them: the unguessable id is the URL's only credential. */
-export const LOCAL_ENDPOINT_ID = /^whep_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
-export const MAX_ENDPOINT_NAME_LENGTH = 200
-const GUID = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
-
-/** A profile as the verification engine validated it; only validated profiles are stored. */
-const storedHmacProfileSchema = z.strictObject({
-  algorithm: z.enum(['hmac-sha256', 'hmac-sha1']),
-  encoding: z.enum(['hex', 'base64']),
-  header: z.string().min(1),
-  prefix: z.string().optional(),
-  template: z.string().min(1),
-  timestamp_header: z.string().optional(),
-  webhook_id_header: z.string().optional(),
-  tolerance_secs: z.number().positive().optional(),
-  secret: z.string().min(1),
-  secret_encoding: z.enum(['utf8', 'base64']).optional(),
+/** Whatever the verification engine accepts, as it normalizes it. */
+const storedVerificationProfileSchema = z.unknown().transform((value, ctx): VerificationProfile => {
+  const validated = validateVerificationProfile(value)
+  if (validated.ok) return validated.profile
+  ctx.addIssue({ code: 'custom', message: validated.error })
+  return z.NEVER
 })
-
-const storedTeamsProfileSchema = z.strictObject({
-  algorithm: z.literal('microsoft-teams'),
-  app_id: z.string().regex(GUID),
-  tenant_id: z.string().regex(GUID),
-})
-
-export const storedVerificationProfileSchema = z.union([storedHmacProfileSchema, storedTeamsProfileSchema])
-export type StoredVerificationProfile = z.infer<typeof storedVerificationProfileSchema>
 
 /**
  * One endpoint the local relay receives webhooks at, as kept in the app
@@ -36,7 +22,7 @@ export type StoredVerificationProfile = z.infer<typeof storedVerificationProfile
  * `verification.has_secret` instead.
  */
 export const localWebhookEndpointSchema = z.object({
-  id: z.string().regex(LOCAL_ENDPOINT_ID),
+  id: z.string().regex(ENDPOINT_ID),
   /** The scope that minted it, whose consumer receives its events. */
   scope: z.string().min(1),
   name: z.string().trim().min(1).max(MAX_ENDPOINT_NAME_LENGTH),

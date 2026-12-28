@@ -6,7 +6,7 @@
  * so a restart starts the record over.
  */
 
-import type { WebhookEnvelope } from '@shared/lib/services/webhook-endpoint-schema'
+import type { WebhookEnvelope } from 'webhook-ingest'
 
 /**
  * As the platform names a delivery's state:
@@ -36,9 +36,9 @@ export interface DeliveryLogOptions {
 const ENTRY_OVERHEAD_BYTES = 512
 
 export function deliveryBytes(envelope: WebhookEnvelope): number {
-  let units = (envelope.body?.length ?? 0) + (envelope.url?.length ?? 0) + (envelope.content_type?.length ?? 0)
+  let units = envelope.body.length + envelope.url.length + (envelope.content_type?.length ?? 0)
   for (const fields of [envelope.headers, envelope.query]) {
-    for (const [key, value] of Object.entries(fields ?? {})) units += key.length + value.length
+    for (const [key, value] of Object.entries(fields)) units += key.length + value.length
   }
   return ENTRY_OVERHEAD_BYTES + 2 * units
 }

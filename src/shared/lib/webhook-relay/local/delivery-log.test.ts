@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest'
+import type { WebhookEnvelope } from 'webhook-ingest'
 import { DeliveryLog } from './delivery-log'
 
-const envelope = (body = '') => ({ kind: 'event', verified: false, body, headers: {} })
+const envelope = (body = ''): WebhookEnvelope => ({
+  kind: 'event', verified: false, method: 'POST', url: '', query: {}, headers: {}, content_type: null,
+  body, body_encoding: 'utf8', received_at: '2026-01-01T00:00:00.000Z',
+})
 
 describe('DeliveryLog', () => {
   it('lists an endpoint\'s deliveries newest first and keeps only the most recent per endpoint', () => {

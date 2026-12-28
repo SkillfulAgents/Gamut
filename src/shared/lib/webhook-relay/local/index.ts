@@ -1,10 +1,10 @@
+import { botFrameworkSigningKeys } from 'webhook-ingest'
 import { defineFixedWindow } from '@shared/lib/app-state/fixed-window'
 import { runOutsideAttribution } from '@shared/lib/platform-attribution'
 import type { LocalWebhookRelayConfig } from './config'
 import { appRecordEndpointStore } from './endpoint-store'
 import { webhookInbound } from './inbound'
 import { LocalWebhookRelayService } from './local-webhook-relay-service'
-import { botFrameworkSigningKeys } from './microsoft-teams'
 import { appStateUrlProbes } from './probe'
 
 export { LocalWebhookRelayService } from './local-webhook-relay-service'

@@ -1,5 +1,6 @@
 import { createHmac } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { TeamsSigningKeys } from 'webhook-ingest'
 import { registerTasks } from '@shared/lib/background-work/testing/register-tasks'
 
 vi.mock('@shared/lib/error-reporting', () => ({ captureException: vi.fn() }))
@@ -11,7 +12,6 @@ import type { LocalEndpointStore } from './endpoint-store'
 import type { ListenForWebhooks, ListenOptions } from './listener'
 import { listenForWebhooks } from './listener'
 import { LocalWebhookRelayService, type LocalWebhookRelayDeps, type LocalWebhookRelayOptions } from './local-webhook-relay-service'
-import type { TeamsSigningKeys } from './microsoft-teams'
 import { probePublicUrl, type UrlProbes } from './probe'
 
 const PUBLIC_URL = 'https://hooks.example.test/gamut'
@@ -238,20 +238,14 @@ describe('LocalWebhookRelayService', () => {
       expect(store.records.get(endpoint.id)).toMatchObject({ scope: 'sub_a', verification: githubProfile })
     })
 
-    it('refuses what the platform refuses, in its words', async () => {
+    it('refuses an invalid name, profile or filter with a 400, in the words the agent needs', async () => {
       await startRelay()
-      const refusal = (promise: Promise<unknown>) => promise.then(() => null, (error: unknown) => error)
-      const badTemplate = await refusal(relay.createEndpoint('local', { name: 'x', verification: { ...githubProfile, template: '{timestamp}' } }))
-      expect(badTemplate).toBeInstanceOf(WebhookEndpointError)
-      expect(badTemplate).toMatchObject({ statusCode: 400, message: 'Invalid verification profile: template is required and must include {body}' })
-      expect(await refusal(relay.createEndpoint('local', { name: 'x', filterExp: 'body.a.matches("x+")' })))
-        .toMatchObject({ statusCode: 400, message: expect.stringContaining('Invalid filter expression: matches() is not supported') })
-      expect(await refusal(relay.createEndpoint('local', { name: 'x', filterExp: 'body.a +' })))
-        .toMatchObject({ statusCode: 400, message: expect.stringContaining('Invalid filter expression: invalid CEL expression') })
-      expect(await refusal(relay.createEndpoint('local', { name: '   ' }))).toMatchObject({ statusCode: 400, message: 'name is required' })
-      expect(await refusal(relay.createEndpoint('local', {
-        name: 'teams', verification: { algorithm: 'microsoft-teams', app_id: 'not-a-guid', tenant_id: 'x' } as never,
-      }))).toMatchObject({ statusCode: 400, message: 'Invalid verification profile: Microsoft Teams app_id must be a GUID' })
+      const refusal = (spec: Parameters<typeof relay.createEndpoint>[1]) => relay.createEndpoint('local', spec).catch((error: unknown) => error)
+      expect(await refusal({ name: '   ' })).toEqual(new WebhookEndpointError('name is required', 400))
+      expect(await refusal({ name: 'x', verification: { ...githubProfile, template: '{timestamp}' } }))
+        .toEqual(new WebhookEndpointError('Invalid verification profile: template is required and must include {body}', 400))
+      expect(await refusal({ name: 'x', filterExp: 'body.a +' }))
+        .toMatchObject({ statusCode: 400, message: expect.stringContaining('Invalid filter expression: ') })
       expect(store.records.size).toBe(0)
     })
 
@@ -347,9 +341,6 @@ describe('LocalWebhookRelayService', () => {
       relay.register(c)
       const body = JSON.stringify({ type: 'event_callback' })
       expect((await post(id, body, slackHeaders('{"tampered":true}'))).status).toBe(401)
-      expect((await post(id, body)).status).toBe(401)
-      // Replayed outside Slack's 5-minute window.
-      expect((await post(id, body, slackHeaders(body, Math.floor(Date.now() / 1000) - 600))).status).toBe(401)
       await settle()
       expect(c.accept).not.toHaveBeenCalled()
       expect((await relay.listEndpointEvents('local', id)).events).toHaveLength(0)
@@ -417,41 +408,31 @@ describe('LocalWebhookRelayService', () => {
       expect(c.accept).toHaveBeenCalledTimes(2)
     })
 
-    it('logs filtered deliveries without delivering them, and lets errors fail open', async () => {
+    it('logs filtered deliveries without delivering them', async () => {
       await startRelay()
       const { id } = await relay.createEndpoint('local', { name: 'a', filterExp: 'body.action == "opened"' })
       const c = consumer([id])
       relay.register(c)
       expect((await post(id, { action: 'closed' })).status).toBe(200)
       expect((await post(id, { action: 'opened' })).status).toBe(200)
-      expect((await post(id, 'not json')).status).toBe(200)
       await settle()
-      expect(offered(c).map((event) => (event.payload as { body: string }).body)).toEqual(['{"action":"opened"}', 'not json'])
+      expect(offered(c).map((event) => (event.payload as { body: string }).body)).toEqual(['{"action":"opened"}'])
       const { events, filterExp } = await relay.listEndpointEvents('local', id)
       expect(filterExp).toBe('body.action == "opened"')
-      expect(events.map((event) => [event.status, event.filter?.outcome])).toEqual([
-        ['consumed', 'error'], ['consumed', 'passed'], ['filtered', 'filtered'],
-      ])
+      expect(events.map((event) => [event.status, event.filter?.outcome])).toEqual([['consumed', 'passed'], ['filtered', 'filtered']])
     })
 
-    it('answers registration handshakes itself and still hands them on, as the platform does', async () => {
+    it('answers a registration handshake itself and still hands it on, as the platform does', async () => {
       await startRelay()
       // A Slack app checks its request URL before its signing secret is known.
       const { id } = await relay.createEndpoint('local', { name: 'slack', verification: slackProfile })
       const c = consumer([id])
       relay.register(c)
-      const response = await post(id, { type: 'url_verification', challenge: '<script>3eZbrw1aBm2rZgRNFdxV2595E9CY3gmdALWMmHkvFXO7tYXAYM8P</script>' })
+      const response = await post(id, { type: 'url_verification', challenge: '3eZbrw1aBm2rZgRNFdxV' })
       expect(response.status).toBe(200)
-      expect(response.headers.get('content-type')).toBe('text/plain; charset=utf-8')
-      expect(response.headers.get('x-content-type-options')).toBe('nosniff')
-      expect(await response.text()).toBe('<script>3eZbrw1aBm2rZgRNFdxV2595E9CY3gmdALWMmHkvFXO7tYXAYM8P</script>')
-      const graph = await relay.handleRequest(new Request(`http://127.0.0.1/hooks/${id}?validationToken=abc%20def`, { method: 'POST' }))
-      expect(await graph.text()).toBe('abc def')
+      expect(await response.text()).toBe('3eZbrw1aBm2rZgRNFdxV')
       await settle()
-      expect(offered(c).map((event) => (event.payload as { kind: string; handshake_type: string }))).toMatchObject([
-        { kind: 'handshake', handshake_type: 'slack_url_verification', verified: false },
-        { kind: 'handshake', handshake_type: 'msgraph_validation_token', verified: false },
-      ])
+      expect(offered(c).map((event) => event.payload)).toMatchObject([{ kind: 'handshake', handshake_type: 'slack_url_verification', verified: false }])
     })
 
     it('answers 429 once an endpoint is over its rate limit', async () => {
@@ -461,12 +442,6 @@ describe('LocalWebhookRelayService', () => {
       const response = await post(id, { a: 1 })
       expect(response.status).toBe(429)
       expect((await relay.listEndpointEvents('local', id)).events).toHaveLength(0)
-    })
-
-    it('admits deliveries when the rate limiter itself fails', async () => {
-      await startRelay({}, { admit: async () => { throw new Error('app state down') } })
-      const { id } = await relay.createEndpoint('local', { name: 'a' })
-      expect((await post(id, { a: 1 })).status).toBe(200)
     })
 
     it('holds deliveries for a consumer whose queue is full and hands them over as it drains, in order', async () => {
@@ -621,7 +596,7 @@ describe('LocalWebhookRelayService', () => {
   })
 
   describe('inspection', () => {
-    it('lists recent deliveries newest first, with capped body previews', async () => {
+    it('lists recent deliveries newest first, as previews', async () => {
       await startRelay()
       const { id } = await relay.createEndpoint('local', { name: 'a' })
       await post(id, { first: true })
@@ -636,18 +611,13 @@ describe('LocalWebhookRelayService', () => {
     it('dry-runs a filter against recent deliveries without changing the endpoint', async () => {
       await startRelay()
       const { id } = await relay.createEndpoint('local', { name: 'a' })
-      await post(id, { type: 'url_verification', challenge: 'c' })
       await post(id, { action: 'opened' })
       await post(id, { action: 'closed' })
-      await post(id, { other: true })
       const result = await relay.testEndpointFilter('local', id, 'body.action == "opened"')
-      expect(result).toMatchObject({
-        filter_exp: 'body.action == "opened"',
-        evaluated: 4,
-        summary: { passed: 1, filtered: 1, error: 1, skipped: 1 },
-      })
+      expect(result).toMatchObject({ filter_exp: 'body.action == "opened"', evaluated: 2, summary: { passed: 1, filtered: 1, error: 0, skipped: 0 } })
+      expect(result.results.map((r) => r.outcome)).toEqual(['filtered', 'passed'])
       expect(store.records.get(id)?.filterExp).toBeNull()
-      await expect(relay.testEndpointFilter('local', id, 'body.a.matches("x")')).rejects.toMatchObject({ statusCode: 400 })
+      await expect(relay.testEndpointFilter('local', id, 'body.a +')).rejects.toMatchObject({ statusCode: 400 })
     })
   })
 })
@@ -684,8 +654,6 @@ describe('LocalWebhookRelayService over a real listener', () => {
       method: 'POST', headers: { 'content-type': 'application/json', 'x-hub-signature-256': 'sha256=00' }, body,
     })
     expect(bad.status).toBe(401)
-    const tooLarge = await fetch(`http://127.0.0.1:${port}/hooks/${id}`, { method: 'POST', body: 'x'.repeat(1_000_001) })
-    expect(tooLarge.status).toBe(413)
 
     // The public URL check, over real HTTP: the listener recognizes the code this relay issued.
     expect(await probePublicUrl(`http://127.0.0.1:${port}`, probes)).toMatchObject({ ok: true, url: `http://127.0.0.1:${port}/hooks/_probe` })

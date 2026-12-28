@@ -1,9 +1,0 @@
-{
-  "method": "POST",
-  "path": "/v1/hooks/not-a-real-token",
-  "headers": {
-    "content-type": "application/json"
-  },
-  "bodyBase64": "e30=",
-  "nowSecs": 1720000000
-}

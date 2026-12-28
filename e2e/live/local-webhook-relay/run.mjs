@@ -7,12 +7,14 @@
  * relay's listener), so it crosses Cloudflare's edge before it reaches the
  * host. A mock agent calls the real host tools (`run host tool …`, the mock
  * container's scenario) to mint endpoints, and the assertions read the API the
- * app's own UI reads. It covers signatures (GitHub, Slack), CEL filters,
- * registration handshakes, the body cap, the rate limit, pause and resume,
- * Teams tokens against Microsoft's live signing keys, switching the relay off
- * and back on, and the public URL check.
+ * app's own UI reads. It covers what needs the live app: signed and filtered
+ * deliveries starting sessions, rotating a secret, pause and resume, the rate
+ * limit, Teams tokens against Microsoft's live signing keys, switching the
+ * relay off and back on, and the public URL check. How each service's requests
+ * are verified, answered and filtered is tested in the webhook-ingest package.
  *
- * Run (no auth mode, mock containers):
+ * Run (no auth mode, mock containers). Without a tunnel, give the listener's own
+ * address (http://127.0.0.1:47898) as the public URL:
  *
  *   docker run --rm cloudflare/cloudflared:latest tunnel --no-autoupdate --url http://host.docker.internal:47898
  *   SUPERAGENT_DATA_DIR=/tmp/relay-probe E2E_MOCK=true PORT=47897 npm run dev:web
@@ -73,7 +75,13 @@ async function hostTool(slug, name, input) {
 }
 
 async function send(url, { method = 'POST', body = '', headers = {} } = {}) {
-  const response = await fetch(url, { method, headers, body: method === 'GET' || method === 'HEAD' ? undefined : body })
+  let response
+  try {
+    response = await fetch(url, { method, headers, body: method === 'GET' || method === 'HEAD' ? undefined : body })
+  } catch {
+    // No tunnel in front to answer for a listener that is closed.
+    return { status: 0, type: null, nosniff: null, text: '' }
+  }
   return { status: response.status, type: response.headers.get('content-type'), nosniff: response.headers.get('x-content-type-options'), text: await response.text() }
 }
 
@@ -136,13 +144,6 @@ async function main() {
   // ── Signature checks ───────────────────────────────────────────────────────
   const tampered = await send(hookUrl, { body: mainPush.replace('main', 'mein'), headers: githubHeaders(SECRET_1, mainPush) })
   check('tampered body → 401', tampered.status === 401, tampered.text)
-  const unsigned = await send(hookUrl, { body: mainPush, headers: { 'content-type': 'application/json', 'x-github-event': 'push' } })
-  check('missing signature → 401', unsigned.status === 401)
-  const wrongSecret = await send(hookUrl, { body: mainPush, headers: githubHeaders('not-the-secret', mainPush) })
-  check('signature with the wrong secret → 401', wrongSecret.status === 401)
-  const upper = await send(hookUrl, { body: mainPush, headers: { ...githubHeaders(SECRET_1, mainPush), 'x-hub-signature-256': githubSig(SECRET_1, mainPush).toUpperCase().replace('SHA256=', 'sha256=') } })
-  check('uppercase hex signature still verifies', upper.status === 200)
-  await poll('the uppercase-hex delivery session', () => triggerSessions(trigger.id), (list) => list.length === 2)
 
   // ── Rotating the secret (update_webhook_endpoint) ─────────────────────────
   const SECRET_2 = 'probe-github-secret-two'
@@ -163,10 +164,6 @@ async function main() {
   await poll('a session after resume', () => triggerSessions(trigger.id), (list) => list.length === before + 1)
   check('after resume a delivery starts a session again', true)
 
-  // ── Body cap through the tunnel ───────────────────────────────────────────
-  const big = await send(hookUrl, { body: 'x'.repeat(1_000_001), headers: { 'content-type': 'text/plain' } })
-  check('a body over 1,000,000 bytes → 413', big.status === 413, String(big.status))
-
   // ── Slack: signing (v0) and the URL check handshake ───────────────────────
   const SLACK_SECRET = '8f742231b10e8888abcd99yyyzzz85a5'
   await hostTool(agent.slug, 'create_webhook_endpoint', {
@@ -181,17 +178,8 @@ async function main() {
   const slackSign = (ts) => ({ 'content-type': 'application/x-www-form-urlencoded', 'x-slack-request-timestamp': String(ts), 'x-slack-signature': `v0=${createHmac('sha256', SLACK_SECRET).update(`v0:${ts}:${slackBody}`).digest('hex')}` })
   const now = Math.floor(Date.now() / 1000)
   check('a fresh Slack-signed request verifies', (await send(slackUrl, { body: slackBody, headers: slackSign(now) })).status === 200)
-  check('a Slack request replayed 10 minutes later → 401', (await send(slackUrl, { body: slackBody, headers: slackSign(now - 600) })).status === 401)
   const slackSessions = await poll('the Slack trigger session', () => triggerSessions(slackTrigger.id), (list) => list.length >= 1)
   check('the verified Slack request (not the handshake) started one session', slackSessions.length === 1)
-
-  // ── Other registration handshakes ─────────────────────────────────────────
-  const meta = await send(`${slackUrl}?hub.mode=subscribe&hub.challenge=meta-123&hub.verify_token=t`, { method: 'GET' })
-  check('Meta hub.challenge is echoed', meta.status === 200 && meta.text === 'meta-123')
-  const graph = await send(`${slackUrl}?validationToken=Graph%20Token%201`, { method: 'POST' })
-  check('MS Graph validationToken is echoed decoded', graph.status === 200 && graph.text === 'Graph Token 1')
-  const sns = await send(slackUrl, { body: JSON.stringify({ SubscribeURL: 'https://attacker.test/confirm' }), headers: { 'x-amz-sns-message-type': 'SubscriptionConfirmation', 'content-type': 'text/plain' } })
-  check('SNS SubscriptionConfirmation gets a generic 200 and its URL is never fetched', sns.status === 200 && sns.text === '{"ok":true}')
 
   // ── Microsoft Teams: Bot Connector token, checked against Microsoft's live keys ──
   const teamsId = `whep_${randomUUID()}`
@@ -203,16 +191,10 @@ async function main() {
     `INSERT INTO app_records (key, value, revision, updated_at) VALUES ('webhook-relay-endpoint:${teamsId}', '${JSON.stringify(record).replace(/'/g, "''")}', 1, ${Date.now()})`])
   const teamsUrl = `${PUBLIC}/hooks/${teamsId}`
   const activity = JSON.stringify({ type: 'message', channelId: 'msteams', serviceUrl: 'https://smba.trafficmanager.net/amer/', recipient: { id: `28:${appId}` }, conversation: { id: 'c', tenantId }, channelData: { tenant: { id: tenantId } }, text: 'hi' })
-  const noToken = await send(teamsUrl, { body: activity, headers: { 'content-type': 'application/json' } })
-  check('Teams activity without a Bot Connector token → 401', noToken.status === 401 && noToken.text.includes('Missing Teams token'), noToken.text)
   const forged = 'eyJhbGciOiJSUzI1NiIsImtpZCI6ImZvcmdlZCIsInR5cCI6IkpXVCJ9.' +
     Buffer.from(JSON.stringify({ iss: 'https://api.botframework.com', aud: appId, exp: now + 3600, serviceurl: 'https://smba.trafficmanager.net/amer/' })).toString('base64url') + '.c2lnbmF0dXJl'
   const forgedRes = await send(teamsUrl, { body: activity, headers: { 'content-type': 'application/json', authorization: `Bearer ${forged}` } })
   check('Teams activity with a forged token → 401 after fetching Microsoft\'s signing keys', forgedRes.status === 401 && forgedRes.text.includes('Invalid Teams token'), `${forgedRes.status} ${forgedRes.text}`)
-  const teamsHandshake = await send(`${teamsUrl}?validationToken=echo`, { method: 'POST', body: '{}', headers: { 'content-type': 'application/json' } })
-  check('a Teams endpoint answers no unauthenticated handshake', teamsHandshake.status === 401)
-  const otherTenant = await send(teamsUrl, { body: activity.replaceAll(tenantId, '00000000-0000-4000-8000-0000000000ff'), headers: { 'content-type': 'application/json', authorization: `Bearer ${forged}` } })
-  check('Teams activity for another tenant → 401 before any token check', otherTenant.status === 401 && otherTenant.text.includes('identity'))
 
   // ── Per-endpoint rate limit (120/min), on a fresh endpoint ────────────────
   await hostTool(agent.slug, 'create_webhook_endpoint', { name: 'Rate limit (probe)', prompt: 'n/a', filter_exp: 'false' })
