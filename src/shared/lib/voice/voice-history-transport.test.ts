@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { VOICE_HISTORY_MAX_BYTES, VOICE_HISTORY_MAX_MESSAGE_CHARS, VOICE_HISTORY_MAX_MESSAGES, VOICE_LIVE_BODY_MAX_BYTES, voiceHistorySchema, type VoiceHistory } from './conversation-types'
 import { liveMappingSchema } from './live-types'
-import { boundVoiceHistoryTransport } from './voice-history-transport'
+import type { ApiMessageOrBoundary } from '../types/api'
+import { UserMessage } from '../user-message'
+import { boundVoiceHistoryTransport, voiceHistoryOf } from './voice-history-transport'
 
 const role = (i: number): VoiceHistory[number]['role'] => (i % 2 ? 'assistant' : 'user')
 const chat = (count: number, text: string): VoiceHistory => Array.from({ length: count }, (_, i) => ({ role: role(i), content: `${i} ${text}` }))
@@ -52,5 +54,24 @@ describe('boundVoiceHistoryTransport', () => {
     const out = boundVoiceHistoryTransport([{ role: 'user', content: 'A'.repeat(3_000_000) }])
     expect(out).toHaveLength(1)
     expect(out[0].content).toHaveLength(VOICE_HISTORY_MAX_MESSAGE_CHARS)
+  })
+})
+
+describe('voiceHistoryOf', () => {
+  const message = (type: 'user' | 'assistant', text: string) =>
+    ({ id: text, type, content: { text }, toolCalls: [], createdAt: new Date(0) }) as ApiMessageOrBoundary
+
+  it('gives the voice model what was said, without ids, emails or notes for the agent', () => {
+    const sent = UserMessage.fromDraft('Ask [[user:mike-id|Mike]] about this', { dictated: true, attachedFiles: ['/workspace/uploads/plan.md'] })
+      .toAgentText({ members: new Map([['mike-id', { id: 'mike-id', name: 'Mike', email: 'mike@acme.com' }]]) })
+    expect(voiceHistoryOf([
+      message('user', '\\[Dana]: ' + sent),
+      { id: 'b', type: 'compact_boundary' } as ApiMessageOrBoundary,
+      message('assistant', ' '),
+      message('assistant', 'Told [@Mike](user:mike-id)'),
+    ])).toEqual([
+      { role: 'user', content: '\\[Dana]: Ask @Mike about this\n\n[Attached files:]\n- /workspace/uploads/plan.md' },
+      { role: 'assistant', content: 'Told @Mike' },
+    ])
   })
 })

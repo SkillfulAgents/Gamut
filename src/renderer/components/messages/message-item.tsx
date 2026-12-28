@@ -121,7 +121,7 @@ function UserMessageView({ user, message, agentSlug, imageAliases }: {
   agentSlug?: string
   imageAliases?: EmbeddedImageAliases
 }) {
-  return user.sends.map((send, index) => {
+  return user.authored.map((send, index) => {
     if (!send.text) return null
     const renderMarkdown = (text: string) => (
       <div key={index} dir="auto" className={PROSE_CLASS}>
@@ -251,7 +251,7 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
   // are classified on the peeled text so a mirrored "\[sender]: /cmd" still
   // draws as a command. They get the default body back as a callback so
   // whatever they don't decorate renders as usual.
-  const userKind = isUser ? classifyUserMessage(message, hasText ? text : '') : null
+  const userKind = isUser ? classifyUserMessage(message, user?.sends.map(send => send.text)) : null
   // An integration card names its own author and may carry only files.
   const isIntegrationMessage = userKind?.kind === 'integration'
   const CustomUserRender = userKind?.Render

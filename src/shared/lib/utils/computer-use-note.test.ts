@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { appendComputerUseNote, parseComputerUseNote } from './computer-use-note'
 import { appendDictationNote } from './dictation-note'
 import { appendAttachedFiles } from './attached-files'
-import { parseUserMessageParts } from './user-message-parts'
+import { UserMessage } from '@shared/lib/user-message'
 
 describe('computer-use note', () => {
   it('names the screenshot and round-trips', () => {
@@ -36,7 +36,7 @@ describe('computer-use note', () => {
 
   it('is lifted off with the dictation note and the attached files', () => {
     const composed = appendDictationNote(appendAttachedFiles('Book this flight', ['uploads/Screenshot.png']))
-    const parts = parseUserMessageParts(appendComputerUseNote(composed, 'Screenshot.png'))
+    const [parts] = UserMessage.fromAgentText(appendComputerUseNote(composed, 'Screenshot.png')).sends
     expect(parts.text).toBe('Book this flight')
     expect(parts.attachedFiles).toEqual(['uploads/Screenshot.png'])
   })

@@ -28,7 +28,7 @@ import { userMusic } from '@renderer/lib/voice/shared/speech/user-music'
 import { readAloud } from '@renderer/lib/voice/services/read-aloud'
 import { clearVoiceModeRequest, isVoiceModeRequested, registerVoiceModeExit, setVoiceModeActive } from '@renderer/lib/voice-mode-handoff'
 import { VOICE_MODE_ENTERED_MESSAGE, VOICE_MODE_EXITED_MESSAGE, voiceModeEnteredMessage, voiceTranscriptNotice } from '@shared/lib/voice/voice-mode-messages'
-import { boundVoiceHistoryTransport } from '@shared/lib/voice/voice-history-transport'
+import { voiceHistoryOf } from '@shared/lib/voice/voice-history-transport'
 import { UploadError } from '@renderer/components/ui/upload-error'
 import { AgentRuntimeErrorView } from '@shared/lib/agent-runtime-errors/agent-runtime-error-view'
 import { ComposerActionButton } from './composer-action-button'
@@ -490,11 +490,7 @@ export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessage
   }, [voiceModeOn])
   const { submitMessage } = composer
   // Transport bound only; the host trims to the voice model's token budget.
-  const voiceHistory = useMemo(() => boundVoiceHistoryTransport((messages ?? []).flatMap((message) =>
-      (message.type === 'user' || message.type === 'assistant') && message.content.text.trim()
-        ? [{ role: message.type, content: message.content.text }]
-        : [],
-    )), [messages])
+  const voiceHistory = useMemo(() => voiceHistoryOf(messages ?? []), [messages])
   const voice = useVoiceMode({
     sessionId,
     agentSlug,

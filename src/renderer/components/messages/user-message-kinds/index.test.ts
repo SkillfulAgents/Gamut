@@ -117,6 +117,19 @@ describe('classifyUserMessage', () => {
     }).kind).toBe('system')
   })
 
+  it('takes the kind of a merged turn from what a person sent in it', () => {
+    const merged = (...sends: string[]) => {
+      const sendOffsets: number[] = []
+      const text = sends.reduce((all, send) => { sendOffsets.push(all.length); return all + send })
+      return classifyUserMessage({ type: 'user', content: { text, sendOffsets } }).kind
+    }
+    expect(merged('[SYSTEM] Hidden\n', 'ship it')).toBe('plain')
+    expect(merged('[SYSTEM] The user left voice mode.\n', '/deploy')).toBe('slash')
+    expect(merged('ship it\n', '[SYSTEM] Hidden')).toBe('plain')
+    expect(merged('[SYSTEM] Hidden\n', '[SYSTEM] The user left voice mode.')).toBe('voice-mode')
+    expect(merged('[SYSTEM] Hidden\n', '[SYSTEM] Also hidden')).toBe('system')
+  })
+
   it('returns plain for a non-user message', () => {
     expect(classifyUserMessage({
       type: 'assistant',
@@ -162,7 +175,7 @@ describe('integration messages', () => {
   })
 
   it('classifies peeled text when the caller passes it, and ignores non-user entries', () => {
-    expect(classifyUserMessage({ type: 'user', content: { text: '\\[Ada]: /deploy' } }, '/deploy').kind).toBe('slash')
+    expect(classifyUserMessage({ type: 'user', content: { text: '\\[Ada]: /deploy' } }, ['/deploy']).kind).toBe('slash')
     expect(classifyUserMessage({ type: 'assistant', content: { text: 'x' }, integration })).toBe(plainMessage)
   })
 })

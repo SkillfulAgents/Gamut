@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { useState } from 'react'
 import { describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import MarkdownIt from 'markdown-it'
 import {
@@ -225,6 +225,21 @@ describe('MarkdownComposerEditor', () => {
 
     expect(editor.querySelector('pre')).toBeInTheDocument()
     expect(onKeyDown).not.toHaveBeenCalled()
+  })
+
+  it('keeps adding lines while Enter is held in a code block', () => {
+    render(<ControlledEditor initialValue={'```\nabc\n```'} />)
+    const editor = screen.getByTestId('markdown-editor')
+    act(() => { setMarkdownComposerSelection(editor, 2) })
+    for (let i = 0; i < 3; i++) fireEvent.keyDown(editor, { key: 'Enter', repeat: i > 0 })
+    expect(screen.getByTestId('markdown-value').textContent).toBe('```\na\n\n\nbc\n```')
+  })
+
+  it('lets an owner that sends with Cmd+Enter see a held Enter', () => {
+    const onKeyDown = vi.fn()
+    render(<MarkdownComposerEditor value="abc" onChange={() => {}} placeholder="Write" dataTestId="markdown-editor" onKeyDown={onKeyDown} />)
+    fireEvent.keyDown(screen.getByTestId('markdown-editor'), { key: 'Enter', repeat: true })
+    expect(onKeyDown).toHaveBeenCalledOnce()
   })
 
   it('inserts a literal newline with Shift+Enter inside a code block', async () => {

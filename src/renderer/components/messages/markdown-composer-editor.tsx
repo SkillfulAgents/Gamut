@@ -31,6 +31,7 @@ import 'prosemirror-view/style/prosemirror.css'
 import { cn } from '@shared/lib/utils'
 import { Popover, PopoverAnchor, PopoverContent } from '@renderer/components/ui/popover'
 import { openExternalUrl } from '@renderer/lib/open-external'
+import { ignoreHeldEnter } from '@renderer/lib/held-enter'
 import { findPotentialSecrets, type PotentialSecret } from '@renderer/lib/secret-detection'
 import { chipViews } from './chip-views'
 import { InlinePart } from '@shared/lib/user-message/inline-parts'
@@ -1201,10 +1202,13 @@ export function MarkdownComposerEditor({
             && !event.metaKey
             && !event.ctrlKey
             && !event.altKey
-          if (isUnmodifiedEnter && (activate || event.repeat)) {
+          if (isUnmodifiedEnter && activate) {
             event.preventDefault()
             const element = editorView.nodeDOM(selection.from)
-            if (activate && !event.repeat && element instanceof HTMLElement) activate(element)
+            if (!event.repeat && element instanceof HTMLElement) {
+              activate(element)
+              ignoreHeldEnter()
+            }
             return true
           }
           if (isUnmodifiedEnter && codeFenceCommand(

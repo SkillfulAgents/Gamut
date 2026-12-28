@@ -1,12 +1,18 @@
 import { describe, expect, it } from 'vitest'
-import { appendAttachedFiles } from './attached-files'
-import { appendDashboardCommentContext } from './dashboard-comment'
-import { appendDictationNote } from './dictation-note'
-import { parseUserMessageParts } from './user-message-parts'
+import { appendAttachedFiles } from '../utils/attached-files'
+import { appendDashboardCommentContext } from '../utils/dashboard-comment'
+import { appendDictationNote } from '../utils/dictation-note'
+import { readSend } from './read-send'
 
-describe('parseUserMessageParts', () => {
+/** What a send holds, without the forms of it that `UserMessage` presents. */
+function partsOf(raw: string) {
+  const { sender, mentions, silent, attachedFiles, mountedFolders, dashboardContext, text } = readSend(raw, true)
+  return { sender, mentions, silent, attachedFiles, mountedFolders, dashboardContext, text }
+}
+
+describe('readSend', () => {
   it('lifts a sender prefix', () => {
-    expect(parseUserMessageParts('\\[Dana]: hello')).toEqual({
+    expect(partsOf('\\[Dana]: hello')).toEqual({
       sender: 'Dana',
       mentions: [],
       silent: false,
@@ -18,7 +24,7 @@ describe('parseUserMessageParts', () => {
   })
 
   it('lifts attached files out of the text', () => {
-    expect(parseUserMessageParts(
+    expect(partsOf(
       'Hello\n\n[Attached files:]\n- /workspace/uploads/file.md',
     )).toEqual({
       sender: null,
@@ -32,7 +38,7 @@ describe('parseUserMessageParts', () => {
   })
 
   it('lifts mounted folders out of the text', () => {
-    expect(parseUserMessageParts(
+    expect(partsOf(
       'Hello\n\n[Mounted folders (read-write):]\n- /mounts/project (from /Users/joe/project)',
     )).toEqual({
       sender: null,
@@ -46,7 +52,7 @@ describe('parseUserMessageParts', () => {
   })
 
   it('leaves plain text untouched', () => {
-    expect(parseUserMessageParts('just a message')).toEqual({
+    expect(partsOf('just a message')).toEqual({
       sender: null,
       mentions: [],
       silent: false,
@@ -68,7 +74,7 @@ describe('parseUserMessageParts', () => {
       '- /workspace/uploads/file.md',
     ].join('\n')
 
-    expect(parseUserMessageParts(raw)).toEqual({
+    expect(partsOf(raw)).toEqual({
       sender: 'Dana',
       mentions: [],
       silent: false,
@@ -91,7 +97,7 @@ describe('parseUserMessageParts', () => {
       '(This message only notifies the teammates it tags. It is not a request to you, so do not act on it.)',
     ].join('\n')
 
-    expect(parseUserMessageParts(raw)).toEqual({
+    expect(partsOf(raw)).toEqual({
       sender: 'Dana',
       mentions: [{ kind: 'user', id: 'u_mike1', name: 'Mike Smith', email: 'mike@acme.com' }],
       silent: true,
@@ -113,7 +119,7 @@ describe('parseUserMessageParts', () => {
       '- @Mike Smith: teammate (user id u_mike1)',
     ].join('\n'))
 
-    expect(parseUserMessageParts(raw)).toEqual({
+    expect(partsOf(raw)).toEqual({
       sender: 'Dana',
       mentions: [{ kind: 'user', id: 'u_mike1', name: 'Mike Smith' }],
       silent: false,
@@ -130,7 +136,7 @@ describe('parseUserMessageParts', () => {
       ['/workspace/uploads/shot.png'],
     ))
 
-    expect(parseUserMessageParts(raw)).toEqual({
+    expect(partsOf(raw)).toEqual({
       sender: null,
       mentions: [],
       silent: false,

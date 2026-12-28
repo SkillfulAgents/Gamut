@@ -231,6 +231,16 @@ describe('useMessageComposer', () => {
     expect(result.current.message).toBe('spoken')
   })
 
+  it('keeps a dismissal while more is typed onto the key', () => {
+    const { result } = renderHook(() => useMessageComposer(defaultOptions()), { wrapper: createWrapper() })
+    const key = ['sk-', 'TestOnly0123456789ABCDEfGHIjklmnop'].join('')
+    act(() => result.current.setMessage(`Use ${key}`))
+    act(() => result.current.dismissPotentialSecret(result.current.potentialSecrets[0]))
+    act(() => result.current.setMessage(`Use ${key}x`))
+    act(() => result.current.setMessage(`Use ${key}`))
+    expect(result.current.potentialSecrets).toEqual([])
+  })
+
   it('detects, dismisses, and re-detects a potential secret after it is removed', () => {
     const opts = defaultOptions()
     const { result } = renderHook(() => useMessageComposer(opts), { wrapper: createWrapper() })

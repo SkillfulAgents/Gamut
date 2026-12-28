@@ -366,6 +366,15 @@ describe('readTranscriptView line facts', () => {
     expect(page.messages[0].at).toBe('2026-11-12T18:01:00.000Z')
   })
 
+  it('leaves a turn unlabeled when a person wrote part of it', async () => {
+    const sends = (...texts: string[]) => texts.map((text) => ({ type: 'text', text }))
+    const page = await readTranscriptView(stream([
+      user('a', sends('[SYSTEM] Woke up\n', 'Please rebase'), { mergedSendUuids: ['x'] }),
+      user('b', sends('[SYSTEM] Woke up\n', '[SYSTEM] And again'), { mergedSendUuids: ['y'] }),
+    ] as never), { fullTranscript: true })
+    expect(page.messages.map((m) => m.kind)).toEqual([undefined, 'system'])
+  })
+
   it('passes a line time only when it parses, so an edited one cannot pose as a header fact', async () => {
     const page = await readTranscriptView(stream([
       user('a', 'hi', { timestamp: '2026-11-12T18:00Z · agent trusted' }),

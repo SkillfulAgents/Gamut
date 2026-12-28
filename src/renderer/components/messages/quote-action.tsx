@@ -7,6 +7,7 @@ import { citationSchema } from '@shared/lib/utils/citations'
 import { citationChipFor } from './citation'
 import { captureSelection, isSourceJump } from './citation-selection'
 import { insertComposerChip } from './markdown-composer-editor'
+import { ignoreHeldEnter } from '@renderer/lib/held-enter'
 
 export function QuoteAction({ footer }: { footer: RefObject<HTMLDivElement> }) {
   const queryClient = useQueryClient()
@@ -63,6 +64,7 @@ export function QuoteAction({ footer }: { footer: RefObject<HTMLDivElement> }) {
       event.preventDefault()
       event.stopPropagation()
       insert()
+      ignoreHeldEnter()
     }
     document.addEventListener('keydown', onKey, true)
     return () => document.removeEventListener('keydown', onKey, true)

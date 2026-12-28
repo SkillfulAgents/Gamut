@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { DashboardSnapshot } from '@shared/lib/dashboard-inspect-schema'
-import { parseUserMessageParts } from '@shared/lib/utils/user-message-parts'
+import { UserMessage } from '@shared/lib/user-message'
 import { buildDashboardCommentMessage, dashboardRoute, type DashboardCommentInput } from './dashboard-comment-message'
 
 const NOW = 1_800_000_000_000
@@ -53,7 +53,7 @@ describe('dashboardRoute', () => {
 describe('buildDashboardCommentMessage', () => {
   it('leads with the comment, then the context, then the screenshot as an attachment', () => {
     const message = buildDashboardCommentMessage(input())
-    const parts = parseUserMessageParts(message)
+    const [parts] = UserMessage.fromAgentText(message).sends
 
     expect(parts.text).toBe('Make the bars blue')
     expect(parts.attachedFiles).toEqual(['/workspace/uploads/dashboard-comment-revenue.png'])
@@ -90,7 +90,7 @@ describe('buildDashboardCommentMessage', () => {
     const failed = buildDashboardCommentMessage(input({ screenshotPath: null, screenshotGap: 'failed', pin: { x: 1, y: 1 } }))
     expect(failed).toContain('- No screenshot (capturing the page failed)')
     expect(failed).not.toContain('magenta ring')
-    expect(parseUserMessageParts(failed).attachedFiles).toEqual([])
+    expect(UserMessage.fromAgentText(failed).sends[0].attachedFiles).toEqual([])
   })
 
   it('fences the console log past any backticks it holds, with times relative to the comment', () => {
@@ -138,6 +138,6 @@ describe('buildDashboardCommentMessage', () => {
   it('notes a dictated comment for the agent, outside what the bubble shows', () => {
     const message = buildDashboardCommentMessage(input({ dictated: true }))
     expect(message).toMatch(/\[Voice dictated:[^\n]*\]$/)
-    expect(parseUserMessageParts(message).text).toBe('Make the bars blue')
+    expect(UserMessage.fromAgentText(message).sends[0].text).toBe('Make the bars blue')
   })
 })

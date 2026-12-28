@@ -9,6 +9,7 @@ import { systemMessage } from './system'
 import { voiceModeNotice } from './voice-mode'
 import type { UserMessageKindSpec } from './types'
 import type { ApiMessage } from '@shared/lib/types/api'
+import { splitSends } from '@shared/lib/utils/message-content'
 
 export type { UserMessageKind, UserMessageKindSpec, UserMessageRenderProps } from './types'
 
@@ -43,20 +44,31 @@ export function classifyUserText(text: string): UserMessageKindSpec {
 }
 
 /**
- * Classify a transcript entry: host metadata first, then the text. `text`
+ * A turn the runtime merged from several sends is what a person wrote in it: a
+ * notice merged in with their message must not hide it or replace it.
+ */
+function classifySends(sends: readonly string[]): UserMessageKindSpec {
+  const kinds = sends.map(classifyUserText)
+  return kinds.find((spec) => !spec.hidden && (spec.chrome ?? 'bubble') === 'bubble')
+    ?? kinds.find((spec) => !spec.hidden)
+    ?? kinds[0]
+}
+
+/**
+ * Classify a transcript entry: host metadata first, then the text. `sends`
  * overrides the content text when the caller already peeled it (the bubble
  * classifies after lifting sender, files and folders). Non-user entries and
  * non-text content are plain.
  */
 export function classifyUserMessage(m: {
   type: string
-  content?: { text?: string } | string | null
+  content?: Partial<ApiMessage['content']> | string | null
   integration?: ApiMessage['integration']
-}, text?: string): UserMessageKindSpec {
+}, sends?: readonly string[]): UserMessageKindSpec {
   if (m.type !== 'user') return plainMessage
   const byMetadata = USER_MESSAGE_KINDS.find((spec) => spec.matchMessage?.(m))
   if (byMetadata) return byMetadata
-  if (text !== undefined) return classifyUserText(text)
+  if (sends) return classifySends(sends)
   if (typeof m.content !== 'object' || !m.content) return plainMessage
-  return classifyUserText(m.content.text ?? '')
+  return classifySends(splitSends({ ...m.content, text: m.content.text ?? '' }))
 }

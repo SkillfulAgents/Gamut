@@ -47,6 +47,23 @@ test('adjacent quotes fit the normal text line and leave the caret beside the la
   expect(spacing.after).toBeLessThanOrEqual(4)
 })
 
+test('holding the Enter that quotes inserts one quote and does not send it', async ({ page }) => {
+  test.setTimeout(60000)
+  const { input } = await openConversation(page, 'Quote held Enter ' + Date.now())
+  const sent = page.getByTestId('message-user')
+  const before = await sent.count()
+  await page.locator('[data-quote-source] p').first().selectText()
+  await expect(page.getByRole('button', { name: 'Quote Enter' })).toBeVisible()
+  // Every down after the first is a key repeat.
+  for (let i = 0; i < 4; i++) await page.keyboard.down('Enter')
+  await page.keyboard.up('Enter')
+  await expect(input.locator('[data-citation]')).toHaveCount(1)
+  await expect(sent).toHaveCount(before)
+  // A press of its own still sends.
+  await page.keyboard.press('Enter')
+  await expect(sent).toHaveCount(before + 1)
+})
+
 test('a quote survives the clipboard, a send and a reload, then selects its source', async ({ page, browserName }) => {
   test.setTimeout(60000)
   if (browserName === 'chromium') await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])

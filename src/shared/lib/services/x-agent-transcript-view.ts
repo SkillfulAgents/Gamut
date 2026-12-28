@@ -2,20 +2,13 @@ import type { JsonlMessageEntry, JsonlSystemEntry } from '@shared/lib/types/agen
 import { deliverFileInputSchema } from '@shared/lib/tools/deliver-file/schema'
 import { getDeliveredFileMetadata } from '@shared/lib/tools/deliver-file/definition'
 import { sanitizeUploadFilename } from '@shared/lib/utils/path-safety'
-import {
-  isTaskNotificationMessage,
-  isToolResultOnlyMessage,
-  parseCommandMessage,
-  transformMessages,
-} from '@shared/lib/utils/message-transform'
-import { isSystemMessageText } from '@shared/lib/utils/system-message'
+import { injectedEntryKind } from '@shared/lib/user-message/entry'
+import { messageTextContent, splitSends } from '@shared/lib/utils/message-content'
+import { transformMessages } from '@shared/lib/utils/message-transform'
 import { isSyntheticPlaceholderMessage } from '@shared/lib/utils/synthetic-message'
 import { parseSignInMethodRequestMessage } from '@shared/lib/utils/sign-in-method-request'
 import { integrationTimestamp } from '@shared/lib/agent-integrations/message-display-schema'
 import type { TranscriptLineKind, TranscriptMessage } from './x-agent-transcript-schema'
-
-// The CLI's stop marker; the renderer draws it bare, as no one's message.
-const INTERRUPT_PREFIX = '[Request interrupted by user'
 
 /** A view line with its transcript uuid, which senders join on. */
 export type TranscriptViewLine = TranscriptMessage & { id?: string }
@@ -128,20 +121,11 @@ const INTERNAL_STUB: TranscriptMessage = {
   content: 'tool calls + thinking',
 }
 
-/** A user-role line's kind, by the markers the app's chat hides it on. */
+/** A user-role line's kind. The sign-in form words its request itself, so to another agent it is a system line. */
 function lineKind(entry: JsonlMessageEntry): TranscriptLineKind | undefined {
-  if (isToolResultOnlyMessage(entry)) return 'tool_result'
-  if (isTaskNotificationMessage(entry)) return 'task_notification'
-  if (entry.isCompactSummary) return 'compact_summary'
-  if ('isMeta' in entry && entry.isMeta) return 'injected'
-  const content = entry.message.content
-  const text = typeof content === 'string'
-    ? content
-    : content.map((block) => (block.type === 'text' ? block.text : '')).join('')
-  if (isSystemMessageText(text) || parseSignInMethodRequestMessage(text)) return 'system'
-  if (text.startsWith(INTERRUPT_PREFIX)) return 'interrupt'
-  if (parseCommandMessage(text)?.type === 'command-output') return 'command_output'
-  return undefined
+  const content = messageTextContent(entry)
+  return injectedEntryKind(entry, content)
+    ?? (splitSends(content).every(parseSignInMethodRequestMessage) ? 'system' : undefined)
 }
 
 function lineFacts(entry: JsonlMessageEntry | JsonlSystemEntry): Omit<TranscriptViewLine, 'role' | 'content'> {

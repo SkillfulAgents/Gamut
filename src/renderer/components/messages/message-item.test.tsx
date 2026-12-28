@@ -198,6 +198,16 @@ describe('MessageItem', () => {
       expect(screen.getAllByTestId('user-mention')).toHaveLength(1)
     })
 
+    it('shows a message the runtime merged behind a voice-mode notice, without the notice', () => {
+      const notice = '[SYSTEM] The user left voice mode.\n'
+      const content = { text: notice + '\\[Dana]: Please ship it', sendOffsets: [notice.length] }
+      render(<MessageItem message={createUserMessage({ content })} />)
+      expect(screen.getByTestId('message-user')).toHaveTextContent('Please ship it')
+      expect(screen.getByTestId('message-user')).not.toHaveTextContent(/SYSTEM|\[Dana\]/)
+      expect(screen.getByTestId('message-meta')).toHaveTextContent('Dana')
+      expect(screen.queryByTestId('voice-mode-boundary')).toBeNull()
+    })
+
     it('draws each mention as a chip where its name stands, without the list the agent reads', () => {
       const text = appendMentions('Ask @Billing Agent, then ping @Mike Smith', [billing, mike])
       render(<MessageItem message={createUserMessage({ content: { text } })} agentSlug="support01x" />)

@@ -3,7 +3,7 @@ import type { DOMOutputSpec } from 'prosemirror-model'
 import type { QueryClient } from '@tanstack/react-query'
 import { CHIP_MARKER, type Chip, type ChipContext } from '@renderer/lib/chip-marker'
 import { UserMessage } from '@shared/lib/user-message'
-import { chipAt, draftPart, type DraftOptions } from '@shared/lib/user-message/draft'
+import { chipAt, draftPart } from '@shared/lib/user-message/draft'
 import { chipKinds } from '@shared/lib/user-message/registry'
 import { findPotentialSecrets } from '@renderer/lib/secret-detection'
 import { chipViews } from './chip-views'
@@ -104,6 +104,7 @@ export function isChipBacked(chip: Chip, context: ChipContext): boolean {
   return chipKinds.get(chip.kind)?.isBacked?.(chip, context) ?? true
 }
 
+/** What a draft says without its markers, and the keys that may be typed into it or held in the prose of a chip. */
 export function inspectComposerDraft(text: string) {
   const potentialSecrets = findPotentialSecrets(text)
   const plainText = UserMessage.fromDraft(text).present((excerpt, name, marker, start) => {
@@ -142,10 +143,6 @@ export async function checkBeforeSend(text: string, send: ChipSend): Promise<Chi
     if (!context) return null
   }
   return context
-}
-
-export function chipsToAgentText(text: string, context: ChipContext, options?: DraftOptions) {
-  return UserMessage.fromDraft(text, options).toAgentText(context)
 }
 
 export { escapeRegExp } from '@shared/lib/user-message/inline-parts'

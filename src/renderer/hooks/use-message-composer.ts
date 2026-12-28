@@ -112,11 +112,12 @@ export function useMessageComposer(options: UseMessageComposerOptions) {
   // and pasting/typing it again is treated as a fresh safety signal.
   useEffect(() => {
     setDismissedSecretValues((current) => {
-      const next = new Set([...current].filter((value) => detected.some(candidate => candidate.value === value)))
+      // A key in a quote is only found through its chip: the marker holds it encoded.
+      const next = new Set([...current].filter((value) => message.includes(value) || detected.some(candidate => candidate.value === value)))
       if (next.size === current.size) return current
       return next
     })
-  }, [detected])
+  }, [message, detected])
 
   const potentialSecrets = useMemo(
     () => detected.filter((candidate) => !dismissedSecretValues.has(candidate.value)),

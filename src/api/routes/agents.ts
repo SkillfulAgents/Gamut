@@ -1444,7 +1444,7 @@ async function generateAndUpdateSessionNameAsync(
   firstMessage: string,
   agentName: string
 ): Promise<void> {
-  const message = UserMessage.fromAgentText(firstMessage).titleText
+  const message = UserMessage.fromAgentText(firstMessage).requestText
   let sessionName: string | null = null
   // The E2E mock avoids all real provider calls — but this host-direct SDK
   // call bypassed it, so every test session made a doomed HTTPS round trip
