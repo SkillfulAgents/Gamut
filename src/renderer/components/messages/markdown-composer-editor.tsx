@@ -19,7 +19,7 @@ import {
   defaultMarkdownSerializer,
   schema as commonmarkSchema,
 } from 'prosemirror-markdown'
-import { DOMParser as ProseMirrorDOMParser, DOMSerializer, Fragment, Schema, Slice, type MarkType, type Node as ProseMirrorNode, type NodeSpec, type ResolvedPos } from 'prosemirror-model'
+import { DOMSerializer, Fragment, Schema, Slice, type MarkType, type Node as ProseMirrorNode, type NodeSpec, type ResolvedPos } from 'prosemirror-model'
 import {
   liftListItem,
   sinkListItem,
@@ -33,7 +33,8 @@ import { Popover, PopoverAnchor, PopoverContent } from '@renderer/components/ui/
 import { openExternalUrl } from '@renderer/lib/open-external'
 import { findPotentialSecrets, type PotentialSecret } from '@renderer/lib/secret-detection'
 import { chipViews } from './chip-views'
-import { chipKinds } from '@shared/lib/user-message/registry'
+import { InlinePart } from '@shared/lib/user-message/inline-parts'
+import { copyComposerChips, restoreClipboardChips } from './message-clipboard'
 import { CHIP_MARKER, formatChipMarker, type Chip } from '@renderer/lib/chip-marker'
 import {
   COMPOSER_CHIP_TRIGGERS,
@@ -479,9 +480,7 @@ const plainPasteNodes = new Set(['doc', 'paragraph', 'text', 'hard_break', 'soft
  * headings...). Code editors put unstyled HTML beside Markdown source, and
  * that source should still be read as Markdown from text/plain.
  */
-function htmlHasRichFormatting(html: string): boolean {
-  const body = new window.DOMParser().parseFromString(html, 'text/html').body
-  const slice = ProseMirrorDOMParser.fromSchema(markdownSchema).parseSlice(body)
+function hasRichFormatting(slice: Slice): boolean {
   let rich = false
   slice.content.descendants((node) => {
     if (node.isText ? node.marks.length > 0 : !plainPasteNodes.has(node.type.name)) rich = true
@@ -819,6 +818,25 @@ function buildComposerDecorations(
   return DecorationSet.create(doc, decorations)
 }
 
+function copyOrCut(view: EditorView, event: ClipboardEvent) {
+  const { selection } = view.state
+  if (!event.clipboardData || selection.empty) return false
+  const slice = selection.content()
+  let hasChip = false
+  slice.content.descendants(node => {
+    if (node.type === markdownSchema.nodes.chip) hasChip = true
+    return !hasChip
+  })
+  if (!hasChip) return false
+  const { dom, text } = view.serializeForClipboard(slice)
+  copyComposerChips(event.clipboardData, dom, text)
+  event.preventDefault()
+  if (event.type === 'cut' && view.editable) {
+    view.dispatch(view.state.tr.deleteSelection().scrollIntoView().setMeta('uiEvent', 'cut'))
+  }
+  return true
+}
+
 function chipActivation(node: ProseMirrorNode | null) {
   return node?.type === markdownSchema.nodes.chip ? chipViews.get(chipOf(node).kind)?.activate : undefined
 }
@@ -1086,15 +1104,16 @@ export function MarkdownComposerEditor({
 
     // ProseMirror says whether a paste is plain (Cmd+Shift+V) only to its text hooks, which run before handlePaste.
     let plainPaste = false
+    let pasteData: DataTransfer | null = null
     const view = new EditorView(hostRef.current, {
       state,
       nodeViews: { chip: chipView },
       clipboardTextSerializer: slice => slice.content.textBetween(0, slice.content.size, '\n\n', node => {
         if (node.type === markdownSchema.nodes.chip) {
           const chip = chipOf(node)
-          return chipKinds.get(chip.kind)?.clipboardText?.(chip) ?? formatChipMarker(chip)
+          return new InlinePart(chip).clipboardText
         }
-        return node.type.spec.leafText?.(node) ?? ''
+        return node.type.name.endsWith('_break') ? '\n' : node.type.spec.leafText?.(node) ?? ''
       }),
       decorations: ({ doc, selection }) => {
         if (selection.empty) return null
@@ -1121,6 +1140,13 @@ export function MarkdownComposerEditor({
         class: managedClassNameRef.current,
       },
       handleDOMEvents: {
+        copy: copyOrCut,
+        cut: copyOrCut,
+        paste: (_, event) => {
+          // ProseMirror next calls transformPastedHTML without the native event.
+          pasteData = event.clipboardData
+          return false
+        },
         mousedown: () => typeof document.elementFromPoint !== 'function',
         blur: () => {
           setPick(null)
@@ -1221,6 +1247,7 @@ export function MarkdownComposerEditor({
         if (link) setLinkCard({ href: link.getAttribute('href')!, anchor: { current: link } })
         return false
       },
+      transformPastedHTML: html => restoreClipboardChips(html, pasteData),
       transformPastedText: (text, plain) => {
         plainPaste = plain
         return text
@@ -1230,7 +1257,8 @@ export function MarkdownComposerEditor({
         plainPaste = false
         return false
       },
-      handlePaste: (editorView, event) => {
+      handlePaste: (editorView, event, slice) => {
+        pasteData = null
         const plain = plainPaste
         plainPaste = false
         const hasFiles = Array.from(event.clipboardData?.items ?? [])
@@ -1257,7 +1285,7 @@ export function MarkdownComposerEditor({
         // Copying rendered content (a chat message, a web page) puts its formatting
         // only in text/html; ProseMirror's own paste reads that through the schema.
         const html = event.clipboardData?.getData('text/html')
-        if (html && htmlHasRichFormatting(html)) return false
+        if (html && (hasRichFormatting(slice) || html.includes('data-gamut-chip'))) return false
         event.preventDefault()
         editorView.dispatch(
           editorView.state.tr

@@ -11,7 +11,7 @@ export function SlashCommandBubble({ text, renderMarkdown }: UserMessageRenderPr
   const args = spaceIndex === -1 ? '' : text.slice(spaceIndex + 1)
   return (
     <div className="flex flex-wrap items-baseline gap-x-1.5 text-sm">
-      <span className="font-mono font-medium">{name}</span>
+      <span data-clipboard-prefix="" className="font-mono font-medium">{name}</span>
       {args && <div className="min-w-0 opacity-80">{renderMarkdown(args)}</div>}
     </div>
   )

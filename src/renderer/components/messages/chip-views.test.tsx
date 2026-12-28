@@ -4,6 +4,7 @@ import { expect, it, vi } from 'vitest'
 import { UserMessage } from '@shared/lib/user-message'
 import type { ChipKind } from '@shared/lib/user-message/chip-kind'
 import { formatChipMarker } from '@shared/lib/user-message/chip-marker'
+import { serializeMessageCopy } from './message-clipboard'
 import { AgentMarkdown } from './agent-markdown'
 import { inspectComposerDraft, type ComposerChipKind } from './composer-chips'
 import { MarkdownComposerEditor, setMarkdownComposerSelection } from './markdown-composer-editor'
@@ -47,7 +48,7 @@ vi.mock('./chip-views', async importOriginal => {
   const note: ComposerChipKind = {
     render: chip => ['span', { 'data-chip-content': '' }, chip.label],
     Content: ({ chip }) => <span>Draft {chip.label}</span>,
-    Sent: ({ chip }) => <mark>{chip.label}</mark>,
+    Sent: ({ chip }) => <mark data-chip={formatChipMarker(chip)}>{chip.label}</mark>,
     activate: element => element.setAttribute('data-activated', 'yes'),
   }
   return { chipViews: new Map(chipViews).set('note', note) }
@@ -66,6 +67,10 @@ it('round trips a new chip alongside another block and renders its label literal
   const { container } = render(<AgentMarkdown mode="settled" text="**Check {note}**" inlineParts={message.sends[0].inline} />)
   expect(container.querySelector('strong mark')).toHaveTextContent('*Monday*')
   expect(container.querySelector('em')).toBeNull()
+  expect(serializeMessageCopy(container, null)).toMatchObject({
+    text: 'Check Note: *Monday*',
+    markers: [marker],
+  })
 })
 
 it('selects and activates the new chip, copies readable text and flags keys anywhere in its label', () => {

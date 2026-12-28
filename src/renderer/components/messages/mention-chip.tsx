@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
 import { Bot } from 'lucide-react'
 import type { ApiAgent } from '@shared/lib/types/api'
-import { agentForSlug, type Chip } from '@renderer/lib/chip-marker'
+import { agentForSlug, formatChipMarker, type Chip } from '@renderer/lib/chip-marker'
 import { useAgents } from '@renderer/hooks/use-agents'
 import { useAgentMembers } from '@renderer/hooks/use-agent-members'
 import { AgentAvatar } from '@renderer/components/agents/agent-avatar/agent-avatar'
@@ -52,11 +52,14 @@ export function AgentMentionIcon({ chip, context }: { chip: Chip; context: ChipC
 /** A mention in a sent message: the same chip the composer drew. A teammate's is just their name. */
 export function MentionChip({ chip, agentSlug }: { chip: Chip; agentSlug?: string }) {
   const { agents } = useMentionDirectory(agentSlug)
+  const agent = chip.kind === 'agent' ? agentForSlug(agents, chip.referent) : undefined
+  // The transcript uses a display slug, the editor and access checks use the id.
+  const marker = formatChipMarker(agent ? { ...chip, referent: agent.slug } : chip)
   return (
-    <span className={MENTION_CHIP_CLASS} data-testid={`${chip.kind}-mention`}>
+    <span data-chip={marker} className={MENTION_CHIP_CLASS} data-testid={`${chip.kind}-mention`}>
       {chip.kind === 'agent' && (
         <span data-chip-icon="">
-          <AgentIcon agent={agentForSlug(agents, chip.referent)} />
+          <AgentIcon agent={agent} />
         </span>
       )}
       <span><span className={MENTION_AT_CLASS}>@</span>{chip.label}</span>

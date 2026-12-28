@@ -8,6 +8,10 @@ export class InlinePart {
     return chipKinds.get(this.chip.kind)!.presentationString(this.chip)
   }
 
+  get clipboardText() {
+    return chipKinds.get(this.chip.kind)!.clipboardText?.(this.chip) ?? this.presentationString
+  }
+
   toDraft(agentId: (slug: string) => string) {
     const kind = chipKinds.get(this.chip.kind)!
     return kind.toDraft?.(this.chip, agentId) ?? formatChipMarker(this.chip)
