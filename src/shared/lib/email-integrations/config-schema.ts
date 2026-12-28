@@ -25,6 +25,8 @@ export const emailAgentSetupSchema = z.strictObject({ localPart: z.unknown(), di
 export const emailIntegrationConfigSchema = emailSetupSchema.safeExtend({
   mailboxId: z.string().uuid(),
   address: z.string().email(),
+  /** Whether the agent's automatic answer copies everyone on the email it answers, or goes to its sender alone. */
+  replyAll: z.boolean().default(true),
 })
 /** A Standard Webhooks secret the gateway accepts: `whsec_` and 24–64 base64-encoded bytes. */
 export const emailWebhookSecretSchema = z.string().regex(/^whsec_[A-Za-z0-9+/]{32,88}={0,2}$/)
@@ -43,6 +45,7 @@ export const emailConfigPatchSchema = z.object({
   displayName: emailSetupSchema.shape.displayName.optional(),
   accessLevel: emailAccessSchema.optional(),
   allowedDomains: z.array(domain).max(EMAIL_ALLOWED_DOMAINS_MAX).optional(),
+  replyAll: z.boolean().optional(),
 }).strict()
 
 const authentication = z.object({ spf: z.string().optional(), dkim: z.string().optional(), dmarc: z.string().optional() }).nullable().optional()

@@ -7,7 +7,8 @@ import { createAgentIntegration, getAgentIntegration, updateAgentIntegration, Du
 import { emailConfigSchema, emailMessageSchema, emailSetupSchema, type EmailConfig, type EmailMessage, type EmailSend } from './config-schema'
 import { listAgentIntegrationInventory } from '../agent-integrations/inventory'
 import { platformEmailProvider } from './provider'
-import { agentUserEmails, inboundAllowed, recipientAllowed, wasContacted } from './policy'
+import { agentUserEmails, inboundAllowed, isAgentInbox, recipientAllowed, wasContacted } from './policy'
+import { EmailGatewayError } from './gateway-client'
 import { EmailAgentIntegration, emailDefinition } from './email-agent-integration'
 
 import { toPublicAgentIntegration } from '../agent-integrations/serialization'
@@ -93,6 +94,10 @@ describe('email access levels', () => {
       expect(recipientAllowed(internal, address, members)).toBe(false)
       expect(inboundAllowed(internal, message({ from: address }), new Set([address]), true)).toBe(false)
     }
+  })
+  it('knows an agent inbox of any organization from a person at a look-alike domain', () => {
+    for (const address of ['other@company.ongamut.so', 'Agent@Elsewhere.ongamut.so']) expect(isAgentInbox(config, address)).toBe(true)
+    for (const address of ['person@company.com', 'person@ongamut.so', 'person@notongamut.so', 'person@company.ongamut.so.evil.net']) expect(isAgentInbox(config, address)).toBe(false)
   })
   it('anyone admits unverified senders but never autoresponders', () => {
     const open = { ...config, accessLevel: 'anyone' as const }
@@ -322,7 +327,7 @@ describe('email lifecycle and delivery', () => {
   })
   it('never serializes Platform identity or credentials to the renderer', () => {
     const view = toPublicAgentIntegration(record as Awaited<ReturnType<typeof getAgentIntegration>> & {})
-    expect(view.settings).toMatchObject({ address: config.address, accessLevel: 'agent-users-and-replies' })
+    expect(view.settings).toMatchObject({ address: config.address, accessLevel: 'agent-users-and-replies', replyAll: true })
     expect(JSON.stringify(view)).not.toContain('member-1')
     expect(view).not.toHaveProperty('config')
   })
@@ -389,6 +394,65 @@ describe('email response composition', () => {
     })
     await expect(connector.deliver(context(), { type: 'turn-completed', event: {} })).rejects.toThrow('no longer allowed')
     expect(connector.submitted).toHaveLength(0)
+  })
+})
+
+describe('who an automatic reply goes to', () => {
+  const context = () => ({ integration: record, externalId: 'thread-1', sessionId: 'session-1', replyTarget: { messageId: connector.incoming.id } })
+  async function answer() {
+    await connector.deliver(context(), { type: 'runtime', event: { type: 'stream_delta', text: 'Done.' } })
+    await connector.deliver(context(), { type: 'turn-completed', event: {} })
+  }
+  const suppressed = new EmailGatewayError(403, 'Recipient is suppressed')
+
+  it('copies everyone on the email it answers, never Bcc or its own address', async () => {
+    connector.incoming = message({ to: [config.address, 'Second <SECOND@company.com>'], cc: ['colleague@company.com', 'owner@company.com', 'second@company.com'], bcc: ['hidden@company.com'] })
+    await answer()
+    expect(connector.submitted).toHaveLength(1)
+    expect(connector.submitted[0]).toMatchObject({ to: ['owner@company.com'], cc: ['second@company.com', 'colleague@company.com'], bcc: [], replyAll: false })
+  })
+  it('goes to the sender alone once the owner turns reply-all off, even on a live connection', async () => {
+    connector.incoming = message({ cc: ['colleague@company.com'] })
+    await updateAgentIntegration(record.id, { config: { replyAll: false } })
+    await answer()
+    expect(connector.submitted[0]).toMatchObject({ to: ['owner@company.com'], cc: [] })
+  })
+  it('leaves out people the access level excludes instead of failing', async () => {
+    connector.incoming = message({ cc: ['colleague@company.com', 'outsider@example.net', 'not an address'] })
+    await updateAgentIntegration(record.id, { config: { accessLevel: 'allowed-domains', allowedDomains: ['company.com'] } })
+    await answer()
+    expect(connector.submitted[0]).toMatchObject({ to: ['owner@company.com'], cc: ['colleague@company.com'] })
+  })
+  it('leaves out other agents, which would answer it in turn', async () => {
+    connector.incoming = message({ cc: ['other-agent@company.ongamut.so', 'agent@elsewhere.ongamut.so', 'colleague@company.com'] })
+    await answer()
+    expect(connector.submitted[0].cc).toEqual(['colleague@company.com'])
+  })
+  it('stays within the gateway’s recipient limit on a crowded thread', async () => {
+    connector.incoming = message({ cc: Array.from({ length: 30 }, (_, n) => `person${n}@company.com`) })
+    await answer()
+    expect(connector.submitted[0].to).toEqual(['owner@company.com'])
+    expect(connector.submitted[0].cc).toHaveLength(19)
+  })
+  it('still answers the sender when the gateway refuses someone it copies', async () => {
+    connector.incoming = message({ cc: ['bounced@company.com'] })
+    const submit = vi.spyOn(connector, 'submit').mockRejectedValueOnce(suppressed)
+    await answer()
+    expect(submit.mock.calls.map(([input]) => [input.to, input.cc])).toEqual([[['owner@company.com'], ['bounced@company.com']], [['owner@company.com'], []]])
+  })
+  it('reports any other failure, or a refused sender, without a second send', async () => {
+    const submit = vi.spyOn(connector, 'submit').mockRejectedValueOnce(suppressed)
+    await expect(answer()).rejects.toThrow('suppressed')
+    connector.incoming = message({ cc: ['colleague@company.com'] })
+    submit.mockRejectedValueOnce(new EmailGatewayError(503, 'Email gateway is unavailable. Please retry.'))
+    await expect(answer()).rejects.toThrow('unavailable')
+    expect(submit).toHaveBeenCalledTimes(2)
+  })
+  it('sends questions, approvals and the app’s own notices to the sender alone', async () => {
+    connector.incoming = message({ cc: ['colleague@company.com'] })
+    for (const request of [question, approval]) await connector.deliver(context(), { type: 'request-opened', request })
+    await connector.deliver(context(), { type: 'message', text: 'I could not deliver your message.' })
+    expect(connector.submitted.map(({ to, cc }) => ({ to, cc }))).toEqual(Array(3).fill({ to: ['owner@company.com'], cc: [] }))
   })
 })
 

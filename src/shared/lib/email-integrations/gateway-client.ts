@@ -8,6 +8,10 @@ import type { AgentIntegrationRecord } from '../agent-integrations/types'
 export class EmailGatewayError extends Error {
   constructor(readonly status: number, message: string) { super(message); this.name = 'EmailGatewayError' }
 }
+/** The gateway refuses a whole send when one recipient's mail has bounced before, without naming which. */
+export function isRecipientSuppressed(error: unknown): boolean {
+  return error instanceof EmailGatewayError && error.status === 403 && error.message === 'Recipient is suppressed'
+}
 /** The bearer `ownerUserId`'s gateway calls carry, from one settings read. */
 export async function emailBearer(ownerUserId: string | null): Promise<string> {
   const settings = await getSettings()

@@ -34,7 +34,15 @@ Webhooks set themselves up, so existing installations switch on their next conne
 
 A mail thread has one persistent agent session, without chat-style idle rotation. Gateway thread redirects are resolved against existing shared session mappings, retaining an inbound route when the canonical thread has no session. If both threads already have histories, subsequent messages follow the canonical thread; existing transcripts are not merged.
 
-Inbound attachments are fetched through the authorized gateway into the agent workspace. At turn completion, the configured summarizer model composes a complete plain-text email from all assistant text blocks and a bounded email-chain window. This preserves an answer that precedes a monitor acknowledgment. It can suppress monitor-only or already-sent follow-ups. Thinking and tool results are excluded. A malformed or unavailable model response is reported through the integration error path; it never falls back to sending the last monitor acknowledgment. `deliver_file` adds attachments to that response. The gateway handles sender names, MIME, quoting and RFC threading. Automatic replies target the sender/Reply-To; explicit reply-all adds checked To/Cc, never inherited Bcc.
+Inbound attachments are fetched through the authorized gateway into the agent workspace. At turn completion, the configured summarizer model composes a complete plain-text email from all assistant text blocks and a bounded email-chain window. This preserves an answer that precedes a monitor acknowledgment. It can suppress monitor-only or already-sent follow-ups. Thinking and tool results are excluded. A malformed or unavailable model response is reported through the integration error path; it never falls back to sending the last monitor acknowledgment. `deliver_file` adds attachments to that response. The gateway handles sender names, MIME, quoting and RFC threading.
+
+An automatic reply goes to the sender/Reply-To and copies everyone else on the answered email's To and Cc, never inherited Bcc. The owner can turn this off with **Reply all** on the integration's page (`replyAll` in the config, on when absent), and it then goes to the sender alone. Someone it would only copy never stops the answer:
+
+- A person the access policy excludes is left out, and so is anyone past the gateway's 20 recipients.
+- Other agents' inboxes (any subdomain of the gateway's mail root) are left out. The gateway does not mark agent mail as automated, so two agents copying each other would answer each other forever.
+- The gateway refuses a whole send if any recipient's mail has bounced before, without naming which. The answer is then sent to the sender alone.
+
+Under `agent-users-and-replies`, a person copied this way counts as contacted, so their own reply in that thread is admitted. Question and approval emails, and the app's own notices such as a failed delivery, always go to the sender alone. An explicit `reply_all` from the agent's tool is stricter: one disallowed recipient refuses the send, so the agent learns of it.
 
 For proactive sends, `list_agent_integrations` advertises `send_email`, `list_users`, and `list_channels`; `send_chat_message` accepts:
 

@@ -91,6 +91,18 @@ it('keeps the address fixed across renames and protects policy changes', async (
   expect(stored).toMatchObject({ mailboxId: mailbox.id, address: mailbox.address, displayName: 'Renamed Agent' })
   expect(state.calls.at(-1)?.body).toEqual({ name: 'Renamed Agent' })
 })
+it('lets only the owner change reply-all, which starts on, without touching the mailbox', async () => {
+  const created = await (await request('agent-a', 'POST', { provider: 'platform-email', config })).json()
+  expect(created.settings.replyAll).toBe(true)
+  const calls = state.calls.length
+  state.role = 'user'
+  expect((await request(created.id, 'PATCH', { config: { replyAll: false } })).status).toBe(403)
+  state.role = 'owner'
+  expect((await request(created.id, 'PATCH', { config: { replyAll: 'no' } })).status).toBe(400)
+  expect((await request(created.id, 'PATCH', { config: { replyAll: false } })).status).toBe(200)
+  expect(JSON.parse((await getAgentIntegration(created.id))!.config)).toMatchObject({ replyAll: false, accessLevel: 'agent-users-and-replies', address: mailbox.address })
+  expect(state.calls).toHaveLength(calls)
+})
 it('disables the gateway mailbox before deleting its local binding', async () => {
   const created = await (await request('agent-a', 'POST', { provider: 'platform-email', config })).json()
   expect((await request(created.id, 'DELETE')).status).toBe(204)
