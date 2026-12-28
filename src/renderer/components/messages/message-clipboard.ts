@@ -128,8 +128,10 @@ export function selectedMessageRange(bubble: HTMLElement) {
 }
 
 /** Work on the already rendered Markdown. This keeps per-send references and
- * emphasis without copying buttons, avatars, internal URLs or styling. */
-export function serializeMessageCopy(bubble: HTMLElement, range: Range | null) {
+ * emphasis without copying buttons, avatars, internal URLs or styling.
+ * `source` is the plain text of a whole message: its Markdown, which keeps the
+ * list numbers, fences and links that the rendered text has no words for. */
+export function serializeMessageCopy(bubble: HTMLElement, range: Range | null, source?: string) {
   if (!bubble.querySelector('[data-chip],strong,em,del')) return null
   if (range && !bubble.contains(range.commonAncestorContainer)) return null
   const root = document.createElement('div')
@@ -179,7 +181,7 @@ export function serializeMessageCopy(bubble: HTMLElement, range: Range | null) {
       }
     }
   }
-  const copy = prepareCopy(root)
+  const copy = prepareCopy(root, range ? undefined : source)
   return copy.text ? copy : null
 }
 

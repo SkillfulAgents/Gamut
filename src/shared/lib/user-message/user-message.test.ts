@@ -61,6 +61,11 @@ describe('UserMessage', () => {
     expect(message.attachments).toEqual(attachedFiles)
   })
 
+  it('keeps the Markdown but no internal names on the clipboard', () => {
+    const message = UserMessage.fromAgentText(UserMessage.fromDraft('1. **ask** [[user:id5|Sam]]\n2. use [[secret:SERVICE_TOKEN|Service]]').toAgentText({}))
+    expect(message.clipboardString).toBe('1. **ask** @Sam\n2. use [Saved key]')
+  })
+
   it('scopes mentions and notify-only state to their own sends', () => {
     const first = UserMessage.fromDraft('[[user:id1|Alex]]', { silent: true }).toAgentText({}) + '\n'
     const second = UserMessage.fromDraft('ask [[user:id2|Alex]]').toAgentText({})

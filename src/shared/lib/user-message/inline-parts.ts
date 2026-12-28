@@ -48,9 +48,9 @@ export class InlineParts {
     return parts
   }
 
-  present(text: string) {
+  present(text: string, show = (part: InlinePart) => part.presentationString) {
     if (this.empty) return text
-    return this.split(text).map(part => typeof part === 'string' ? part : part.presentationString).join('')
+    return this.split(text).map(part => typeof part === 'string' ? part : show(part)).join('')
   }
 
   toDraft(text: string, agentId: (slug: string) => string) {

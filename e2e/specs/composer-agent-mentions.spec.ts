@@ -109,7 +109,8 @@ test.describe('composer agent mentions', () => {
     await page.getByRole('menuitem', { name: 'Copy', exact: true }).click()
     if (browserName === 'chromium') {
       const text = await page.evaluate(() => navigator.clipboard.readText())
-      expect(text).toBe('Ask @' + billing.name + ' for Q3 today.')
+      // Plain-text editors get the Markdown, readable names and all.
+      expect(text).toBe('Ask **@' + billing.name + ' for Q3** today.')
       const html = await page.evaluate(async () => (await (await navigator.clipboard.read())[0].getType('text/html')).text())
       expect(html).not.toContain(billing.slug)
       expect(html).not.toContain('[[agent:')

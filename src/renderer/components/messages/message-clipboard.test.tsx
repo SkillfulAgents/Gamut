@@ -86,6 +86,25 @@ describe('message clipboard', () => {
     expect(bubble.querySelector('[data-chip]')).toBeTruthy()
   })
 
+  it('gives plain-text editors the Markdown of a whole message, and a selection as it reads', () => {
+    const bubble = document.createElement('div')
+    bubble.innerHTML = '<ol><li><strong>Ask <span data-chip="[[user:p1|Sam]]">@Sam</span></strong></li><li>ship</li></ol>'
+    document.body.append(bubble)
+    const source = '1. **Ask @Sam**\n2. ship'
+    try {
+      expect(serializeMessageCopy(bubble, null, source)).toEqual({
+        text: source,
+        html: '<ol><li><strong>Ask <span data-gamut-chip="0">@Sam</span></strong></li><li>ship</li></ol>',
+        markers: ['[[user:p1|Sam]]'],
+      })
+      const range = document.createRange()
+      range.selectNodeContents(bubble.querySelector('strong')!)
+      expect(serializeMessageCopy(bubble, range, source)?.text).toBe('Ask @Sam')
+    } finally {
+      bubble.remove()
+    }
+  })
+
   it('falls back to readable text when the browser blocks custom copy', async () => {
     const writeText = vi.fn()
     vi.stubGlobal('navigator', { clipboard: { writeText } })

@@ -51,6 +51,11 @@ export class UserMessage {
     return this.authored.map(send => send.inline.present(send.text)).filter(Boolean).join('\n')
   }
 
+  /** The Markdown for the clipboard, where a chip must not name anything internal. */
+  get clipboardString() {
+    return this.authored.map(send => send.inline.present(send.text, part => part.clipboardText)).filter(Boolean).join('\n')
+  }
+
   /** For a model that names or continues the conversation: who asked for what,
    * with the paths of the files sent along, and nothing meant for the agent only. */
   get requestText() {
