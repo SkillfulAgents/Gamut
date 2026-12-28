@@ -118,7 +118,8 @@ export function copyComposerChips(data: DataTransfer, dom: HTMLElement, text: st
   write(data, prepareCopy(dom, text))
 }
 
-const formatting = 'p,br,strong,b,em,i,s,del,code,pre,a,h1,h2,h3,h4,h5,h6,ul,ol,li,blockquote,table,thead,tbody,tr,td,th,hr'
+const richFormatting = 'strong,b,em,i,s,del,code,pre,a,h1,h2,h3,h4,h5,h6,ul,ol,li,blockquote,table,thead,tbody,tr,td,th,hr'
+const formatting = 'p,br,' + richFormatting
 
 export function selectedMessageRange(bubble: HTMLElement) {
   const selection = window.getSelection()
@@ -132,7 +133,7 @@ export function selectedMessageRange(bubble: HTMLElement) {
  * `source` is the plain text of a whole message: its Markdown, which keeps the
  * list numbers, fences and links that the rendered text has no words for. */
 export function serializeMessageCopy(bubble: HTMLElement, range: Range | null, source?: string) {
-  if (!bubble.querySelector('[data-chip],strong,em,del')) return null
+  if (!bubble.querySelector('[data-chip],' + richFormatting)) return null
   if (range && !bubble.contains(range.commonAncestorContainer)) return null
   const root = document.createElement('div')
   if (range) {

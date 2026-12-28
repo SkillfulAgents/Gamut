@@ -237,6 +237,9 @@ describe('useMessageComposer', () => {
     act(() => result.current.setMessage(`Use ${key}`))
     act(() => result.current.dismissPotentialSecret(result.current.potentialSecrets[0]))
     act(() => result.current.setMessage(`Use ${key}x`))
+    expect(result.current.potentialSecrets).toEqual([])
+    act(() => result.current.setMessage('Use ' + key + 'x and ' + key + 'y'))
+    expect(result.current.potentialSecrets.map(candidate => candidate.value)).toEqual([key + 'y'])
     act(() => result.current.setMessage(`Use ${key}`))
     expect(result.current.potentialSecrets).toEqual([])
   })
@@ -260,7 +263,7 @@ describe('useMessageComposer', () => {
   it('dismisses decoded keys individually and replaces only the complete matching chip when secured', () => {
     const { result } = renderHook(() => useMessageComposer(defaultOptions()), { wrapper: createWrapper() })
     const key = ['sk-', 'TestOnly0123456789ABCDE+fGHIjklmnop'].join('')
-    const second = ['sk-', 'SecondTestOnly0123456789ABCdefGHI'].join('')
+    const second = key + 'more'
     const text = 'Examples ' + key + ' and [[secret:ENV|' + second + ']]'
     const source = { agentSlug: 'piper', sessionId: 's', messageId: 'm' }
     const marker = formatChipMarker(citationChipFor(captureExcerpt(source, text, 0, text.length)))

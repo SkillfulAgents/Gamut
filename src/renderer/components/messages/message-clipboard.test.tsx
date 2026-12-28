@@ -86,6 +86,17 @@ describe('message clipboard', () => {
     expect(bubble.querySelector('[data-chip]')).toBeTruthy()
   })
 
+  it('copies a linked list as both rich HTML and Markdown without needing a chip or emphasis', () => {
+    const bubble = document.createElement('div')
+    bubble.innerHTML = '<ol start="3"><li><a class="link" href="https://example.com/guide">Guide</a></li><li>Ship</li></ol>'
+    const source = '3. [Guide](https://example.com/guide)\n4. Ship'
+    expect(serializeMessageCopy(bubble, null, source)).toEqual({
+      text: source,
+      html: '<ol start="3"><li><a href="https://example.com/guide">Guide</a></li><li>Ship</li></ol>',
+      markers: [],
+    })
+  })
+
   it('gives plain-text editors the Markdown of a whole message, and a selection as it reads', () => {
     const bubble = document.createElement('div')
     bubble.innerHTML = '<ol><li><strong>Ask <span data-chip="[[user:p1|Sam]]">@Sam</span></strong></li><li>ship</li></ol>'

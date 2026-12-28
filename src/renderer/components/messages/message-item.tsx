@@ -13,7 +13,7 @@ import { parseTaskNotifications } from '@shared/lib/utils/task-notifications'
 import { MessageContextMenu } from './message-context-menu'
 import { MessageErrorBoundary } from './message-error-boundary'
 import { UserMessage } from '@shared/lib/user-message'
-import { classifyUserMessage, classifyUserText } from './user-message-kinds'
+import { classifyUserText, matchUserMessage } from './user-message-kinds'
 import { SentAttachmentChip } from './sent-attachment-chip'
 import { AttachedImages } from './attached-images'
 import { isPreviewableImage } from '@renderer/lib/file-types'
@@ -251,7 +251,9 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
   // are classified on the peeled text so a mirrored "\[sender]: /cmd" still
   // draws as a command. They get the default body back as a callback so
   // whatever they don't decorate renders as usual.
-  const userKind = isUser ? classifyUserMessage(message, user?.sends.map(send => send.text)) : null
+  const userMatch = user && matchUserMessage(message, user.sends.map(send => send.text))
+  const userKind = userMatch?.spec
+  const customText = userMatch?.text ?? text
   // An integration card names its own author and may carry only files.
   const isIntegrationMessage = userKind?.kind === 'integration'
   const CustomUserRender = userKind?.Render
@@ -342,8 +344,8 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
 
   // System notice rows own the whole row: no avatar column,
   // no bubble width, drawn edge to edge like a compact boundary.
-  if (CustomUserRender && userKind?.chrome === 'row' && hasText) {
-    return <CustomUserRender text={text} message={message} renderMarkdown={renderMarkdown} />
+  if (CustomUserRender && userKind?.chrome === 'row' && customText) {
+    return <CustomUserRender text={customText} message={message} renderMarkdown={renderMarkdown} />
   }
 
   // Skip rendering the text bubble for:
@@ -405,7 +407,7 @@ function MessageItemComponent({ message, isStreaming, agentSlug, sessionId, isSe
 
         {/* Bare kinds (e.g. the interrupt marker) own the row: no bubble, no context menu */}
         {showMessageBubble && bareUserRender && (
-          <CustomUserRender text={text} message={message} renderMarkdown={renderMarkdown} />
+          <CustomUserRender text={customText} message={message} renderMarkdown={renderMarkdown} />
         )}
 
         {/* The bubble and what was sent with it, with the sender's avatar beside
