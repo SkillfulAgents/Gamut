@@ -14,6 +14,7 @@ import { applySessionActivityStatus, patchSessionInCaches, removeSessionFromCach
 import type { ApiSession } from '@shared/lib/types/api'
 import type { RuntimeOptions } from '@shared/lib/container/runtime-options'
 import type { SessionDashboardDispatch } from '@shared/lib/dashboard-dispatch-schema'
+import type { SessionDashboardComment } from '@shared/lib/dashboard-work/schema'
 import { TODOS_QUERY_KEY } from './todos-query-key'
 
 // Re-export for convenience
@@ -208,6 +209,8 @@ export function useCreateSession(options: {
       name?: string
       // Provenance for sessions confirmed via a dashboard's dispatch dialog.
       dashboardDispatch?: SessionDashboardDispatch
+      // Where the dashboard comment that starts the session points.
+      dashboardComment?: SessionDashboardComment
       // The launcher's computer-use toggle: the session may use any app without asking.
       computerUse?: boolean
       // Analytics-only: distinguishes auto-started sessions (template onboarding,
@@ -230,6 +233,7 @@ export function useCreateSession(options: {
           ...(data.model ? { model: data.model } : {}),
           ...(data.llmProviderId !== undefined ? { llmProviderId: data.llmProviderId } : {}),
           ...(data.dashboardDispatch ? { dashboardDispatch: data.dashboardDispatch } : {}),
+          ...(data.dashboardComment ? { dashboardComment: data.dashboardComment } : {}),
           ...(data.computerUse ? { computerUse: true } : {}),
         }),
       })

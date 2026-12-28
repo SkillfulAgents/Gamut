@@ -7,6 +7,7 @@ import { uploadFileChunked } from '@renderer/lib/upload'
 import type { DashboardSnapshot } from '@shared/lib/dashboard-inspect-schema'
 import { buildDashboardCommentMessage, type CommentPin, type ScreenshotGap } from './dashboard-comment-message'
 import { inspectDashboard } from './dashboard-frame'
+import { anchorAt } from '../pointing/anchor'
 import { captureDashboardFrame, prepareScreenshot } from './dashboard-screenshot'
 
 export type DashboardCommentState =
@@ -117,7 +118,8 @@ export function useDashboardComment({ frameRef, agentSlug, routeAgentSlug, agent
     const rect = frame?.getBoundingClientRect()
     const size = { width: rect?.width ?? 0, height: rect?.height ?? 0 }
     const { pin } = current
-    const sent = await inspectDashboard(frame, pin ? { x: (pin.x / 100) * size.width, y: (pin.y / 100) * size.height } : undefined)
+    const point = pin ? { x: (pin.x / 100) * size.width, y: (pin.y / 100) * size.height } : undefined
+    const sent = await inspectDashboard(frame, point)
 
     let screenshotPath: string | null = null
     let screenshotGap = current.screenshotGap
@@ -148,7 +150,15 @@ export function useDashboardComment({ frameRef, agentSlug, routeAgentSlug, agent
     })
 
     try {
-      const session = await createSession.mutateAsync({ agentSlug, message, surface: 'dashboard_comment' })
+      // Where the comment points goes with it, so the dashboard shows the
+      // agent at that element while the session works.
+      const anchor = point ? anchorAt(sent, point) : null
+      const session = await createSession.mutateAsync({
+        agentSlug,
+        message,
+        surface: 'dashboard_comment',
+        ...(anchor ? { dashboardComment: { dashboardSlug: dashboard.slug, anchor } } : {}),
+      })
       toast.success(`Sent to ${agentName}`, {
         description: 'It’s working on your comment in a new session.',
         action: {

@@ -35,3 +35,15 @@ export const getDashboardLogsDef: ToolDefinition = {
   displayName: 'Dashboard Logs',
   getSummary: (input) => (input as DashboardSlugInput).slug ?? null,
 }
+
+export interface MarkDashboardChangeInput {
+  dashboard?: string
+  selector?: string
+  note?: string
+}
+
+/** The agent's line about what it changed: the same words the dashboard shows beside the outline. */
+export const markDashboardChangeDef: ToolDefinition = {
+  displayName: 'Mark Dashboard Change',
+  getSummary: (input) => (input as MarkDashboardChangeInput).note ?? null,
+}

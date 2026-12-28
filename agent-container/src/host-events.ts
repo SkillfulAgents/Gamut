@@ -41,6 +41,21 @@ export async function notifyDashboardStatusChanged(
 }
 
 /**
+ * The agent marked the element of a dashboard it changed
+ * (`tools/mark-dashboard-change.ts`). The host keeps the mark on the session's
+ * work and tells open dashboards. Unlike the hints above this one is the
+ * record itself, so the tool tells the agent when it was not taken.
+ */
+export async function notifyDashboardChangeMarked(mark: {
+  dashboardSlug: string
+  sessionId: string
+  selector: string
+  note: string
+}): Promise<boolean> {
+  return postHostEvent('dashboard-change-marked', mark)
+}
+
+/**
  * A widget refresh finished (successfully or not) and snapshot.json was
  * rewritten. Sent for every refresh, including agent-initiated ones the host
  * never asked for, so open Home surfaces reload the snapshot.

@@ -12,14 +12,15 @@ import { captureException } from '@shared/lib/error-reporting'
 import { getSettings } from '@shared/lib/config/settings'
 import { syncAgentIdentityFromWorkspace } from '@shared/lib/services/agent-service'
 import { logAuditEvent } from '@shared/lib/services/audit-log-service'
+import { dashboardChangeMarkedEventSchema, dashboardSlugSchema } from '@shared/lib/dashboard-work/schema'
+import { markDashboardChange, publishDashboardWorkChanged } from '@shared/lib/dashboard-work/service'
 
 const agentBootstrap = new Hono()
-const DASHBOARD_SLUG_REGEX = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/
 const DashboardScreenshotReadySchema = z.object({
-  dashboardSlug: z.string().regex(DASHBOARD_SLUG_REGEX),
+  dashboardSlug: dashboardSlugSchema,
 })
 const DashboardStatusChangedSchema = z.object({
-  dashboardSlug: z.string().regex(DASHBOARD_SLUG_REGEX),
+  dashboardSlug: dashboardSlugSchema,
   // Terminal startup transitions only — intermediate states stay poll-only.
   status: z.enum(['running', 'crashed']),
 })
@@ -122,6 +123,39 @@ agentBootstrap.post('/:agentSlug/events/widget-snapshot-ready', async (c) => {
     agentSlug,
     ...parsed.data,
   })
+  return c.body(null, 204)
+})
+
+// The agent marked the element of a dashboard it changed (mark_dashboard_change).
+// The mark goes on the calling session's work on that dashboard; open
+// dashboards read again and outline the element. 409 tells the tool the mark was not taken.
+// The session id is the container's word, so it is checked against what the host knows is running.
+agentBootstrap.post('/:agentSlug/events/dashboard-change-marked', async (c) => {
+  const agentSlug = c.req.param('agentSlug')
+  const token = c.req.header('Authorization')?.replace('Bearer ', '')
+  if (!token) return c.json({ error: 'Unauthorized' }, 401)
+  const callerSlug = await validateProxyToken(token)
+  if (!callerSlug) return c.json({ error: 'Unauthorized' }, 401)
+  if (callerSlug !== agentSlug) return c.json({ error: 'Token does not match agent' }, 403)
+
+  const parsed = dashboardChangeMarkedEventSchema.safeParse(await c.req.json().catch(() => null))
+  if (!parsed.success) return c.json({ error: 'Invalid dashboard change mark' }, 400)
+
+  const { dashboardSlug, sessionId, selector, note } = parsed.data
+  try {
+    // The tool runs inside a turn, so the session it names is at work now. An
+    // id the container made up, or another session's that has ended, is neither:
+    // without this, such a mark would add a row or reopen one that is closed.
+    if (!(await (await agents.require(agentSlug)).sessions.live(sessionId)).isActive) {
+      return c.json({ error: 'This session is not at work' }, 409)
+    }
+    await markDashboardChange({ agentSlug, dashboardSlug, sessionId, selector, note })
+  } catch (error) {
+    // The note is the agent's words about a customer's dashboard: ids only.
+    captureException(error, { tags: { service: 'dashboard-work', operation: 'mark' }, extra: { agentId: agentSlug, dashboardSlug } })
+    return c.json({ error: 'Failed to record the mark' }, 500)
+  }
+  publishDashboardWorkChanged({ agentSlug, dashboardSlug })
   return c.body(null, 204)
 })
 

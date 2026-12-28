@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { DashboardSnapshot } from '@shared/lib/dashboard-inspect-schema'
 import { parseUserMessageParts } from '@shared/lib/utils/user-message-parts'
-import { buildDashboardCommentMessage, dashboardRoute, type DashboardCommentInput } from './dashboard-comment-message'
+import { dashboardRoute } from '@shared/lib/dashboard-inspect-schema'
+import { buildDashboardCommentMessage, type DashboardCommentInput } from './dashboard-comment-message'
 
 const NOW = 1_800_000_000_000
 
@@ -40,13 +41,21 @@ function input(overrides: Partial<DashboardCommentInput> = {}): DashboardComment
 
 describe('dashboardRoute', () => {
   it('gives the route past the dashboard mount', () => {
-    expect(dashboardRoute('http://h/api/agents/a/artifacts/d/settings?tab=2#x', '/api/agents/a/artifacts/d/')).toBe('/settings?tab=2#x')
-    expect(dashboardRoute('http://h/api/agents/a/artifacts/d', '/api/agents/a/artifacts/d/')).toBe('/')
+    expect(dashboardRoute('http://h/api/agents/a/artifacts/d/settings?tab=2#x')).toBe('/settings?tab=2#x')
+    expect(dashboardRoute('http://h/api/agents/a/artifacts/d')).toBe('/')
+    expect(dashboardRoute('http://h/api/agents/a/artifacts/d/')).toBe('/')
   })
 
-  it('keeps a URL off the mount whole', () => {
-    expect(dashboardRoute('https://elsewhere.test/page', '/api/agents/a/artifacts/d/')).toBe('/page')
-    expect(dashboardRoute('not a url')).toBe('not a url')
+  // What comes before the mount can be one viewer's pass for the frame, and a route is stored and shown to others.
+  it('never carries what comes before the mount', () => {
+    expect(dashboardRoute('http://h/api/d/PASSTOKEN123/api/agents/a/artifacts/d/reports?range=30d#top')).toBe('/reports?range=30d#top')
+    expect(dashboardRoute('http://h/api/d/PASSTOKEN123/api/agents/a/artifacts/d')).toBe('/')
+  })
+
+  it('is the root for a URL under no dashboard mount, and never the URL itself', () => {
+    expect(dashboardRoute('https://elsewhere.test/page?x=1')).toBe('/?x=1')
+    expect(dashboardRoute('http://h/api/d/PASSTOKEN123/somewhere')).toBe('/')
+    expect(dashboardRoute('not a url')).toBe('/')
   })
 })
 
@@ -61,6 +70,8 @@ describe('buildDashboardCommentMessage', () => {
     expect(parts.dashboardContext).toContain('- Page: `/#/regions?q=3`')
     expect(parts.dashboardContext).toContain('- Viewport: 1000×600 CSS px, dark theme')
     expect(parts.dashboardContext).toContain('Not pinned to a spot')
+    // No element to start from, and still asked to mark what it changes.
+    expect(parts.dashboardContext).toContain('call it with dashboard "revenue", the CSS selector of the element you changed, and one line')
     expect(parts.dashboardContext).toContain('Screenshot of what they saw (before the comment overlay): /workspace/uploads/dashboard-comment-revenue.png')
     expect(parts.dashboardContext).toContain('They are not watching this conversation')
   })

@@ -3,6 +3,7 @@ import { agents } from '@shared/lib/agent-actor'
 import { db } from '@shared/lib/db'
 import { inList } from '@shared/lib/db/bound-parameters'
 import { messageAuthor } from '@shared/lib/db/schema'
+import { deleteDashboardWorkBySessionIds } from '@shared/lib/dashboard-work/service'
 import { dropSessionGrants } from '@shared/lib/proxy/session-grants'
 import { deleteNotificationsBySessionIds } from './notification-service'
 import { cancelPendingWakeForSession } from './scheduled-task-service'
@@ -53,6 +54,8 @@ export async function deleteSessionRecords(agentSlug: string, sessionIds: string
   // A mark left behind would be an unreachable row: nothing lists the
   // session any more, so nothing could ever clear it.
   await deleteSessionUnreadMarks(agentSlug, sessionIds)
+  // What one of them was doing on a dashboard: where it worked, with the agent's mark.
+  await deleteDashboardWorkBySessionIds(agentSlug, sessionIds)
   // A Todo board item started in one goes back to Drafts (or, if finished, keeps its place).
   await unlinkTodosFromSessions(agentSlug, sessionIds)
   // The waits they held: nobody is left to tell.

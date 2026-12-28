@@ -8,6 +8,8 @@ import { LLM_CONNECTIONS_CHANGED_EVENT } from '@shared/lib/llm-provider/connecti
 import { invalidateModelCatalog } from '@renderer/lib/model-catalog-query'
 import { resolveRouteAgentId } from '@renderer/hooks/use-agents'
 import type { ApiAgent } from '@shared/lib/types/api'
+import { DASHBOARD_WORK_CHANGED_EVENT } from '@shared/lib/dashboard-work/schema'
+import { invalidateDashboardWork } from '@renderer/components/dashboards/pointing/use-dashboard-work'
 /**
  * Global Notification Handler
  *
@@ -674,6 +676,15 @@ export function GlobalNotificationHandler() {
                 refreshing: false,
                 lastError: typeof data.error === 'string' ? data.error : 'Refresh failed',
               })
+            }
+            break
+          }
+
+          case DASHBOARD_WORK_CHANGED_EVENT: {
+            // What is pinned to a dashboard changed (work on it started or
+            // ended, or the agent marked what it changed): open views read again.
+            if (typeof data.agentSlug === 'string' && typeof data.dashboardSlug === 'string') {
+              invalidateDashboardWork(queryClient, data.agentSlug, data.dashboardSlug)
             }
             break
           }
