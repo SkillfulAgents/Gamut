@@ -9,6 +9,8 @@ export interface References {
 
 export interface SendContext extends ChipContext {
   silent?: boolean
+  /** The session the draft is sent into, absent for a new session. */
+  sessionId?: string
   /** Includes attachment paths and any suffix. Read lazily when reserving tokens. */
   authoredText: () => string
 }
