@@ -2,8 +2,6 @@ import { appendCitations, citationSchema, parseCitations, type Citation } from '
 import type { ChipKind } from './chip-kind'
 import { agentForSlug, type Chip } from './chip-marker'
 
-export const quoteText = (text: string) => '“' + text + '”'
-
 export function citationChipFor(quote: Citation): Chip {
   const { text, ...source } = citationSchema.parse(quote)
   return { kind: 'citation', referent: encodeURIComponent(JSON.stringify(source)), label: text }
@@ -18,12 +16,9 @@ export function readCitation(chip: Chip): Citation | null {
   }
 }
 
-const quotedLabel = (chip: Chip) => quoteText(chip.label)
-
 export const citationKind: ChipKind = {
   accepts: chip => !!readCitation(chip),
-  presentationString: quotedLabel,
-  clipboardText: quotedLabel,
+  presentationString: chip => '“' + chip.label + '”',
   literal: { name: 'quote', text: chip => chip.label },
   format: {
     read(text, refs) {

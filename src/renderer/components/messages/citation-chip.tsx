@@ -6,7 +6,7 @@ import { ArrowUpRight, Check, Copy, Quote } from 'lucide-react'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { formatChipMarker, type Chip } from '@renderer/lib/chip-marker'
 import type { Citation } from '@shared/lib/utils/citations'
-import { quoteText } from '@shared/lib/user-message/citation'
+import { copyChip } from './message-clipboard'
 import { citationChipFor, readCitation } from './citation'
 import type { ComposerChipKind } from './composer-chips'
 import { excerptContext } from './citation-selection'
@@ -19,14 +19,8 @@ declare module '@tanstack/history' {
 }
 
 async function copyCitation(quote: Citation) {
-  const span = document.createElement('span')
-  span.dataset.chip = formatChipMarker(citationChipFor(quote))
-  span.textContent = quoteText(quote.text)
   try {
-    await navigator.clipboard.write([new ClipboardItem({
-      'text/html': new Blob([span.outerHTML], { type: 'text/html' }),
-      'text/plain': new Blob([span.textContent], { type: 'text/plain' }),
-    })])
+    await copyChip(citationChipFor(quote))
     return true
   } catch (error) {
     console.error('Failed to copy quote', error)

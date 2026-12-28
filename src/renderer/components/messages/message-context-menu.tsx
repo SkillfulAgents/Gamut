@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Copy, ExternalLink, Square, Trash2, Volume2 } from 'lucide-react'
 import {
   ContextMenu,
@@ -8,6 +8,8 @@ import {
   ContextMenuTrigger,
 } from '@renderer/components/ui/context-menu'
 import { openExternalUrl } from '@renderer/lib/open-external'
+import { copyTextToClipboard } from '@renderer/lib/clipboard'
+import { copyMessage, copyMessageSelection, serializeMessageCopy } from './message-clipboard'
 
 interface MessageContextMenuProps {
   text: string
@@ -25,12 +27,15 @@ function webLinkAt(target: EventTarget | null): string | null {
 }
 
 export function MessageContextMenu({ text, children, onRemove, readAloud }: MessageContextMenuProps) {
+  const trigger = useRef<HTMLSpanElement>(null)
   const [linkHref, setLinkHref] = useState<string | null>(null)
 
   const handleCopy = async () => {
     try {
-      const selection = window.getSelection()?.toString()
-      await navigator.clipboard.writeText(selection || text)
+      const selection = window.getSelection()
+      const copy = trigger.current && serializeMessageCopy(trigger.current, selection)
+      if (copy) await copyMessage(copy)
+      else await copyTextToClipboard(selection?.toString() || text)
     } catch (error) {
       console.error('Failed to copy message:', error)
     }
@@ -38,7 +43,12 @@ export function MessageContextMenu({ text, children, onRemove, readAloud }: Mess
 
   return (
     <ContextMenu>
-      <ContextMenuTrigger asChild onContextMenu={(event) => setLinkHref(webLinkAt(event.target))}>
+      <ContextMenuTrigger
+        ref={trigger}
+        asChild
+        onCopy={copyMessageSelection}
+        onContextMenu={(event) => setLinkHref(webLinkAt(event.target))}
+      >
         {children}
       </ContextMenuTrigger>
       <ContextMenuContent>

@@ -4,7 +4,7 @@ import { appendDashboardCommentContext } from '../utils/dashboard-comment'
 import { appendDictationNote } from '../utils/dictation-note'
 import type { ChipKind } from './chip-kind'
 import { chipFormats, chipKinds } from './registry'
-import { CHIP_MARKER, chipFromMatch, type Chip, type ChipContext } from './chip-marker'
+import { CHIP_MARKER, CHIP_MARKER_STICKY, chipFromMatch, type Chip, type ChipContext } from './chip-marker'
 
 export interface DraftOptions {
   silent?: boolean
@@ -21,6 +21,14 @@ export function draftPart(match: readonly string[]) {
   if (!chip) return null
   const kind = chipKinds.get(chip.kind)
   return kind?.accepts(chip) ? { chip, kind } : null
+}
+
+/** The registered chip whose marker starts at `pos`, and the marker's length. */
+export function chipAt(text: string, pos = 0): { chip: Chip; length: number } | null {
+  CHIP_MARKER_STICKY.lastIndex = pos
+  const match = CHIP_MARKER_STICKY.exec(text)
+  const chip = match && draftPart(match)?.chip
+  return chip ? { chip, length: match[0].length } : null
 }
 
 function withNotes(text: string, { dictated, computerUse }: DraftOptions) {

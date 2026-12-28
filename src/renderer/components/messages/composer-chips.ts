@@ -1,9 +1,9 @@
 import type { ComponentType, ForwardRefExoticComponent, ReactNode, RefAttributes } from 'react'
 import type { DOMOutputSpec } from 'prosemirror-model'
 import type { QueryClient } from '@tanstack/react-query'
-import { CHIP_MARKER, CHIP_MARKER_STICKY, type Chip, type ChipContext } from '@renderer/lib/chip-marker'
+import { CHIP_MARKER, type Chip, type ChipContext } from '@renderer/lib/chip-marker'
 import { UserMessage } from '@shared/lib/user-message'
-import { draftPart, type DraftOptions } from '@shared/lib/user-message/draft'
+import { chipAt, draftPart, type DraftOptions } from '@shared/lib/user-message/draft'
 import { chipKinds } from '@shared/lib/user-message/registry'
 import { findPotentialSecrets } from '@renderer/lib/secret-detection'
 import { chipViews } from './chip-views'
@@ -41,6 +41,7 @@ export interface ChipSend {
 
 // Editor behavior lives here. The shared draft kind owns its message format.
 export interface ComposerChipKind {
+  /** Stamp the root with data-chip={formatChipMarker(chip)} for selection and menu copy. */
   Sent: ComponentType<{ chip: Chip; agentSlug?: string }>
   /** Most chips become plain text in code and link labels. */
   renderInCodeAndLinks?: boolean
@@ -97,13 +98,7 @@ export function registeredChip(match: readonly string[]): Chip | null {
   return draftPart(match)?.chip ?? null
 }
 
-/** The registered chip whose marker starts at `pos`, and the marker's length. */
-export function chipAt(text: string, pos = 0): { chip: Chip; length: number } | null {
-  CHIP_MARKER_STICKY.lastIndex = pos
-  const match = CHIP_MARKER_STICKY.exec(text)
-  const chip = match && registeredChip(match)
-  return chip ? { chip, length: match[0].length } : null
-}
+export { chipAt }
 
 export function isChipBacked(chip: Chip, context: ChipContext): boolean {
   return chipKinds.get(chip.kind)?.isBacked?.(chip, context) ?? true

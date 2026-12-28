@@ -1,4 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
+import { appendMentions } from '../../src/shared/lib/utils/mentions'
+import { createSession, gotoAgentSession } from '../helpers/agents'
 import { AppPage } from '../pages/app.page'
 import { mockRecorder } from '../helpers/mock-recorder'
 
@@ -90,6 +92,53 @@ test.describe('composer agent mentions', () => {
     await expect(page.getByTestId('mention-access-dialog')).toHaveCount(0)
     await recorder.waitFor((candidate) => candidate.type === 'sendMessage' && candidate.agentSlug === support.slug
       && !!candidate.content?.startsWith(`Thank @Billing ${tag} for me`))
+  })
+
+  test('the clipboard preserves a formatted mention through menu copy, cut and selection copy', async ({ page, browserName }) => {
+    if (browserName === 'chromium') await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
+    const message = appendMentions('Ask **@' + billing.name + ' for Q3** today.', [
+      { kind: 'agent', name: billing.name, slug: billing.displaySlug },
+    ])
+    const session = await createSession(page.request, support, message)
+    await gotoAgentSession(page, support, session)
+    const bubble = page.getByTestId('message-user').getByTestId('agent-mention')
+    await expect(bubble).toBeVisible()
+    await expect(page.getByTestId('message-assistant')).toBeVisible()
+    const editor = page.getByTestId('message-input')
+    await bubble.click({ button: 'right' })
+    await page.getByRole('menuitem', { name: 'Copy', exact: true }).click()
+    if (browserName === 'chromium') {
+      const text = await page.evaluate(() => navigator.clipboard.readText())
+      expect(text).toBe('Ask @' + billing.name + ' for Q3 today.')
+      const html = await page.evaluate(async () => (await (await navigator.clipboard.read())[0].getType('text/html')).text())
+      expect(html).not.toContain(billing.slug)
+      expect(html).not.toContain('[[agent:')
+    }
+    await editor.click()
+    await page.keyboard.press('ControlOrMeta+v')
+    const chip = editor.locator('strong').getByTestId('agent-mention')
+    await expect(chip).toContainText('@' + billing.name)
+    await expect(editor.locator('[data-chip]')).toHaveAttribute('data-chip', '[[agent:' + billing.slug + '|' + encodeURIComponent(billing.name) + ']]')
+    await editor.press('ControlOrMeta+a')
+    await editor.press('ControlOrMeta+x')
+    await expect(editor).toHaveText('')
+    await editor.press('ControlOrMeta+v')
+    await expect(chip).toBeVisible()
+    await editor.press('ControlOrMeta+a')
+    await editor.press('Backspace')
+
+    await bubble.evaluate(el => {
+      const range = document.createRange()
+      range.selectNodeContents(el.closest('strong')!)
+      const selection = window.getSelection()!
+      selection.removeAllRanges()
+      selection.addRange(range)
+    })
+    await page.keyboard.press('ControlOrMeta+c')
+    await editor.click()
+    await page.keyboard.press('ControlOrMeta+v')
+    await expect(chip).toBeVisible()
+    await expect(editor).toHaveText('@' + billing.name + ' for Q3')
   })
 
   test('keeps the draft when the access prompt is cancelled', async ({ page }) => {

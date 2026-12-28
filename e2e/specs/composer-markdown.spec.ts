@@ -96,6 +96,7 @@ test.describe('composer Markdown blocks', () => {
     await input.click()
     await input.pressSequentially('see docs')
     for (let i = 0; i < 'docs'.length; i++) await input.press('Shift+ArrowLeft')
+    await expect.poll(() => page.evaluate(() => window.getSelection()?.toString())).toBe('docs')
     await input.evaluate((element) => {
       const clipboardData = new DataTransfer()
       clipboardData.setData('text/plain', 'https://example.com/docs')
@@ -113,7 +114,9 @@ test.describe('composer Markdown blocks', () => {
     await page.keyboard.press('Escape')
     await expect(page.getByRole('button', { name: 'https://example.com/docs' })).toBeHidden()
 
-    await input.press('End')
+    // Click past the link to append text. End scrolls on macOS and a
+    // second click at the same position selects the link as a double-click.
+    await input.click({ position: { x: 120, y: 8 } })
     await input.pressSequentially(' and [guide](https://example.com/guide)')
     await expect(input.locator('a[href="https://example.com/guide"]')).toHaveText('guide')
     await input.locator('a[href="https://example.com/docs"]').click()

@@ -27,7 +27,7 @@ export interface ChipKind {
   format: ChipFormat
   accepts: (chip: Chip) => boolean
   presentationString: (chip: Chip) => string
-  /** Defaults to preserving the full marker on the clipboard and on recovery. */
+  /** Readable clipboard label, defaulting to the chip's presentation string. */
   clipboardText?: (chip: Chip) => string
   toDraft?: (chip: Chip, agentId: (slug: string) => string) => string
   /** A chip holding user-visible prose must be checked for keys, even when truncated. */
