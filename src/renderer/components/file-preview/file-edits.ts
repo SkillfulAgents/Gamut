@@ -23,7 +23,7 @@ export const sameText = (a: string, b: string) => a.replace(/\n$/, '') === b.rep
 
 /** Fold the text the preview just showed into the tab's edits. */
 export function reconcileEdits(prev: FileEdits | undefined, text: string): FileEdits {
-  if (!prev) return { now: text, before: null, show: false, fresh: false }
+  if (!prev) return savedEdits(text)
   if (sameText(text, prev.now)) return prev
   // The first change since your message starts a new highlight. Later ones grow it.
   if (prev.fresh || prev.before === null) return { now: text, before: prev.now, show: true, fresh: false }
@@ -34,4 +34,8 @@ export function reconcileEdits(prev: FileEdits | undefined, text: string): FileE
 export function visibleBefore(edits: FileEdits | undefined): string | null {
   if (!edits || edits.before === null || sameText(edits.before, edits.now) || edits.now.trim() === '') return null
   return Math.max(edits.before.length, edits.now.length) > MAX_HIGHLIGHT_CHARS ? null : edits.before
+}
+
+export function savedEdits(text: string): FileEdits {
+  return { now: text, before: null, show: false, fresh: false }
 }

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { reconcileEdits, visibleBefore, type FileEdits } from './file-edits'
+import { savedEdits, reconcileEdits, visibleBefore, type FileEdits } from './file-edits'
 
 const fold = (texts: string[], start?: FileEdits) => texts.reduce<FileEdits | undefined>((edits, text) => reconcileEdits(edits, text), start)
 
@@ -39,4 +39,10 @@ describe('visibleBefore', () => {
     expect(visibleBefore({ now: 'x'.repeat(500_001), before: 'a', show: true, fresh: false })).toBeNull()
     expect(visibleBefore(undefined)).toBeNull()
   })
+})
+
+it('ends the highlight on save and starts the next diff at the saved text', () => {
+  const saved = savedEdits('mine')
+  expect(visibleBefore(saved)).toBeNull()
+  expect(visibleBefore(reconcileEdits(saved, 'theirs'))).toBe('mine')
 })

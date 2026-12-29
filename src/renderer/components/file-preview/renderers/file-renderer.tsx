@@ -1,6 +1,7 @@
 import { Suspense, useEffect, type ReactNode, type RefObject } from 'react'
 import { AlertCircle, Loader2 } from 'lucide-react'
-import { useFilePreview } from '@renderer/context/file-preview-context'
+import { useFilePreview, type FileTab } from '@renderer/context/file-preview-context'
+import { parseUserTags } from '@shared/lib/utils/mentions'
 import { MarkdownRenderer } from './markdown-renderer'
 import { TextRenderer } from './text-renderer'
 import { CsvRenderer } from './csv-renderer'
@@ -13,6 +14,7 @@ import { fileLoadErrorText, fileLoadErrorTone, useFileContent, type FileContent 
 import { previewKind } from '@renderer/lib/file-types'
 import { lazyWithReload } from '@renderer/lib/lazy-with-reload'
 
+const MarkdownEditor = lazyWithReload(() => import('./markdown-editor'))
 const XlsxRenderer = lazyWithReload(() => import('./xlsx-renderer').then(m => ({ default: m.XlsxRenderer })))
 const PdfRenderer = lazyWithReload(() => import('./pdf-renderer').then(m => ({ default: m.PdfRenderer })))
 const DocxRenderer = lazyWithReload(() => import('./docx-renderer').then(m => ({ default: m.DocxRenderer })))
@@ -39,18 +41,23 @@ function LoadedText({ url, filePath, agentSlug, children }: {
   url: string
   filePath: string
   agentSlug: string
-  children: (data: FileContent, isPlaceholderData: boolean) => ReactNode
+  children: (data: FileContent, isPlaceholderData: boolean, draft?: FileTab['draft']) => ReactNode
 }) {
   const { data, isPlaceholderData, error } = useFileContent(url)
-  const { editsFor, recordShownText } = useFilePreview()
+  const { editsFor, recordShownText, openTabs } = useFilePreview()
+  const tab = openTabs?.find(t => t.kind === 'file' && t.filePath === filePath && t.agentSlug === agentSlug)
+  const draft = tab?.kind === 'file' ? tab.draft : undefined
   // A file that fails to load after showing text (deleted, say) reads as emptied, which hides its highlight.
-  const emptied = error !== null && editsFor(filePath, agentSlug) !== undefined
+  const emptied = !draft?.dirty && error !== null && editsFor(filePath, agentSlug) !== undefined
   useEffect(() => {
     if (emptied) recordShownText(filePath, agentSlug, '')
   }, [emptied, filePath, agentSlug, recordShownText])
+  if (draft?.dirty) {
+    return children({ text: draft.text, etag: draft.etag, editable: true, truncated: false }, false, draft)
+  }
   if (error) return <FileLoadError error={error} />
   if (!data) return LAZY_FALLBACK
-  return children(data, isPlaceholderData)
+  return children(data, isPlaceholderData, draft?.etag === data.etag ? draft : undefined)
 }
 
 interface FileRendererProps {
@@ -76,7 +83,18 @@ export function FileRenderer({
     case 'markdown':
       return (
         <LoadedText key={filePath} url={fileUrl} filePath={filePath} agentSlug={agentSlug}>
-          {(data, isPlaceholderData) => <MarkdownRenderer data={data} isPlaceholderData={isPlaceholderData} filePath={filePath} agentSlug={agentSlug} />}
+          {(data, isPlaceholderData, draft) => {
+            const props = { data, isPlaceholderData, filePath, agentSlug }
+            const reader = <MarkdownRenderer {...props} />
+            if (!agentSlug || isPlaceholderData || !data.editable || !data.etag || data.truncated
+              || data.text.includes('\uFFFD') || parseUserTags(data.text).mentions.length) return reader
+            return (
+              <Suspense fallback={reader}>
+                <MarkdownEditor key={`${fileUrl}:${draft?.initialTag ?? data.etag}`}
+                  {...props} url={fileUrl} etag={data.etag} existing={draft} />
+              </Suspense>
+            )
+          }}
         </LoadedText>
       )
 

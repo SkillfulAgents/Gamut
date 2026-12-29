@@ -104,6 +104,7 @@ export function FolderEntryContextMenu({
     removeFilePath,
     renameDirectoryPath,
     removeDirectoryPath,
+    finishDrafts,
   } = useFilePreview()
   const { canAdminAgent } = useUser()
   const queryClient = useQueryClient()
@@ -209,6 +210,7 @@ export function FolderEntryContextMenu({
     if (!isValidFileName(trimmedName) || trimmedName === entry.name) return
     setIsRenaming(true)
     try {
+      if (!await finishDrafts(entry.path, folder.agentSlug)) return
       const response = await apiFetch(
         `/api/agents/${encodeURIComponent(folder.agentSlug)}/folders/${entryKind}`,
         {
@@ -252,6 +254,7 @@ export function FolderEntryContextMenu({
   const handleDelete = async () => {
     setIsDeleting(true)
     try {
+      if (!await finishDrafts(entry.path, folder.agentSlug)) return
       const response = await apiFetch(
         `/api/agents/${encodeURIComponent(folder.agentSlug)}/folders/${entryKind}`,
         {
@@ -367,7 +370,7 @@ export function FolderEntryContextMenu({
                 autoFocus
               />
               <DialogFooter className="mt-4">
-                <Button type="button" variant="outline" onClick={() => setRenameOpen(false)}>
+                <Button type="button" variant="outline" disabled={isRenaming} onClick={() => setRenameOpen(false)}>
                   Cancel
                 </Button>
                 <Button

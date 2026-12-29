@@ -69,6 +69,7 @@ const FORWARDED_REQUEST_HEADERS = [
   'cache-control',
   'content-type',
   'if-modified-since',
+  'if-match',
   'if-none-match',
   'last-event-id',
   'range',

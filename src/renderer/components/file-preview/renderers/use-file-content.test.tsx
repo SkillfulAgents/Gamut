@@ -29,3 +29,10 @@ describe('useFileContent', () => {
     expect(fileLoadErrorTone(second.result.current.error!)).toBe('text-destructive')
   })
 })
+
+it('takes the editable flag and ETag from the response containing the file', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('text', { headers: { ETag: '"1"', 'X-File-Editable': '1' } })))
+  const { result } = renderHook(() => useFileContent('/api/agents/a/files/file.md'), { wrapper })
+  await waitFor(() => expect(result.current.data).toEqual({ text: 'text', truncated: false, editable: true, etag: '"1"' }))
+  expect(fetch).toHaveBeenCalledTimes(1)
+})
