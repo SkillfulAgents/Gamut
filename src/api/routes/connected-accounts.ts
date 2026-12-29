@@ -3,6 +3,7 @@ import { auditRuleChange, rulesAboutToBeRemoved } from '@shared/lib/proxy/rules/
 import { db } from '@shared/lib/db'
 import { connectedAccounts, agentConnectedAccounts, type ConnectedAccount } from '@shared/lib/db/schema'
 import { desc, eq } from 'drizzle-orm'
+import { z } from 'zod'
 import {
   getProvider,
   isProviderSupported,
@@ -32,6 +33,8 @@ import { getServerAdapter } from '@shared/lib/account-providers/server-adapters'
 import { findAgentRuntimeError } from '@shared/lib/agent-runtime-errors/agent-runtime-error'
 import { ComposioApiError, isPlatformComposioActive } from '@shared/lib/composio/client'
 import type { BaseAccountProvider } from '@shared/lib/account-providers/base-account-provider'
+
+const providerConnectionIdSchema = z.string().regex(/^[A-Za-z0-9_-]+$/)
 
 const connectedAccountsRouter = new Hono()
 
@@ -78,6 +81,9 @@ connectedAccountsRouter.post('/', async (c) => {
         },
         400
       )
+    }
+    if (!providerConnectionIdSchema.safeParse(providerConnectionId).success) {
+      return c.json({ error: 'Invalid providerConnectionId' }, 400)
     }
 
     const id = crypto.randomUUID()

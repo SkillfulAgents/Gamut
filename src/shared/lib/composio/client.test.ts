@@ -1206,6 +1206,26 @@ describe('deleteConnection', () => {
   })
 })
 
+describe('connection ids in request paths', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mockGetEffectiveComposioApiKey.mockReturnValue('test-api-key')
+  })
+
+  it.each([
+    ['getConnection', getConnection],
+    ['getConnectionToken', getConnectionToken],
+    ['deleteConnection', deleteConnection],
+  ])('%s keeps an id with path characters in one segment', async (_name, call) => {
+    mockFetch.mockResolvedValue(Response.json(makeComposioResponse({ authScheme: 'OAUTH2', val: { access_token: 'token' } })))
+
+    await call('../other%?a=1#b')
+
+    expect(mockFetch.mock.calls[0][0])
+      .toBe('https://backend.composio.dev/api/v3/connected_accounts/..%2Fother%25%3Fa%3D1%23b')
+  })
+})
+
 describe('trigger calls', () => {
   beforeEach(() => {
     vi.clearAllMocks()

@@ -446,7 +446,7 @@ export async function getConnection(
   auth?: ComposioAuth,
 ): Promise<ComposioConnection> {
   const response = await composioFetch<ConnectedAccountGetResponse>(
-    `/connected_accounts/${connectionId}`,
+    `/connected_accounts/${encodeURIComponent(connectionId)}`,
     {},
     'v3',
     auth,
@@ -466,7 +466,7 @@ export async function deleteConnection(connectionId: string, options?: { revokeR
   // Only the platform proxy revokes tokens on delete; a local key deletes at Composio directly.
   const headers = options?.revokeRequired && auth.platformToken ? { 'x-platform-revoke-required': '1' } : undefined
   try {
-    const response = await composioRequest(`/connected_accounts/${connectionId}`, { method: 'DELETE', headers }, 'v3', auth)
+    const response = await composioRequest(`/connected_accounts/${encodeURIComponent(connectionId)}`, { method: 'DELETE', headers }, 'v3', auth)
     await response.body?.cancel().catch(() => undefined)
   } catch (error) {
     // Already gone counts as deleted. The platform proxy marks that case, since its
@@ -530,7 +530,7 @@ export async function getConnectionToken(
   auth?: ComposioAuth,
 ): Promise<ConnectionTokenResponse> {
   const response = await composioFetch<ConnectedAccountWithTokenResponse>(
-    `/connected_accounts/${connectionId}`,
+    `/connected_accounts/${encodeURIComponent(connectionId)}`,
     {},
     'v3',
     auth,
