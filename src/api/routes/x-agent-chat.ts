@@ -1,7 +1,7 @@
 import { EmailPolicyError } from '@shared/lib/email-integrations/policy'
 import { emailConfigSchema } from '@shared/lib/email-integrations/config-schema'
-import { clientFor } from '@shared/lib/email-integrations/gateway-client'
-import { emailToolSchema, sendToolEmail } from '@shared/lib/email-integrations/outbound'
+import { clientFor, EmailGatewayError } from '@shared/lib/email-integrations/gateway-client'
+import { describeSendFailure, emailToolSchema, sendToolEmail } from '@shared/lib/email-integrations/outbound'
 import { emailThreadRoute } from '@shared/lib/email-integrations/routing'
 import { describeEmailMessage } from '@shared/lib/email-integrations/message-display'
 import { agentIntegrationRegistry } from '@shared/lib/agent-integrations/registry'
@@ -400,6 +400,11 @@ xAgentChat.post('/send', async (c) => {
   } catch (error) {
     if (error instanceof z.ZodError) return c.json({ error: error.issues[0]?.message ?? 'Invalid email' }, 400)
     if (error instanceof EmailPolicyError) return c.json({ error: error.message }, 403)
+    const emailFailure = describeSendFailure(error)
+    if (emailFailure) {
+      if (error instanceof EmailGatewayError) captureException(error, { tags: { component: 'x-agent-chat', operation: 'send' } })
+      return c.json({ error: emailFailure.message }, emailFailure.status)
+    }
     if (error instanceof UndeliveredMessageError) {
       captureException(error.cause, { tags: { component: 'x-agent-chat', operation: 'send' } })
       // The chat's own reason (Slack's not_in_channel, Telegram's chat not found) lets the agent act on it.

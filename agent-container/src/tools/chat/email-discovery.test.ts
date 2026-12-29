@@ -54,3 +54,10 @@ it('forwards structured email fields and identifies acceptance without claiming 
   expect(result.content[0].text).toContain('Status: queued')
   expect(result.content[0].text).not.toContain('delivered')
 })
+
+it("shows the host's reason when an email send fails", async () => {
+  vi.stubEnv('SUPERAGENT_HOST_API_URL', 'https://host/api'); vi.stubEnv('PROXY_TOKEN', 'token')
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: 'Not sent: Rolling 24-hour recipient delivery limit reached' }, { status: 400 })))
+  const result = await (makeSendChatMessageTool(() => 'session') as unknown as Callable).execute({ integration_id: 'email' })
+  expect(result.content[0].text).toBe('Failed to send chat message: Not sent: Rolling 24-hour recipient delivery limit reached')
+})

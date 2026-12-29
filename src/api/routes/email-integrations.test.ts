@@ -33,6 +33,8 @@ vi.mock('../middleware/auth', () => ({
   },
 }))
 vi.mock('@shared/lib/proxy/token-store', () => ({ validateProxyToken: async () => 'agent-a' }))
+import { captureException } from '@shared/lib/error-reporting'
+import { EmailGatewayError } from '@shared/lib/email-integrations/gateway-client'
 import xAgentChat from './x-agent-chat'
 import router from './agent-integrations'
 const app = new Hono().route('/api/chat-integrations', router).route('/api/x-agent/chat', xAgentChat)
@@ -144,4 +146,32 @@ it('sends the structured email tool payload with no prior conversation and prese
   expect(state.send).toHaveBeenCalledTimes(2)
   expect(state.send.mock.calls[0][0]).toMatchObject({ to: ['owner@example.com'], subject: 'Hello, world!', text: 'Hello, world!', idempotencyKey: 'hello-regression-1' })
   expect(state.send.mock.calls[1][0]).toEqual(state.send.mock.calls[0][0])
+})
+async function failedSend(error: unknown) {
+  vi.mocked(captureException).mockClear()
+  state.send.mockReset().mockRejectedValue(error)
+  const created = await (await request('agent-a', 'POST', { provider: 'platform-email', config })).json()
+  const response = await sendRequest({ integration_id: created.id, message: 'Hello', email: { to: ['owner@example.com'], subject: 'Hi', idempotency_key: 'failed-send' } })
+  return { status: response.status, error: (await response.json()).error as string }
+}
+it('tells the agent the 24-hour recipient limit was reached and that retrying now will not work', async () => {
+  const limit = new EmailGatewayError(429, 'Rolling 24-hour recipient delivery limit reached')
+  const { status, error } = await failedSend(limit)
+  expect(status).toBe(400)
+  expect(error).toMatch(/^Not sent: Rolling 24-hour recipient delivery limit reached\. Retrying now will not work/)
+  expect(captureException).toHaveBeenCalledWith(limit, expect.anything())
+})
+it.each([[429, 'Request rate limit exceeded; retry after one minute'], [403, 'Recipient is suppressed']])('passes on the gateway refusal %i %s without the 24-hour advice', async (gatewayStatus, reason) => {
+  expect((await failedSend(new EmailGatewayError(gatewayStatus, reason))).error).toBe(`Not sent: ${reason}`)
+})
+it.each([[503, 'Email gateway is unavailable. Please retry.'], [500, 'Internal gateway error']])('does not claim an email was not sent when the gateway fails with %i', async (gatewayStatus, reason) => {
+  const { status, error } = await failedSend(new EmailGatewayError(gatewayStatus, reason))
+  expect(status).toBe(503)
+  expect(error).toContain(`${reason.replace(/\.$/, '')}. It is unknown whether the email was sent. Retry with the same idempotency_key`)
+  expect(error).not.toMatch(/not sent/i)
+})
+it('keeps an unexpected send error generic and reports it', async () => {
+  const unexpected = new Error('secret internal detail')
+  expect(await failedSend(unexpected)).toEqual({ status: 500, error: 'Failed to send chat message' })
+  expect(captureException).toHaveBeenCalledWith(unexpected, expect.anything())
 })

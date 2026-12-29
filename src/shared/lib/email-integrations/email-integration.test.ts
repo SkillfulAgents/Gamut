@@ -241,6 +241,30 @@ describe('email lifecycle and delivery', () => {
     await expect(sendToolEmail(record, input, 'Changed', tool)).rejects.toThrow('different content')
     expect(execute).toHaveBeenCalledTimes(2)
   })
+  it('says why it refused what the agent passed, before anything reaches the gateway', async () => {
+    const { sendToolEmail, emailToolSchema, describeSendFailure } = await import('./outbound')
+    const { EmailGatewayClient } = await import('./gateway-client')
+    const { agents } = await import('../agent-actor')
+    const { WorkspaceFileError } = await import('../agent-actor/workspace-path')
+    vi.spyOn(EmailGatewayClient.prototype, 'request').mockImplementation(async () => new Response(JSON.stringify({ id: '00000000-0000-4000-8000-000000000004' })))
+    const execute = vi.fn().mockResolvedValue(message({ direction: 'outbound' }))
+    const tool = { name: 'send_email', description: '', inputSchema: {}, execute }
+    const MiB = 1024 * 1024
+    const file = (size: number) => async () => ({ size, stream: new Response(new Uint8Array(size)).body })
+    const failure = async (readSized: () => Promise<unknown>, paths: string[], key: string, text = 'Hello') => {
+      vi.mocked(agents.require).mockResolvedValue({ files: { readSized } } as never)
+      const input = emailToolSchema.parse({ to: ['owner@company.com'], subject: 'Files', attachment_paths: paths, idempotency_key: key })
+      return describeSendFailure(await sendToolEmail(record, input, text, tool).then(() => null, (error: unknown) => error))
+    }
+    expect(await failure(async () => { throw new WorkspaceFileError('not-found') }, ['gone.pdf'], 'missing')).toEqual({ message: 'Not sent: Attachment is missing: gone.pdf', status: 400 })
+    expect(await failure(async () => { throw new WorkspaceFileError('outside-workspace') }, ['/etc/x'], 'outside')).toEqual({ message: 'Not sent: Attachment /etc/x: Invalid path', status: 400 })
+    expect(await failure(file(6 * MiB), ['big.zip'], 'one-large')).toEqual({ message: 'Not sent: Attachment big.zip: File too large (6.0MB, max 5MB)', status: 400 })
+    expect(await failure(file(4 * MiB), ['a', 'b', 'c'], 'total-large')).toEqual({ message: 'Not sent: Total attachments exceed 10 MiB', status: 400 })
+    expect(execute).not.toHaveBeenCalled()
+    expect(await failure(file(1), [], 'reused')).toBeNull()
+    expect(await failure(file(1), [], 'reused', 'Changed')).toEqual({ message: 'Not sent: Email idempotency key already used with different content', status: 400 })
+    expect(await failure(async () => { throw new Error('disk detail') }, ['a'], 'unexpected')).toBeNull()
+  })
   it('sends a Markdown body as html with a clean plain-text alternative', async () => {
     const { sendToolEmail, emailToolSchema } = await import('./outbound')
     const execute = vi.fn().mockResolvedValue(message({ direction: 'outbound' }))
