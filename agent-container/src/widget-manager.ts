@@ -7,6 +7,7 @@ import { readArtifactShapeSync, type ArtifactShape } from './artifact-kind'
 import { notifyWidgetSnapshotReady } from './host-events'
 import { rasterizeWidget } from './widget-rasterizer'
 import { gamutSkillPath } from './gamut-plugin'
+import { redactOwnKeys } from './own-keys'
 import {
   ArtifactPackageSchema,
   DEFAULT_SCRIPT_TIMEOUT_SECONDS,
@@ -388,10 +389,10 @@ class WidgetManager {
         }, KILL_GRACE_MS)
       }, timeoutSeconds * 1000)
 
-      proc.stdout?.on('data', (chunk: Buffer) => log.write(chunk))
-      proc.stderr?.on('data', (chunk: Buffer) => {
-        log.write(chunk)
-        stderrTail = (stderrTail + chunk.toString()).slice(-2000)
+      proc.stdout?.setEncoding('utf8').on('data', (text: string) => log.write(redactOwnKeys(text)))
+      proc.stderr?.setEncoding('utf8').on('data', (text: string) => {
+        log.write(redactOwnKeys(text))
+        stderrTail = redactOwnKeys(stderrTail + text).slice(-2000)
       })
       proc.on('error', (err) => {
         log.write(`[WidgetManager] spawn error: ${err.message}\n`)

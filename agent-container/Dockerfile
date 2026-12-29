@@ -351,6 +351,8 @@ COPY --chown=root:root --chmod=0755 pgrep.sh /usr/local/bin/pgrep
 RUN for n in pkill pidwait; do ln -s pgrep /usr/local/lib/gamut/procps/$n && ln -s pgrep /usr/local/bin/$n; done
 # This step's own shell holds both patterns: finding the child and not the shell proves the wrappers.
 RUN sleep 30 & pgrep -f 'sleep 30' >/dev/null && ! pgrep -f gamut-absent-process && pkill -f 'sleep 30'
+COPY --chown=root:root --chmod=0755 redact-output.pl /usr/local/lib/gamut/redact-output
+RUN test "$(PROXY_TOKEN=synth_0123456789abcdefghij /usr/local/lib/gamut/redact-output 'echo $PROXY_TOKEN')" = '[redacted]'
 COPY --chown=root:root start.sh /usr/local/bin/gamut-start
 
 # Switch to non-root user
