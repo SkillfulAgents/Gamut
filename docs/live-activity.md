@@ -70,6 +70,9 @@ Read from `MenuBarAgent`'s logs (`/usr/bin/log show --predicate 'process == "Men
   itself at launch, but that only covered the copy in `/Applications`: one
   running from elsewhere showed the error. So `protocols` in `package.json`
   declares `superagent`. A link opened from a terminal goes through either way.
+- **A click on a row leaves the panel open**, over the window it opened, until
+  the person clicks elsewhere. ActivityKit has no call to close it. Ending the
+  activity closes it at once, so it goes with the last result.
 - **One activity per app.** Each activity gets its own pill, so the app keeps
   exactly one.
 - **Only timers move, and only in the panel.** The system's widget renderer
@@ -102,12 +105,21 @@ hardly leave the menu bar.
 `FollowedResults` tells the two apart by session: it remembers the sessions seen
 working or waiting while the activity is up, and only their unread results hold
 it. The agent's own unread flag would not do, since an agent that just finished
-may have an old result in another session. Three things follow:
+may have an old result in another session.
+
+Opening a session from the panel or an OS notification drops its result at once
+(`sessionOpened`), ahead of the window, which marks it read about a second later
+(`session-view.tsx`). It counts as read for 10 s; a result still unread then is
+listed again, as an old one.
+
+Three more things follow:
 
 - The unread result appears seconds after the session stops, once its
   notification is written (summarizing it may take 8 s). Until then, for 12 s at
-  most, the agent already shows as finished; if no result appears (the person
-  was watching, or stopped it), the next poll takes the activity down.
+  most, the agent already shows as finished. `os_notification` says it is
+  written, so one the person was watching, which the window marks read as it
+  comes in, leaves then. If none appears (the person stopped it, or turned these
+  notifications off), the next poll takes the activity down.
 - It is kept in memory, so after a restart every unread result is an old one.
 - The sessions listing leaves scheduled runs out, so theirs don't hold it.
 

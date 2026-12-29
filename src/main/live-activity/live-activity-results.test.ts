@@ -1,14 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import type { ListedLiveActivityAgent } from './live-activity-agents'
-import { FollowedResults, RESULT_GRACE_MS, RESULT_HOLD_MS } from './live-activity-results'
+import { FollowedResults, OPENED_TRUST_MS, RESULT_GRACE_MS, RESULT_HOLD_MS } from './live-activity-results'
 
 function agent(slug: string, sessions: { live?: string[]; unread?: string[] } | null, extra: Partial<ListedLiveActivityAgent> = {}): ListedLiveActivityAgent {
   const { live = [], unread = [] } = sessions ?? {}
+  const named = (ids: string[]) => ids.map((id) => ({ id, name: `${id} name` }))
   return {
-    slug, name: slug, avatar: null, sessionId: null, sessionName: null,
+    slug, name: slug, avatar: null, sessionId: (live[0] ?? unread[0]) ?? null, sessionName: null,
     status: live.length > 0 ? 'working' : 'done',
     hasUnread: unread.length > 0,
-    sessions: sessions && { live: live.map((id) => ({ id, name: `${id} name` })), unread },
+    sessions: sessions && { live: named(live), unread: named(unread) },
     ...extra,
   }
 }
@@ -54,6 +55,64 @@ describe('FollowedResults', () => {
     t.at(0, [agent('a', { live: ['s'] })])
     t.at(1_000, [agent('a', { unread: ['s'] })])
     expect(t.at(2_000, [agent('a', {})])).toEqual([])
+  })
+
+  it('lets go of a result that was written and is not unread, without waiting for one', () => {
+    const t = follow()
+    t.at(0, [agent('a', { live: ['s'] })])
+    expect(t.at(1_000, [agent('a', {})])).toEqual(['a:s'])
+    t.results.written('s')
+    expect(t.at(2_000, [agent('a', {})])).toEqual([])
+  })
+
+  it('holds a result that was written and is unread', () => {
+    const t = follow()
+    t.at(0, [agent('a', { live: ['s'] })])
+    t.at(1_000, [agent('a', {})])
+    t.results.written('s')
+    expect(t.at(2_000, [agent('a', { unread: ['s'] })])).toEqual(['a:s'])
+  })
+
+  describe('when the person opens a session', () => {
+    it('lets go of its result before the API says it is read, or that it is there at all', () => {
+      const t = follow()
+      t.at(0, [agent('read', { live: ['r'] }), agent('awaited', { live: ['w'] })])
+      expect(t.at(1_000, [agent('read', { unread: ['r'] }), agent('awaited', {})])).toEqual(['read:r', 'awaited:w'])
+      t.results.opened('r', 1_500)
+      expect(t.at(1_500, [agent('read', { unread: ['r'] }), agent('awaited', {})])).toEqual(['awaited:w'])
+      t.results.opened('w', 1_600)
+      expect(t.at(1_600, [agent('read', { unread: ['r'] }), agent('awaited', {})])).toEqual([])
+      // Its result comes in while the window is on it.
+      expect(t.at(3_000, [agent('awaited', { unread: ['w'] })])).toEqual([])
+    })
+
+    it('goes on with the agent’s other results', () => {
+      const results = new FollowedResults()
+      const rows = (now: number, unread: string[]) =>
+        results.update([agent('a', { unread })], now, true).map((a) => [a.sessionId, a.sessionName, a.fresh])
+      results.update([agent('a', { live: ['s1', 's2'] })], 0, true)
+      results.opened('s1', 1_000)
+      expect(rows(1_000, ['s1', 's2', 'old'])).toEqual([['s2', 's2 name', true]])
+      results.opened('s2', 2_000)
+      expect(rows(2_000, ['s1', 's2', 'old'])).toEqual([['old', 'old name', undefined]])
+    })
+
+    it('leaves an agent that works on, and holds the result it then finishes with', () => {
+      const t = follow()
+      t.at(0, [agent('a', { live: ['s'] })])
+      t.results.opened('s', 1_000)
+      expect(t.at(1_000, [agent('a', { live: ['s'] })])).toEqual(['a'])
+      expect(t.at(2_000, [agent('a', { unread: ['s'] })])).toEqual(['a:s'])
+    })
+
+    it('lists a result again that was not marked read after all, as an old one', () => {
+      const t = follow()
+      t.at(0, [agent('a', { live: ['s'] })])
+      t.at(1_000, [agent('a', { unread: ['s'] })])
+      t.results.opened('s', 2_000)
+      expect(t.at(2_000 + OPENED_TRUST_MS - 1, [agent('a', { unread: ['s'] })])).toEqual([])
+      expect(t.at(2_000 + OPENED_TRUST_MS, [agent('a', { unread: ['s'] })])).toEqual(['a'])
+    })
   })
 
   it('lets go of a result left unread for an hour, which stays listed as an old one', () => {

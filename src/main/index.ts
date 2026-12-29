@@ -48,6 +48,8 @@ import {
 import {
   liveActivityAgentsChanged,
   liveActivityResultsChanged,
+  liveActivityResultWritten,
+  liveActivitySessionOpened,
   parseLiveActivityLink,
   showLiveActivityFixture,
   startLiveActivity,
@@ -759,6 +761,7 @@ ipcMain.handle('show-notification', (
       // than dumping the user on the homepage.
       const ctx = context as { agentSlug?: string; sessionId?: string | null; messageUuid?: unknown } | undefined
       if (ctx?.agentSlug) {
+        if (ctx.sessionId) liveActivitySessionOpened(ctx.sessionId)
         mainWindow.webContents.send('navigate-to-agent', ctx.agentSlug, ctx.sessionId ?? null, typeof ctx.messageUuid === 'string' ? ctx.messageUuid : undefined)
       }
     }
@@ -1561,6 +1564,7 @@ function startNotificationListener(): void {
         liveActivityAgentsChanged()
       }
       if (data.type === 'notifications_changed') liveActivityResultsChanged()
+      if (data.type === 'os_notification' && typeof data.sessionId === 'string') liveActivityResultWritten(data.sessionId)
 
       if (data.type === 'os_notification') {
         // Only show notification if window is closed/destroyed.
@@ -1891,6 +1895,7 @@ function sendToMainWindowWhenReady(fn: (win: BrowserWindow) => void): void {
 // Raise the main window and route it to a specific session. Reuses the same
 // 'navigate-to-agent' channel the tray/notifications use (MenuCommandHandler).
 function focusMainWindowOnSession(agentSlug: string, sessionId: string): void {
+  liveActivitySessionOpened(sessionId)
   showOrCreateMainWindow()
   sendToMainWindowWhenReady((win) =>
     win.webContents.send('navigate-to-agent', agentSlug, sessionId),

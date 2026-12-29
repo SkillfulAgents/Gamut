@@ -43,8 +43,8 @@ export interface ListedLiveActivityAgent extends LiveActivityAgentInput {
   sessions: {
     /** Working or waiting. */
     live: Array<{ id: string; name: string | null }>
-    /** The ids of those with an unread result. */
-    unread: string[]
+    /** With an unread result, newest first. */
+    unread: Array<{ id: string; name: string | null }>
   } | null
 }
 
@@ -130,13 +130,15 @@ export async function fetchLiveActivityAgents(
       // The row still says what the agent is doing, and opens the agent.
       if (!sessions) return { ...agent, sessions: null }
       const session = sessions.sort(newestFirst).find(MAKES_IT_SO[agent.status])
+      const named = (isOne: (s: ListedSession) => boolean | undefined) =>
+        sessions.filter(isOne).map(({ id, name }) => ({ id, name: name ?? null }))
       return {
         ...agent,
         sessionId: session?.id ?? null,
         sessionName: session?.name ?? null,
         sessions: {
-          live: sessions.filter((s) => s.isActive || s.isAwaitingInput).map(({ id, name }) => ({ id, name: name ?? null })),
-          unread: sessions.filter((s) => s.hasUnreadNotifications).map(({ id }) => id),
+          live: named((s) => s.isActive || s.isAwaitingInput),
+          unread: named((s) => s.hasUnreadNotifications),
         },
       }
     })

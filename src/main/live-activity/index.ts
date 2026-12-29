@@ -62,6 +62,16 @@ export function liveActivityResultsChanged(): void {
   sync?.localResultsChanged()
 }
 
+/** This computer's notification stream says a session's result was written. */
+export function liveActivityResultWritten(sessionId: string): void {
+  sync?.localResultWritten(sessionId)
+}
+
+/** The person opened a session from the panel or a notification: its result leaves the panel at once. */
+export function liveActivitySessionOpened(sessionId: string): void {
+  sync?.sessionOpened(sessionId)
+}
+
 /** The app now drives the other Superagent: show its agents, not the previous one's. */
 export function liveActivityTargetSwitched(): void {
   sync?.targetSwitched()

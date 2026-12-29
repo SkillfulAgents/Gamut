@@ -89,10 +89,10 @@ export class LiveActivitySync implements Service {
   }
 
   /** Something the activity shows may have changed: refresh soon, once per burst. */
-  requestRefresh(): void {
+  requestRefresh(delayMs = DEBOUNCE_MS): void {
     if (!this.started || this.ending) return
     // Each request replaces the last, so a burst ends in one refresh.
-    void taskManager().at(Date.now() + DEBOUNCE_MS, DEBOUNCED_REFRESH_JOB, this.refreshTask.spec)
+    void taskManager().at(Date.now() + delayMs, DEBOUNCED_REFRESH_JOB, this.refreshTask.spec)
   }
 
   /** An event on this computer's notification stream, which says nothing about the cloud workspace. */
@@ -106,6 +106,22 @@ export class LiveActivitySync implements Service {
    */
   localResultsChanged(): void {
     if (this.shown) this.localAgentsChanged()
+  }
+
+  /** The same stream says a session's result was written. */
+  localResultWritten(sessionId: string): void {
+    this.results.written(sessionId)
+  }
+
+  /**
+   * The person opened a session from outside the window: a row of the panel, or
+   * a notification. Its result leaves at once, not when the window has marked it
+   * read, and in the cloud workspace not at the next poll.
+   */
+  sessionOpened(sessionId: string): void {
+    if (!this.shown) return
+    this.results.opened(sessionId, Date.now())
+    this.requestRefresh(0)
   }
 
   /** The app now drives the other Superagent. */

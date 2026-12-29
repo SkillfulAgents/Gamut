@@ -9,6 +9,12 @@ import type { LiveActivityAgentInput } from './live-activity-state'
 export const RESULT_GRACE_MS = 12_000
 /** How long an unread result keeps the activity up. */
 export const RESULT_HOLD_MS = 60 * 60_000
+/**
+ * How long a result the person just opened counts as read before the API says
+ * so. The window marks it read about a second after it shows the session, and
+ * may have to load first. One still unread after that is listed again.
+ */
+export const OPENED_TRUST_MS = 10_000
 
 interface FollowedSession {
   agentSlug: string
@@ -16,7 +22,7 @@ interface FollowedSession {
   name: string | null
   /** Null while it works or waits. */
   finishedAt: number | null
-  /** Its result has been seen unread, so once it no longer is, the person has read it. */
+  /** Its result was written, so once it is not unread, the person has read it. */
   wasUnread: boolean
 }
 
@@ -30,6 +36,8 @@ interface FollowedSession {
  */
 export class FollowedResults {
   private sessions: FollowedSession[] = []
+  /** Sessions the person opened, and when. */
+  private readonly openedAt = new Map<string, number>()
 
   /** The agents whose sessions decide whether the activity stays. */
   agentSlugs(): ReadonlySet<string> {
@@ -38,6 +46,17 @@ export class FollowedResults {
 
   clear(): void {
     this.sessions = []
+    this.openedAt.clear()
+  }
+
+  /** The person opened this session, so its result counts as read from here on. */
+  opened(sessionId: string, now: number): void {
+    this.openedAt.set(sessionId, now)
+  }
+
+  /** The session's result was written: finding it read no longer means it is still to come. */
+  written(sessionId: string): void {
+    for (const session of this.sessions) if (session.id === sessionId) session.wasUnread = true
   }
 
   /**
@@ -45,7 +64,9 @@ export class FollowedResults {
    * whose result just came in marked `fresh`. `isUp` is whether the activity is
    * in the menu bar: a result holds it there but never brings it up.
    */
-  update(agents: readonly ListedLiveActivityAgent[], now: number, isUp: boolean): LiveActivityAgentInput[] {
+  update(listed: readonly ListedLiveActivityAgent[], now: number, isUp: boolean): LiveActivityAgentInput[] {
+    for (const [id, at] of this.openedAt) if (now - at >= OPENED_TRUST_MS) this.openedAt.delete(id)
+    const agents = listed.map((agent) => this.withoutOpened(agent))
     this.sessions = agents.flatMap((agent) => this.follow(agent, now, isUp))
     return agents.flatMap(({ sessions: _, hasUnread, ...agent }): LiveActivityAgentInput[] => {
       if (agent.status !== 'done') return [agent]
@@ -58,6 +79,18 @@ export class FollowedResults {
     })
   }
 
+  /** The agent as the API will list it once the results the person just opened are marked read. */
+  private withoutOpened(agent: ListedLiveActivityAgent): ListedLiveActivityAgent {
+    if (!agent.sessions) return agent
+    // One that works again will have a new result.
+    for (const { id } of agent.sessions.live) this.openedAt.delete(id)
+    const unread = agent.sessions.unread.filter(({ id }) => !this.openedAt.has(id))
+    if (unread.length === agent.sessions.unread.length) return agent
+    const next = { ...agent, hasUnread: unread.length > 0, sessions: { ...agent.sessions, unread } }
+    if (agent.status !== 'done') return next
+    return { ...next, sessionId: unread[0]?.id ?? null, sessionName: unread[0]?.name ?? null }
+  }
+
   /** The agent's sessions to go on following. */
   private follow(agent: ListedLiveActivityAgent, now: number, isUp: boolean): FollowedSession[] {
     const followed = this.sessions.filter((session) => session.agentSlug === agent.slug)
@@ -68,8 +101,9 @@ export class FollowedResults {
       ...others.flatMap((session): FollowedSession[] => {
         // Its sessions could not be read. If the agent works on, so may this one.
         if (!agent.sessions && agent.status !== 'done') return [session]
+        if (this.openedAt.has(session.id)) return []
         const finishedAt = session.finishedAt ?? now
-        const unread = agent.sessions ? agent.sessions.unread.includes(session.id) : agent.hasUnread
+        const unread = agent.sessions ? agent.sessions.unread.some(({ id }) => id === session.id) : agent.hasUnread
         const wasUnread = session.wasUnread || unread
         const awaitingResult = !wasUnread && now - finishedAt < RESULT_GRACE_MS
         const holds = isUp && now - finishedAt < RESULT_HOLD_MS && (unread || awaitingResult)
