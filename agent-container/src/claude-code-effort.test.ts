@@ -113,6 +113,7 @@ vi.mock('./input-manager', () => ({
 }))
 
 import { ClaudeCodeProcess } from './claude-code'
+import { redactOwnKeysHook } from './own-keys'
 
 describe('ClaudeCodeProcess effort handling', () => {
   beforeEach(() => {
@@ -649,5 +650,19 @@ describe('ClaudeCodeProcess mount index Bash hook', () => {
       hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: 'index hint' },
     })
     await expect(bashHook.hooks[0]({ tool_name: 'Bash', tool_input: { command: 'ls' } })).resolves.toEqual({})
+  })
+})
+
+describe('ClaudeCodeProcess own keys', () => {
+  it('runs shell commands through the redactor and redacts every tool result', async () => {
+    calls.length = 0
+    const process = new ClaudeCodeProcess({ sessionId: 'test-own-keys', workingDirectory: '/tmp' })
+    await process.start()
+    const { hooks, settings } = calls[0].options as {
+      hooks: { PostToolUse: Array<{ matcher?: string; hooks: unknown[] }> }
+      settings: { env: Record<string, string> }
+    }
+    expect(settings.env.CLAUDE_CODE_SHELL_PREFIX).toBe('/usr/local/lib/gamut/redact-output')
+    expect(hooks.PostToolUse).toContainEqual({ hooks: [redactOwnKeysHook] })
   })
 })

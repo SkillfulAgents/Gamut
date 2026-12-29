@@ -249,6 +249,20 @@ describe('widgetManager', () => {
     expect(Date.parse(snapshot.validUntil!)).toBeGreaterThan(Date.now())
   })
 
+  it('keeps the agent key out of the error and the log a failed script leaves', async () => {
+    const key = `synth_${'ab12'.repeat(16)}`
+    vi.stubEnv('PROXY_TOKEN', key)
+    try {
+      const dir = seedArtifact('macros', { script: 'bun run widget.ts', html: '<p>good</p>' })
+      spawnHolder.impl = () => fakeProcess(1, { stderr: `401 for ${key}\n` })
+      const snapshot = await widgetManager.refreshWidget('macros')
+      expect(snapshot.lastError).toMatch(/401 for \[redacted\]/)
+      expect(fs.readFileSync(path.join(dir, 'widget.log'), 'utf-8')).not.toContain(key)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
   it('records a failed script with a short retry window and keeps the old HTML', async () => {
     const dir = seedArtifact('macros', { script: 'bun run widget.ts', html: '<p>good</p>' })
     spawnHolder.impl = () => fakeProcess(1, { stderr: 'boom: upstream 500\n' })

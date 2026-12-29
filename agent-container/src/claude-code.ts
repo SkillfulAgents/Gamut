@@ -26,6 +26,7 @@ import { createUserInputMcpServer, createBrowserMcpServer, createComputerUseMcpS
 import { createBrowserTools } from './tools/browser';
 import { renameBrowserSession } from './browser-state';
 import { COMPUTER_USE_SERVER, COMPUTER_USE_TOOL_PREFIX, computerUseTools } from './tools/computer-use';
+import { redactOwnKeysHook } from './own-keys';
 import { fileHooks, mountIndexCommandHint, resolveToolFilePath } from './file-hooks';
 import { elapsedTimeNote } from './elapsed-time-note';
 import { builtinHints, createHintHookMatchers } from './hints';
@@ -1258,6 +1259,8 @@ export class ClaudeCodeProcess extends EventEmitter {
       // top-level Option). Without it the model can't see a Workflow tool at all
       // and falls back to simulating with Agent subagents.
       settings: {
+        // Here and not in `env`: an env entry in the agent's own settings.json beats the process env.
+        env: { CLAUDE_CODE_SHELL_PREFIX: '/usr/local/lib/gamut/redact-output' },
         enableWorkflows: capabilityTools.enableWorkflows,
         // Drop every skill and workflow that ships inside the CLI (dataviz,
         // claude-api, code-review, loop, batch, ...). They are developer-
@@ -1731,6 +1734,7 @@ export class ClaudeCodeProcess extends EventEmitter {
         ],
         PostToolUse: [
           ...this.hintHooks.PostToolUse,
+          { hooks: [redactOwnKeysHook] },
           {
             matcher: 'Bash',
             hooks: [
