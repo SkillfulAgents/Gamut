@@ -90,4 +90,11 @@ describe('isUrlAllowed (single-URL fetch target check)', () => {
     expect(isUrlAllowed('https://evil.com/x', { blockedSites: ['EVIL.COM'] })).toBe(false)
     expect(isUrlAllowed('https://sub.NyTimes.com/x', { allowedSites: ['*.nytimes.com'] })).toBe(true)
   })
+
+  it('matches an IPv4 address and its IPv4-mapped IPv6 form as the same host', () => {
+    expect(isUrlAllowed('http://[::ffff:1.2.3.4]/', { blockedSites: ['1.2.3.4'] })).toBe(false)
+    expect(isUrlAllowed('http://1.2.3.4/', { blockedSites: ['[::ffff:102:304]'] })).toBe(false)
+    expect(isUrlAllowed('http://[::ffff:1.2.3.4]/', { allowedSites: ['1.2.3.4'] })).toBe(true)
+    expect(isUrlAllowed('http://[2606:4700::1111]/', { blockedSites: ['2606:4700::1111'] })).toBe(false)
+  })
 })

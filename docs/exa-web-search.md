@@ -50,9 +50,10 @@ A reply the host does not recognise is an error, never "no results" or an empty 
 ## Allowed and blocked sites
 
 The host's site policy filters Exa search results and blocks disallowed URLs
-before sending page-reading requests to Exa. Without a key, Exa follows
-redirects and does not report where they led, so a page on an allowed site that
-redirects to a blocked one is not caught.
+before sending page-reading requests to Exa. Exa follows redirects and does not
+report where they led, so a page on an allowed site that redirects to a blocked
+one is not caught. The Gamut provider reads pages through Exa and has the same
+limit.
 
 [Exa MCP documentation](https://exa.ai/docs/get-started/exa-mcp) ·
 [Exa API documentation](https://docs.exa.ai)
