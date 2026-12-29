@@ -1,4 +1,5 @@
 import { getAppPort } from '@shared/lib/proxy/host-url'
+import { unmapIpv4 } from '@shared/lib/utils/url-safety'
 import { getTrustedOrigins } from './trusted-origins'
 
 /** A hostname as compared: lowercase, without IPv6 brackets or a trailing dot. */
@@ -16,16 +17,6 @@ function ipv4Bytes(name: string): number[] | null {
   if (parts.length !== 4 || !parts.every((part) => /^\d{1,3}$/.test(part))) return null
   const bytes = parts.map(Number)
   return bytes.every((byte) => byte <= 255) ? bytes : null
-}
-
-/** `::ffff:7f00:1` (as URLs write an IPv4-mapped address) as `127.0.0.1`. */
-function unmapIpv4(name: string): string {
-  const mapped = /^::ffff:(?:(\d+\.\d+\.\d+\.\d+)|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/.exec(name)
-  if (!mapped) return name
-  if (mapped[1]) return mapped[1]
-  const high = parseInt(mapped[2], 16)
-  const low = parseInt(mapped[3], 16)
-  return [high >> 8, high & 255, low >> 8, low & 255].join('.')
 }
 
 /**

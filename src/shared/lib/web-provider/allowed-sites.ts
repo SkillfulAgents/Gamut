@@ -1,4 +1,5 @@
 import { matchesHostPatterns } from '../proxy/allowed-hosts'
+import { unmapIpv4 } from '../utils/url-safety'
 import type { WebSearchHit } from './types'
 
 export interface AllowedSitesPolicy {
@@ -6,14 +7,16 @@ export interface AllowedSitesPolicy {
   blockedSites?: string[] // hits whose host matches are always dropped (wins over allow)
 }
 
-// Canonicalize a host OR a policy pattern to one comparable form: lowercase + no FQDN trailing dot.
+// Canonicalize a host OR a policy pattern to one comparable form: lowercase, no FQDN trailing dot,
+// no IPv6 brackets, and an IPv4-mapped IPv6 address as its IPv4 address.
 // matchesHostPatterns does an exact/`*.`-suffix compare with no normalization of its own, so the URL
 // host and the operator's patterns must be normalized IDENTICALLY here — otherwise a trailing dot or
 // case difference on EITHER side (host or pattern) becomes a policy bypass. (IDN/punycode canonical-
 // ization is not done here: the URL parser yields punycode hosts, so a raw-Unicode pattern entry
-// won't match — an accepted limitation shared with the toolkit allowlist's matcher.)
+// won't match — an accepted limitation shared with the toolkit allowlist's matcher. Nor will an
+// IPv6 pattern written in long form: the URL parser yields the short one.)
 function normalizeHost(h: string): string {
-  return h.toLowerCase().replace(/\.+$/, '')
+  return unmapIpv4(h.toLowerCase().replace(/\.+$/, '').replace(/^\[(.*)\]$/, '$1'))
 }
 
 function normalizePatterns(patterns: string[]): string[] {

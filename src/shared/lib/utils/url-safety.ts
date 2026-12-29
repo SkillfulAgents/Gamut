@@ -62,6 +62,16 @@ function isPrivateIPv6(host: string): boolean {
   return false
 }
 
+/** `::ffff:7f00:1` (as URLs write an IPv4-mapped address) as `127.0.0.1`. */
+export function unmapIpv4(name: string): string {
+  const mapped = /^::ffff:(?:(\d+\.\d+\.\d+\.\d+)|([0-9a-f]{1,4}):([0-9a-f]{1,4}))$/.exec(name)
+  if (!mapped) return name
+  if (mapped[1]) return mapped[1]
+  const high = parseInt(mapped[2], 16)
+  const low = parseInt(mapped[3], 16)
+  return [high >> 8, high & 255, low >> 8, low & 255].join('.')
+}
+
 export function isLocalhostHost(hostname: string): boolean {
   // Root label stripped for the same reason as isPrivateHost below. The two must agree on what
   // counts as loopback: isDeploymentUrlAllowed routes on this one, and a host it calls public

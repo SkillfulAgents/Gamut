@@ -51,9 +51,9 @@ webFetch.post('/fetch', async (c) => {
     // Defense-in-depth re-check: the requested URL was allow-checked pre-dispatch, but a vendor can
     // follow a redirect / canonicalize to a DIFFERENT host. Re-check the returned host so content
     // from a blocked/non-allowed site can't be smuggled past the operator policy via a redirect.
-    // This sees only what the vendor reports: Parallel, Tavily, and Exa without a key follow
-    // redirects and still return the requested URL, so through them a redirect to a blocked host
-    // is not caught.
+    // This sees only what the vendor reports: Exa (also behind the Gamut provider), Parallel, and
+    // Tavily follow redirects and still return the requested URL, so through them a redirect to a
+    // blocked host is not caught.
     if (
       result.url !== url &&
       !isUrlAllowed(result.url, { allowedSites: settings.webAllowedSites, blockedSites: settings.webBlockedSites })
