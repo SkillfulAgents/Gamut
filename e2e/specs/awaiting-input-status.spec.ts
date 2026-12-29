@@ -1,6 +1,7 @@
 import { test, expect, type APIRequestContext, type Page, type TestInfo } from '@playwright/test'
 import { AgentPage } from '../pages/agent.page'
 import { SessionPage } from '../pages/session.page'
+import { mockRecorder } from '../helpers/mock-recorder'
 import {
   createAgent,
   createSession,
@@ -11,9 +12,66 @@ import {
   uniqueSuffix,
   waitForCurrentSessionId,
   waitForPendingProxyReview,
+  waitForSessionIdle,
   type TestAgent,
   type TestSession,
 } from '../helpers/agents'
+
+test('self-invocation follow-ups keep both workers awaiting input before either chat opens', async ({ page, request }, testInfo) => {
+  test.setTimeout(60000)
+  const agent = await createAgent(request, uniqueName(testInfo, 'Coordinator'))
+  const parent = await createSession(request, agent, 'Coordinate the review')
+  await waitForSessionIdle(request, agent, parent)
+  const recorder = mockRecorder<{ type: string; agentSlug: string; proxyToken?: string; sessionId?: string; content?: string }>()
+  const start = await recorder.waitFor(r => r.type === 'container_start' && r.agentSlug === agent.slug && !!r.proxyToken)
+  const invoke = async (prompt: string, sessionId?: string): Promise<string> => {
+    const response = await request.post('/api/x-agent/invoke', {
+      headers: { Authorization: `Bearer ${start.proxyToken}` },
+      data: { _callerSessionId: parent.id, prompt, sessionId },
+    })
+    expect(response.status()).toBe(200)
+    return (await response.json()).sessionId
+  }
+  const path = `/agents/${agent.slug}/sessions`
+  const status = async (id: string) => (await request.get(`/api${path}/${id}`)).json()
+  const login = await invoke('ask login')
+  const question = await invoke('ask question')
+  for (const id of [login, question]) {
+    await expect.poll(() => status(id)).toMatchObject({ isAwaitingInput: true })
+  }
+
+  // Plain text queues behind the login and question. Reading a child's
+  // messages would recover a lost request and mask the regression.
+  await invoke('Stop this run', login)
+  await invoke('Please proceed', question)
+  for (const id of [login, question]) {
+    expect(await status(id)).toMatchObject({ isActive: true, isAwaitingInput: true })
+  }
+  await waitForSessionIdle(request, agent, parent)
+  await gotoAgentHome(page, agent)
+  const home = page.getByTestId('home-recent-sessions')
+  await expect(home.getByLabel('needs input')).toHaveCount(2)
+  await page.goto(`${path}/${parent.id}`)
+  await expect(page.getByTestId('activity-indicator-header')).toContainText('Waiting for')
+  await expect(page.getByTestId('agent-call-activity-row').getByLabel('Waiting for input')).toHaveCount(2)
+  await page.getByTestId('tray-show').click()
+  await page.getByTestId('tray-empty-invoked-agents').click()
+  const tray = page.getByTestId('agent-sessions-tray')
+  await expect(tray.getByRole('link', { name: /Input Needed/ })).toHaveCount(2)
+
+  // Answer the second request first. Only its wait should close.
+  await page.goto(`${path}/${question}`)
+  const worker = new SessionPage(page)
+  await worker.waitForQuestionRequest()
+  await worker.answerQuestion('PostgreSQL')
+  await expect.poll(async () => (await status(parent.id)).waitingOn, { timeout: 15000 }).toMatchObject([{ sessionId: login }])
+  await page.goto(`${path}/${login}`)
+  await page.getByTestId('login-decline').click()
+  await expect.poll(async () => (await status(parent.id)).waitingOn, { timeout: 15000 }).toEqual([])
+  for (const id of [login, question]) {
+    await recorder.waitFor(r => r.type === 'sendMessage' && r.sessionId === parent.id && !!r.content?.includes(`session ${id}) finished:`))
+  }
+})
 
 test.describe('Awaiting Input Status', () => {
   let agentPage: AgentPage
@@ -158,6 +216,8 @@ test.describe('Awaiting Input Status', () => {
     await tray.getByTestId('agent-call-back').click()
     await expect(tray.getByTestId('agent-sessions-done')).toContainText('Choose a database')
     await expect(inputLink).toHaveCount(0)
+    // The final tray refresh can still be fetching the child as the page closes.
+    await page.unrouteAll({ behavior: 'wait' })
   })
 
   test('parallel requests: status stays awaiting_input until all resolved', async ({ page, request }, testInfo) => {
