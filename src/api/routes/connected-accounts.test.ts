@@ -614,6 +614,25 @@ describe('connected-accounts reconnect flow', () => {
     })
   })
 
+  describe('POST /', () => {
+    it.each([
+      ['ca_Ab-1', 200, 1],
+      ['..', 400, 0],
+      ['ca_1?a=1', 400, 0],
+    ])('answers the connection id %s with %i', async (providerConnectionId, status, inserts) => {
+      mockDbSelectLimit.mockResolvedValue([{ id: 'new-acc' }])
+
+      const res = await app.request('http://localhost/api/connected-accounts', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ providerConnectionId, toolkitSlug: 'github', displayName: 'Github' }),
+      })
+
+      expect(res.status).toBe(status)
+      expect(mockDbInsertValues).toHaveBeenCalledTimes(inserts)
+    })
+  })
+
   describe('DELETE /:id', () => {
     it('cancels webhook triggers before deleting the provider connection and account row', async () => {
       mockDbSelectLimit.mockResolvedValue([{
