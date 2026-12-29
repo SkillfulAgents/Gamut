@@ -286,7 +286,9 @@ export class OpenAILiveConversation {
     for (const request of this.inputRequests) {
       if (this.announcedInputRequests.has(request.id)) continue
       this.announcedInputRequests.add(request.id)
-      this.bridge.commentary(`Application input request: ${request.message}`)
+      this.bridge.commentary(`Application input request: ${request.message}${request.answerLater
+        ? ' The backend agent is not paused by this and neither is this conversation: tell the user what is asked and that they can answer it on the card in the application when ready, then carry on normally.'
+        : ''}`)
     }
   }
 

@@ -58,6 +58,7 @@ vi.mock('@shared/lib/services/agent-integration-session-service', () => ({
   listAgentIntegrationSessions: vi.fn(() => []),
   archiveAgentIntegrationSession: vi.fn(), updateAgentIntegrationSessionName: vi.fn(), touchAgentIntegrationSession: vi.fn(), getLastDisplayName: vi.fn(),
 }))
+vi.mock('@shared/lib/services/user-requests', () => ({ closeUserRequestsOf: vi.fn(async () => {}), retryUserAnswers: async () => {} }))
 vi.mock('@shared/lib/agent-actor', async () => {
   // Through the serializing transport in the transport suite, as callers reach a real actor.
   const { viaTestTransport } = await import('@shared/lib/agent-actor/testing/via-test-transport')
@@ -74,7 +75,8 @@ vi.mock('@shared/lib/agent-actor', async () => {
       markActive: state.markActive, markIdle: state.markIdle, attach: state.attach,
       // One snapshot of the session, as the actor's live sessions answer it.
       live: async (sessionId: string) => (await state.beforeLive?.(), {
-        activity: state.activity(sessionId), isActive: state.isActive(sessionId), isAwaitingInput: false,
+        // Published awaiting, as the actor's live sessions answer it: any open card, a detached one included.
+        activity: state.activity(sessionId), isActive: state.isActive(sessionId), isAwaitingInput: state.open(sessionId).length > 0,
         streamAttached: state.isStreamSubscribed(sessionId), openRequests: state.open(sessionId), runtime: null,
       }),
     },
@@ -595,7 +597,7 @@ describe('AgentIntegration host contract', () => {
     expect(acknowledged).not.toHaveBeenCalled()
     state.stop.mockResolvedValue({ path: 'interrupted', interrupted: true, processKept: false, escalated: false })
     await adapter.cancel(acknowledged)
-    expect(state.stop).toHaveBeenCalledWith('session-1', { scope: 'turn' })
+    expect(state.stop).toHaveBeenCalledWith('session-1', { scope: 'turn', closeRequests: true })
     expect(acknowledged).toHaveBeenCalledOnce()
   })
   it.each(['proxy_review', 'x_agent_review'])('routes %s only through its owning session', async kind => {
@@ -688,6 +690,28 @@ it('a health check stops holding a chat whose session settled, and its next mess
   await vi.waitFor(() => expect(state.send).toHaveBeenCalledWith('session-1', 'Object context: back again', expect.any(String)))
   expect(state.create).toHaveBeenCalledOnce()
   expect(state.streams.has('session-1')).toBe(true)
+})
+
+it('a health check stops holding a chat whose idle session waits only on a request a person answers later, and keeps one that also blocks', async () => {
+  const detached = { id: 'call-1', kind: 'secret', blocking: true, payload: { secretName: 'K', detached: true } }
+  const blocking = { id: 'call-2', kind: 'question', blocking: true, payload: {} }
+  await manager.start()
+  await adapter.input('comment-one')
+  await vi.waitFor(() => expect(state.streams.has('session-1')).toBe(true))
+  const queues = (manager as unknown as { messageQueues: Map<string, Promise<void>> }).messageQueues
+  await vi.waitFor(() => expect(queues.size).toBe(0))
+
+  state.open.mockReturnValue([detached, blocking])
+  try {
+    await (manager as unknown as { runHealthChecks: () => Promise<void> }).runHealthChecks()
+    expect(state.streams.has('session-1')).toBe(true)
+
+    state.open.mockReturnValue([detached])
+    await (manager as unknown as { runHealthChecks: () => Promise<void> }).runHealthChecks()
+    expect(state.streams.has('session-1')).toBe(false)
+  } finally {
+    state.open.mockReturnValue([])
+  }
 })
 
 it('follows a chat it no longer holds when its session starts a turn from another surface', async () => {

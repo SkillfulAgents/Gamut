@@ -13,7 +13,9 @@
  */
 import type { HostCalls, HostPort, HostScriptOutput, ComputerUsePermissionStatus } from './host-port'
 import type { ComputerUseOps, ContainerOps, InputOps, MessageOps } from './types'
-import type { PendingUserInputRequest } from '@shared/lib/tools/requests/request-schema'
+import { isDetachedRequest, type PendingUserInputRequest } from '@shared/lib/tools/requests/request-schema'
+import { answerNotice } from '@shared/lib/tools/requests/answer-notice'
+import { quoteLines } from '@shared/lib/utils/system-message'
 import { ANY_APPLICATION_LEVEL, type ComputerUsePermissionLevel, type PermissionGrantType } from '@shared/lib/computer-use/types'
 import { capturesScreen, isSystemTarget } from '@shared/lib/computer-use/commands'
 import { background } from '@shared/lib/background'
@@ -164,13 +166,19 @@ export async function runScript(actor: HostRunActor, host: HostPort, run: Script
     if (guard.stillWanted && !guard.stillWanted()) return { status: 'abandoned' }
     const result = await host.call('hostScript', { script, scriptType })
 
-    const undelivered = await resolveInput(actor, toolUseId, formatScriptOutput(result))
-    if (undelivered !== null) return { status: 'undeliverable', detail: undelivered }
-    if (request.autoApproved) {
-      // No tab ever showed this request, so none needs telling it settled.
-      await actor.inputs.resolve(toolUseId, 'answered')
+    if (isDetachedRequest(request)) {
+      // Its call already returned: the output goes to the agent as a message.
+      const notice = answerNotice(request, { outcome: 'answered', value: result, text: quoteLines(formatScriptOutput(result)) })
+      await host.call('deliverUserAnswer', { agentSlug: actor.slug, requestId: toolUseId, outcome: 'answered', notice })
     } else {
-      await actor.inputs.complete(sessionId, toolUseId, 'answered')
+      const undelivered = await resolveInput(actor, toolUseId, formatScriptOutput(result))
+      if (undelivered !== null) return { status: 'undeliverable', detail: undelivered }
+      if (request.autoApproved) {
+        // No tab ever showed this request, so none needs telling it settled.
+        await actor.inputs.resolve(toolUseId, 'answered')
+      } else {
+        await actor.inputs.complete(sessionId, toolUseId, 'answered')
+      }
     }
     host.send('analytics', { event: 'script_executed', properties: { scriptType, exitCode: result.exitCode } })
     return { status: 'resolved' }

@@ -125,6 +125,54 @@ describe('ClaudeCodeProcess AskUserQuestion decline', () => {
     proc = null
   })
 
+  it('gives a question answered later no answer, and the model the note beside it, once', async () => {
+    let canUseTool: CanUseTool
+    ;({ proc, canUseTool } = await startProcess(['ask_user_question_unanswered_v1']))
+
+    const result = await ask(canUseTool, 'ask-7', () => inputManager.resolve('ask-7', { pending: 'Not answered yet.' }))
+    expect(result).toEqual({ behavior: 'allow', updatedInput: { questions: QUESTIONS, answers: {} } })
+
+    const { PostToolUse } = queryCalls[0].options.hooks as Record<string, Array<{ matcher?: string; hooks: Array<(input: unknown, toolUseId?: string) => Promise<unknown>> }>>
+    const hook = PostToolUse.find(({ matcher }) => matcher === 'AskUserQuestion')!.hooks[0]
+    expect(await hook({}, 'ask-8')).toEqual({})
+    expect(await hook({}, 'ask-7')).toEqual({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: 'Not answered yet.' } })
+    expect(await hook({}, 'ask-7')).toEqual({})
+  })
+
+  const stream = (type: string, parent: string | null = null) => pushers[0]({ type: 'stream_event', parent_tool_use_id: parent, event: { type } })
+
+  it('ends a question answered later only once its message is whole, as the CLI skips a call that arrives after', async () => {
+    let canUseTool: CanUseTool
+    ;({ proc, canUseTool } = await startProcess(['ask_user_question_unanswered_v1']))
+    stream('message_start')
+    let ended = false
+    void ask(canUseTool, 'ask-9', () => inputManager.resolve('ask-9', { pending: 'Not answered yet.' })).then(() => { ended = true })
+    await tick()
+    stream('message_stop', 'a-subagent')
+    await tick()
+    expect(ended).toBe(false)
+
+    stream('message_stop')
+    await tick()
+    expect(ended).toBe(true)
+  })
+
+  it.each([
+    ['the turn ends', () => pushers[0]({ type: 'result', subtype: 'error_during_execution' })],
+    ['it is aborted', (aborter: AbortController) => aborter.abort()],
+  ])('does not hold it once %s, though its message was cut short', async (_when, cut) => {
+    let canUseTool: CanUseTool
+    ;({ proc, canUseTool } = await startProcess(['ask_user_question_unanswered_v1']))
+    stream('message_start')
+    const aborter = new AbortController()
+    const answer = canUseTool('AskUserQuestion', { questions: QUESTIONS }, { toolUseID: 'ask-10', signal: aborter.signal })
+    await tick()
+    inputManager.resolve('ask-10', { pending: 'Not answered yet.' })
+    await tick()
+    cut(aborter)
+    expect(await Promise.race([answer, tick(500).then(() => 'still waiting')])).toMatchObject({ behavior: 'allow' })
+  })
+
   it('passes a typed reason on in the notes of the skipped question', async () => {
     let canUseTool: CanUseTool
     ;({ proc, canUseTool } = await startProcess(['ask_user_question_unanswered_v1']))

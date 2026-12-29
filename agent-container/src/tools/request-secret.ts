@@ -1,18 +1,21 @@
 /**
  * Request Secret Tool - Allows agents to request secrets from users
  *
- * This tool creates a pending request that blocks until the user provides
- * or declines to provide the secret. The secret is then made available
- * as an environment variable.
+ * This tool creates a pending request. The host releases it with the answer,
+ * or at once with a note that the answer arrives later as a message
+ * (`pendingNote`). A provided secret is made available as an environment variable.
  */
 
 import { tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
-import { inputManager } from '../input-manager'
+import { inputManager, pendingNote } from '../input-manager'
+import { ANSWER_ARRIVES_LATER, secretSavedText } from '../request-answers'
 
 export const requestSecretTool = tool(
   'request_secret',
   `Request a secret (API key, token, password) from the user. The user will be prompted to provide the value through the UI. Use this when you need credentials that are not already available in your environment.
+
+${ANSWER_ARRIVES_LATER}
 
 After the user provides the secret, it will be available as an environment variable with the name you specified.
 
@@ -56,14 +59,16 @@ Always check your available environment variables first (listed at the start of 
     console.log(`[request_secret] Using toolUseId: ${toolUseId}`)
 
     try {
-      // This blocks until the user provides or declines the secret
+      // Parked until the host releases it: the answer, a decline, or a pending note when a person answers later
       // The request is keyed by toolUseId (captured via PreToolUse hook)
       // Wait for the user to provide the secret (value is set via /env endpoint)
-      await inputManager.createPending(
+      const answered = await inputManager.createPending(
         toolUseId,
         args.secretName,
         args.reason
       )
+      const note = pendingNote(answered)
+      if (note !== null) return { content: [{ type: 'text' as const, text: note }] }
 
       // If we get here, the user provided the secret and it's now in process.env
       // (set by the server before resolving)
@@ -75,7 +80,7 @@ Always check your available environment variables first (listed at the start of 
         content: [
           {
             type: 'text' as const,
-            text: `Secret ${args.secretName} has been saved to /workspace/.env. When running Python scripts with uv, use: uv run --env-file .env your_script.py`,
+            text: secretSavedText(args.secretName),
           },
         ],
       }

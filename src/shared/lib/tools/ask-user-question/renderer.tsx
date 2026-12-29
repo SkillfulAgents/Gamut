@@ -3,7 +3,7 @@ import { CircleHelp } from 'lucide-react'
 import type { ToolRendererProps } from '../renderer-types'
 import { askUserQuestionDef, type AskUserQuestionInput } from './definition'
 import { InlineMarkdown } from '../requests/inline-markdown'
-import type { UnansweredReason } from '../types'
+import type { Question, UnansweredReason } from '../types'
 
 const UNANSWERED_LABELS: Record<UnansweredReason, string> = {
   skipped: 'Skipped',
@@ -33,9 +33,78 @@ function parseAnswers(result: string): Record<string, string> {
 }
 
 function ExpandedView({ input, result, isError, unansweredQuestions, unansweredNotes }: ToolRendererProps) {
-  const { questions } = parseInput(input)
-  const answers = result && !isError ? parseAnswers(result) : {}
+  return (
+    <QuestionAnswers
+      questions={parseInput(input).questions}
+      answers={result && !isError ? parseAnswers(result) : {}}
+      unansweredQuestions={unansweredQuestions}
+      unansweredNotes={unansweredNotes}
+      error={isError ? result ?? undefined : undefined}
+    />
+  )
+}
 
+/**
+ * The options an answer names: one, or the labels a multi-select's card joined
+ * with commas (a label can hold one itself). None for text the person typed.
+ */
+function chosenLabels(question: Question, answer: string): string[] {
+  const labels = (question.options ?? []).map((option) => option.label)
+  if (labels.includes(answer)) return [answer]
+  if (!question.multiSelect) return []
+  const chosen: string[] = []
+  const longestFirst = [...labels].sort((a, b) => b.length - a.length)
+  for (let rest = answer; ;) {
+    const label = longestFirst.find((candidate) => !chosen.includes(candidate) && (rest === candidate || rest.startsWith(`${candidate}, `)))
+    if (label === undefined) return []
+    chosen.push(label)
+    if (rest === label) return chosen
+    rest = rest.slice(label.length + 2)
+  }
+}
+
+/** A question's options, the chosen ones ticked, and an answer the person typed as a ticked row of its own. */
+function QuestionOptions({ question, answer }: { question: Question; answer: string | undefined }) {
+  const options = question.options ?? []
+  const chosen = answer ? chosenLabels(question, answer) : []
+  const typed = chosen.length === 0 ? answer : undefined
+  if (options.length === 0 && !typed) return null
+  const rowClass = (selected: boolean) => `text-xs flex items-start gap-1 ${selected ? 'font-medium text-foreground' : 'text-muted-foreground'}`
+  return (
+    <div className="ml-2 space-y-0.5">
+      {options.map((opt, j) => {
+        const isSelected = chosen.includes(opt.label)
+        return (
+          <div key={j} className={rowClass(isSelected)}>
+            <span className="shrink-0">{isSelected ? '✓' : '○'}</span>
+            <span>
+              <InlineMarkdown>{opt.label}</InlineMarkdown>
+              {opt.description && (
+                <span className="text-muted-foreground font-normal ml-1">- <InlineMarkdown>{opt.description}</InlineMarkdown></span>
+              )}
+            </span>
+          </div>
+        )
+      })}
+      {/* What the person typed is shown as typed; the options are agent text, drawn as Markdown. */}
+      {typed && (
+        <div className={rowClass(true)} data-testid="ask-user-question-typed">
+          <span className="shrink-0">✓</span>
+          <span className="whitespace-pre-wrap break-words">{typed}</span>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Each question with its options, what the person chose or typed ticked. */
+export function QuestionAnswers({ questions, answers, unansweredQuestions, unansweredNotes, error }: {
+  questions: AskUserQuestionInput['questions']
+  answers: Record<string, string>
+  unansweredQuestions?: ToolRendererProps['unansweredQuestions']
+  unansweredNotes?: ToolRendererProps['unansweredNotes']
+  error?: string
+}) {
   const reasonFor = (question: string) => unansweredNotes?.[question] ?? answers[question]
 
   return (
@@ -52,10 +121,9 @@ function ExpandedView({ input, result, isError, unansweredQuestions, unansweredN
           {/* Question text */}
           <div className="text-xs font-medium"><InlineMarkdown>{q.question}</InlineMarkdown></div>
 
-          {/* Answer, or how the question went unanswered. An unanswered
-              question's note (or answer text, from older CLIs) is the reason
-              the agent read, so it is shown as that, muted, never as a (green)
-              answer. */}
+          {/* How the question went unanswered. Its note (or answer text, from
+              older CLIs) is the reason the agent read, so it is shown as that,
+              never as an answer. */}
           {unansweredQuestions?.[q.question] ? (
             <div
               className="bg-background text-muted-foreground rounded-item px-2 py-1 text-xs"
@@ -64,45 +132,16 @@ function ExpandedView({ input, result, isError, unansweredQuestions, unansweredN
               <span className="font-medium">{UNANSWERED_LABELS[unansweredQuestions[q.question]]}</span>
               {reasonFor(q.question) && <span> · {reasonFor(q.question)}</span>}
             </div>
-          ) : answers[q.question] && (
-            <div className="bg-background text-green-800 dark:text-green-200 rounded-item px-2 py-1 text-xs">
-              {/* An answer that is one of the options is agent text and is drawn like the
-                  option below it. Anything else is what the person typed: shown as typed. */}
-              {q.options?.some((opt) => opt.label === answers[q.question])
-                ? <InlineMarkdown>{answers[q.question]}</InlineMarkdown>
-                : answers[q.question]}
-            </div>
-          )}
+          ) : null}
 
-          {/* Options with selected indicator */}
-          {q.options && q.options.length > 0 && (
-            <div className="ml-2 space-y-0.5">
-              {q.options.map((opt, j) => {
-                const isSelected = !unansweredQuestions?.[q.question] && answers[q.question] === opt.label
-                return (
-                  <div
-                    key={j}
-                    className={`text-xs flex items-start gap-1 ${isSelected ? 'font-medium text-foreground' : 'text-muted-foreground'}`}
-                  >
-                    <span className="shrink-0">{isSelected ? '✓' : '○'}</span>
-                    <span>
-                      <InlineMarkdown>{opt.label}</InlineMarkdown>
-                      {opt.description && (
-                        <span className="text-muted-foreground font-normal ml-1">- <InlineMarkdown>{opt.description}</InlineMarkdown></span>
-                      )}
-                    </span>
-                  </div>
-                )
-              })}
-            </div>
-          )}
+          <QuestionOptions question={q} answer={unansweredQuestions?.[q.question] ? undefined : answers[q.question]} />
         </div>
       ))}
 
       {/* Error case */}
-      {isError && result && (
+      {error && (
         <div className="bg-background text-red-800 dark:text-red-200 rounded-item p-2 text-xs">
-          {result}
+          {error}
         </div>
       )}
     </div>

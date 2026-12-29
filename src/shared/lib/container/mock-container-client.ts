@@ -779,6 +779,17 @@ export class HookBlockScenario implements MockScenario {
   }
 }
 
+/** A call the host freed to be answered later, as the real container ends it. Null for any other resolution. */
+function mockWaitingResult(pending: { inputType: string } | undefined, init: RequestInit | undefined): string | null {
+  try {
+    const note = (JSON.parse(String(init?.body)) as { value?: { pending?: unknown } }).value?.pending
+    if (typeof note !== 'string') return null
+    return pending?.inputType === 'question' ? 'The user did not answer the questions.' : note
+  } catch {
+    return null
+  }
+}
+
 /**
  * A question the person declined, as the real container ends it on a CLI with
  * `ask_user_question_unanswered_v1`: annotated `unanswered`, with a typed reason
@@ -1139,12 +1150,16 @@ export class UserInputRequestScenario implements MockScenario {
       toolIds.push(`tool_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`)
     }
 
+    let endMessage = () => {}
+    const messageEnds = new Promise<void>((resolve) => { endMessage = resolve })
+
     // Register pending inputs BEFORE emitting any events, so that
     // resolve/reject calls from the API can find and decrement the count.
     client.registerPendingInputs(sessionId, tools.length, {
       holdResultsUntilAll: this.opts?.holdResultsUntilAll,
       // AskUserQuestion parks as 'question'; the others keep their tool name here.
       inputs: tools.map((tool, i) => ({ toolUseId: toolIds[i], inputType: tool.name === 'AskUserQuestion' ? 'question' : tool.name, input: tool.input })),
+      messageEnds,
     })
 
     // Write the user message entry immediately so the JSONL file exists on disk.
@@ -1252,6 +1267,7 @@ export class UserInputRequestScenario implements MockScenario {
         type: 'assistant',
         content: { type: 'assistant', message: { content: assistantContent } },
       })
+      endMessage()
     })
   }
 }
@@ -3069,7 +3085,8 @@ West</textarea></label>
   // Track pending user input requests per session for auto-completion
   private pendingInputCounts: Map<string, number> = new Map()
   // The parked requests themselves, for GET /inputs/pending
-  private pendingInputs: Map<string, { sessionId: string; inputType: string; input?: Record<string, unknown> }> = new Map()
+  private pendingInputs: Map<string, { sessionId: string; inputType: string; input?: Record<string, unknown>; messageEnds?: Promise<void> }> = new Map()
+  private readonly settledInputs = new Set<string>()
   // Delay between the last input resolving and the turn-ending 'result', per
   // session (default 50ms). Scenarios that must expose the post-resolve window
   // (agent resumed, not yet settled) register a longer one.
@@ -3199,10 +3216,10 @@ West</textarea></label>
   registerPendingInputs(
     sessionId: string,
     count: number,
-    opts?: { completionDelayMs?: number; holdResultsUntilAll?: boolean; inputs?: Array<{ toolUseId: string; inputType: string; input?: Record<string, unknown> }> },
+    opts?: { completionDelayMs?: number; holdResultsUntilAll?: boolean; inputs?: Array<{ toolUseId: string; inputType: string; input?: Record<string, unknown> }>; messageEnds?: Promise<void> },
   ): void {
     this.pendingInputCounts.set(sessionId, count)
-    for (const input of opts?.inputs ?? []) this.pendingInputs.set(input.toolUseId, { sessionId, inputType: input.inputType, input: input.input })
+    for (const input of opts?.inputs ?? []) this.pendingInputs.set(input.toolUseId, { sessionId, inputType: input.inputType, input: input.input, messageEnds: opts?.messageEnds })
     if (opts?.completionDelayMs !== undefined) {
       this.inputCompletionDelays.set(sessionId, opts.completionDelayMs)
     }
@@ -3689,8 +3706,15 @@ West</textarea></label>
         // Malformed escape — keep the raw path segment (mock tool ids are alphanumeric anyway)
       }
       console.log(`[MockContainerClient] Input ${resolveMatch[2]}: ${fetchPath}`)
+      const ok = () => new Response(JSON.stringify({ success: true }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      // Settled already: the real container keeps a second one for a call that never comes.
+      if (this.settledInputs.has(toolUseId)) return ok()
       const pendingInput = this.pendingInputs.get(toolUseId)
       this.pendingInputs.delete(toolUseId)
+      if (pendingInput) this.settledInputs.add(toolUseId)
+      const waiting = resolveMatch[2] === 'resolve' ? mockWaitingResult(pendingInput, init) : null
+      // Freed to be answered later: the call ends once the message that made it is whole, as in the real container.
+      if (waiting !== null) await pendingInput?.messageEnds
       const skippedQuestion = resolveMatch[2] === 'reject' ? mockSkippedQuestionResult(pendingInput, init) : null
       // Find the session with pending inputs (we only have one active at a time in tests)
       for (const [sessionId, count] of this.pendingInputCounts) {
@@ -3706,7 +3730,7 @@ West</textarea></label>
             type: 'tool_result',
             tool_use_id: toolUseId,
             content: skippedQuestion?.content
-              ?? (resolveMatch[2] === 'resolve' ? 'User provided input' : 'User declined the request'),
+              ?? (resolveMatch[2] === 'resolve' ? waiting ?? 'User provided input' : 'User declined the request'),
           }]
           const sidechainParent = this.sidechainToolParents.get(toolUseId)
           if (sidechainParent) {
@@ -3782,10 +3806,7 @@ West</textarea></label>
           break
         }
       }
-      return new Response(JSON.stringify({ success: true }), {
-        status: 200,
-        headers: { 'Content-Type': 'application/json' },
-      })
+      return ok()
     }
 
     return new Response(JSON.stringify({}), {

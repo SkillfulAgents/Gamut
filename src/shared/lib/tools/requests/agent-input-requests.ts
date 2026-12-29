@@ -308,10 +308,14 @@ export class AgentInputRequests {
    * settle the request; `resolve` drops the claim with the entry, so the
    * success path needs no explicit release. The claim is a lease: one whose
    * release never came (a caller across a transport that lost it) lapses
-   * after `leaseMs`, so the request does not stay undecidable.
+   * after `leaseMs`, so the request does not stay undecidable. A request kept
+   * outside the store (a row) is claimed the same way when the caller hands it in.
    */
-  claimRequest(id: string, leaseMs: number = CLAIM_LEASE_MS): { token: string; request: PendingUserInputRequest } | null {
-    const request = this.requests.get(id)
+  claimRequest(
+    id: string,
+    leaseMs: number = CLAIM_LEASE_MS,
+    request: PendingUserInputRequest | undefined = this.requests.get(id),
+  ): { token: string; request: PendingUserInputRequest } | null {
     if (!request) return null
     const held = this.claimed.get(id)
     if (held && held.expiresAt > Date.now()) return null

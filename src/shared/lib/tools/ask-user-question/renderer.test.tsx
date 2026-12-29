@@ -12,11 +12,30 @@ const input = {
 }
 
 describe('AskUserQuestion transcript view', () => {
-  it('shows an answer as the answer, with its option ticked', () => {
-    render(<ExpandedView input={input} result={'The user answered: "Which color?"="Blue".'} />)
-    expect(screen.getByText('Blue', { selector: 'div' })).toBeInTheDocument()
+  /** The ticked rows, as read. */
+  const ticked = () => screen.queryAllByText('✓').map((tick) => tick.parentElement!.textContent)
+
+  it('ticks the chosen option, and says the answer nowhere else', () => {
+    const { container } = render(<ExpandedView input={input} result={'The user answered: "Which color?"="Blue".'} />)
+    expect(ticked()).toEqual(['✓Blue'])
+    expect(container.textContent!.match(/Blue/g)).toHaveLength(1)
     expect(screen.queryByTestId('ask-user-question-unanswered')).not.toBeInTheDocument()
-    expect(screen.getByText('✓')).toBeInTheDocument()
+  })
+
+  it('shows a typed answer as a ticked row after the options', () => {
+    render(<ExpandedView input={input} result={'The user answered: "Which color?"="Teal, like the logo".'} />)
+    expect(ticked()).toEqual(['✓Teal, like the logo'])
+    expect(screen.getByTestId('ask-user-question-typed')).toBeInTheDocument()
+  })
+
+  it.each([
+    ['Blue, Red', ['✓Red', '✓Blue']],
+    ['Red, white, Red', ['✓Red', '✓Red, white']],
+    ['Red and something else', ['✓Red and something else']],
+  ])('ticks every option a multi-select answer names, or shows what was typed: %j', (answer, expected) => {
+    const options = [{ label: 'Red', description: '' }, { label: 'Red, white', description: '' }, { label: 'Blue', description: '' }]
+    render(<ExpandedView input={{ questions: [{ ...input.questions[0], options, multiSelect: true }] }} result={`The user answered: "Which color?"="${answer}".`} />)
+    expect(ticked()).toEqual(expected)
   })
 
   it('shows a skipped question as skipped, with the reason from its note', () => {
@@ -95,18 +114,11 @@ describe('AskUserQuestion transcript view', () => {
       expect(ticked).toHaveClass('font-medium')
     })
 
-    it('draws a chosen option in the answer line the way the option is drawn, and a typed answer as typed', () => {
-      const question = markdownInput.questions[0].question
-      const { container, rerender } = render(
-        <ExpandedView input={markdownInput} result={`The user answered: "${question}"="**Nightly** at \`03:00\`".`} />,
-      )
-      const answerLine = () => container.querySelector('.text-green-800')!
-      expect(answerLine()).toHaveTextContent('Nightly at 03:00')
-      expect(answerLine().querySelector('strong')).toHaveTextContent('Nightly')
-
-      rerender(<ExpandedView input={markdownInput} result={`The user answered: "${question}"="at *my* time".`} />)
-      expect(answerLine()).toHaveTextContent('at *my* time')
-      expect(answerLine().querySelector('em')).toBeNull()
+    it('shows a typed answer as typed, Markdown symbols included', () => {
+      render(<ExpandedView input={markdownInput} result={`The user answered: "${markdownInput.questions[0].question}"="at *my* time".`} />)
+      const typed = screen.getByTestId('ask-user-question-typed')
+      expect(typed).toHaveTextContent('at *my* time')
+      expect(typed.querySelector('em')).toBeNull()
     })
 
     it.each([

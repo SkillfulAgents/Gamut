@@ -29,6 +29,8 @@ export interface VoiceAgentState {
 export interface VoiceInputRequest {
   id: string
   message: string
+  /** The agent does not wait on it: the person is told of it, and the conversation goes on. */
+  answerLater?: boolean
 }
 export type VoiceAgentEvent =
   | { type: 'state'; state: VoiceAgentState }

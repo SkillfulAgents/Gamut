@@ -92,6 +92,8 @@ const mockAgentCapabilities: Record<'subagents' | 'workflows', 'allow' | 'review
   subagents: 'allow',
   workflows: 'allow',
 }
+// Requests stay blocking here: these cases pin the press path the still-blocking kinds take.
+vi.mock('@shared/lib/services/user-requests', async (importOriginal) => ({ ...(await importOriginal<object>()), openUserRequest: async () => {} }))
 vi.mock('@shared/lib/config/settings', () => ({
   getEffectiveModels: () => ({
     agentModel: 'claude-sonnet-4-5',

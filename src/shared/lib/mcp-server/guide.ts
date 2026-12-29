@@ -61,7 +61,7 @@ export const GUIDE: Record<GuideTopic, string> = {
     'invoke_agent sends an agent a prompt: without session_id it starts a new session, with session_id it continues that one. ask_team_brain is the same, aimed at the Team Brain agent.',
     'The call waits up to wait_seconds (default 45, at most 50) and answers one shape: session_id, status, last_message, delivered_files and pending_request.',
     '- completed: last_message is the agent\'s reply.',
-    '- running: the agent is still working. Call wait_for_session with the agent and session_id, as often as needed. Do NOT call invoke_agent again for the same request: that starts a second run.',
+    '- running: the agent is still working. Call wait_for_session with the agent and session_id, as often as needed. Do NOT call invoke_agent again for the same request: that starts a second run. With a pending_request, it asked the person for something and works on meanwhile: tell them, and give them pending_request.open_in_gamut_url.',
     '- awaiting_input: the agent needs something. When pending_request.kind is "question", answer it with invoke_agent, the same session_id and your answer as prompt (ask the person you work for when you do not know). Any other kind (a secret, a sign-in, a connected account, a file, an approval, computer use) needs the person in Gamut: give them pending_request.open_in_gamut_url, then call wait_for_session.',
     '- failed: the turn ended with an error; last_message says what happened.',
     'Sessions you start here are marked as coming through MCP. The person sees them under "Called from Other Agents" in Gamut, and in their session list once an agent asks them something.',

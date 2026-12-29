@@ -47,7 +47,7 @@ const WAIT_ANNOTATIONS = {
   openWorldHint: false,
 } as const satisfies Omit<ToolAnnotations, 'title'>
 
-const RESULT_HELP = 'Returns session_id and status: completed (last_message is the reply), running (still working: call wait_for_session, do not invoke again), awaiting_input (pending_request says what the agent needs; a question is answered by invoke_agent with the same session_id), or failed. delivered_files lists files the agent handed over (get_file_download fetches one).'
+const RESULT_HELP = 'Returns session_id and status: completed (last_message is the reply), running (still working: call wait_for_session, do not invoke again; a pending_request here is something it asked the person while it works on: tell them), awaiting_input (pending_request says what the agent needs; a question is answered by invoke_agent with the same session_id), or failed. delivered_files lists files the agent handed over (get_file_download fetches one).'
 
 export const invokeAgentTool = defineTool({
   name: 'invoke_agent',
@@ -56,7 +56,7 @@ export const invokeAgentTool = defineTool({
   scope: 'run',
   input: z.object({
     agent: agentRefSchema,
-    prompt: promptSchema.describe('What to ask or tell the agent. When the session waits on a question (status awaiting_input, pending_request.kind "question"), your answer.'),
+    prompt: promptSchema.describe('What to ask or tell the agent. When the session asked one question (pending_request.kind "question"), your answer.'),
     session_id: sessionIdSchema.optional().describe('Continue this session (from a previous result or list_sessions). Omit to start a new session.'),
     attachments: z.array(z.string().min(1).max(64)).max(MAX_ATTACHMENTS).optional().describe('Upload ids from prepare_file_upload, after the file was PUT to its upload_url. Each id is used once; the agent sees the files\' workspace paths.'),
     wait_seconds: waitSecondsSchema,

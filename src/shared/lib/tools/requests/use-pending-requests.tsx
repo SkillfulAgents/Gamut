@@ -14,7 +14,7 @@ import { getRequiredPermissionLevel } from '@shared/lib/computer-use/types'
 import { callTargets } from '@shared/lib/computer-use/commands'
 import { commandLineOf, computerUseMethodFromToolName, isComputerUseToolName } from '@shared/lib/computer-use/command-line'
 import { askUserQuestionDef } from '../ask-user-question/definition'
-import { PARKED_CALL_KINDS, type PendingUserInputRequest } from './request-schema'
+import { PARKED_CALL_KINDS, isDetachedRequest, type PendingUserInputRequest } from './request-schema'
 import { loginVaultPayloadSchema, summarizeLoginFields, summarizeLoginWays, type LoginFieldSummary, type LoginVaultPayload, type LoginWay } from '../request-login/login-request'
 
 interface UsePendingRequestsArgs {
@@ -60,6 +60,16 @@ function createPendingRequestBuckets(): PendingRequestBuckets {
     computerUseRequests: [],
   }
 }
+
+/**
+ * The buckets whose stream and transcript fallbacks show only requests the
+ * server holds: sign-in, computer use, and the kinds that detach
+ * (`detachesRequest`, integration setup aside: it comes from the registry alone).
+ */
+const HELD_UNTIL_REGISTERED: ReadonlySet<keyof PendingRequestBuckets> = new Set([
+  'loginRequests', 'computerUseRequests',
+  'questionRequests', 'secretRequests', 'connectedAccountRequests', 'fileRequests', 'remoteMcpRequests', 'scriptRunRequests',
+])
 
 // The single merge rule the per-kind memos used to duplicate eight times:
 // first occurrence of a toolUseId across the ordered sources wins, dismissed
@@ -618,6 +628,8 @@ export function usePendingBrowserInputRequests(
 interface UsePendingRequestsResult {
   items: PendingRequestDescriptor[]
   count: number
+  /** Keys of the items the agent does not wait on: it works on, and the answer reaches it as a message. */
+  answerLaterIds: ReadonlySet<string>
 }
 
 export function usePendingRequests({
@@ -655,14 +667,20 @@ export function usePendingRequests({
     // composer behind a dead card. Agent-scoped reviews render regardless:
     // they outlive any one turn. So do review and re-auth cards scoped to this
     // session: they hold a parked proxy call, which a background script can
-    // keep waiting after the turn ends.
+    // keep waiting after the turn ends. So do requests a person answers
+    // later: their call already returned, and the card holds the request.
     return projectUnifiedRequests(
-      isActive ? requests : requests.filter((r) => r.scope.sessionId === undefined || PARKED_CALL_KINDS.has(r.kind)),
+      isActive ? requests : requests.filter((r) => r.scope.sessionId === undefined || PARKED_CALL_KINDS.has(r.kind) || isDetachedRequest(r)),
     )
   }, [sessionId, unifiedRequestsData, isActive])
   // Requests the server holds open for this session, registered or recovered.
   const openRequestIds = useMemo(
     () => new Set((sessionId ? unifiedRequestsData ?? [] : []).map((request) => request.id)),
+    [sessionId, unifiedRequestsData],
+  )
+  // The cards that hold nothing up: their call returned, and the agent works on until the person answers.
+  const answerLaterIds = useMemo(
+    () => new Set((sessionId ? unifiedRequestsData ?? [] : []).filter(isDetachedRequest).map((request) => request.id)),
     [sessionId, unifiedRequestsData],
   )
   const pendingProxyReviews = unified.reviews
@@ -765,12 +783,14 @@ export function usePendingRequests({
             ? suppressedComputerUseIds
             : undefined
       // A sign-in request has no card until the host decides it needs the
-      // user (it may sign in from the vault instead), and a computer-use call
+      // user (it may sign in from the vault instead), a computer-use call
       // none until the host has placed and checked it (it may wait its turn
-      // behind the session's earlier calls, then run under a grant): their
-      // fallbacks only fill in requests the server holds, such as one
+      // behind the session's earlier calls, then run under a grant), and a
+      // request a person answers later none until the host has saved its row
+      // (a decision on a card the server does not hold yet would be lost):
+      // their fallbacks only fill in requests the server holds, such as one
       // recovered after a restart, which carries no payload.
-      const fallback = (requests: PendingRequestBuckets[typeof kind]) => (kind === 'loginRequests' || kind === 'computerUseRequests'
+      const fallback = (requests: PendingRequestBuckets[typeof kind]) => (HELD_UNTIL_REGISTERED.has(kind)
         ? (requests as Array<{ toolUseId: string }>).filter((request) => openRequestIds.has(request.toolUseId))
         : requests) as PendingRequestBuckets[typeof kind]
       mergeBucket(
@@ -802,10 +822,10 @@ export function usePendingRequests({
   }, [unified.capabilityReviews, isActive, dismissedRequestIds])
 
   // Integration setup asks come from the registry alone, like capability reviews.
+  // An idle session holds detached ones only (see `unified`).
   const pendingIntegrationSetupRequests = useMemo(() => {
-    if (!isActive) return []
     return unified.integrationSetups.filter((r) => !dismissedRequestIds.has(r.toolUseId))
-  }, [unified.integrationSetups, isActive, dismissedRequestIds])
+  }, [unified.integrationSetups, dismissedRequestIds])
 
   // Track arrival order so the stack is chronological. Each id gets a
   // monotonically increasing sequence number the first time it appears.
@@ -1056,5 +1076,5 @@ export function usePendingRequests({
     getArrivalOrder, handleRequestComplete, handleProxyReviewComplete,
   ])
 
-  return { items, count: items.length }
+  return { items, count: items.length, answerLaterIds }
 }

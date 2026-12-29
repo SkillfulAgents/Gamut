@@ -9,7 +9,7 @@ export const requestBrowserInputTool = tool(
 
 Never call it on a sign-in's verification page that shows "Try another way" (or another list of ways) before the user picked the way: open that list and have the user choose first.
 
-Do NOT use this tool when you only need information or a decision from the user (a phone number, address, which option to pick — such as which way to verify a sign-in — whether to submit). Ask with AskUserQuestion instead, then fill the page yourself — the answer is easier to give and stays in the conversation for next time.
+Do NOT use this tool when you only need information or a decision from the user (a phone number, address, which option to pick — such as which way to verify a sign-in — whether to submit). Ask with AskUserQuestion instead, then fill the page yourself once they answer — the answer is easier to give and stays in the conversation for next time.
 
 The user will see your message and requirements in the UI alongside the browser preview. The tool blocks until the user clicks "Complete" or chooses to chat with you instead. After the user completes, take a browser snapshot to see the current state.
 

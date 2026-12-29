@@ -577,7 +577,7 @@ export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessage
         ready={voice.ready}
         agentName={voiceAgent?.name}
         agent={voiceAgent}
-        waitingForInput={(inputRequests?.length ?? 0) > 0}
+        waitingForInput={inputRequests?.some((request) => !request.answerLater) ?? false}
         userSpeaking={voice.userSpeaking}
         utterance={voice.utterance}
         transcript={voice.transcript}

@@ -164,7 +164,7 @@ These are available to every agent out of the box:
 | **Dashboard tools** | Create, start, and manage interactive dashboards |
 | **Schedule Task** | Create one-time or recurring scheduled tasks |
 | **Deliver File** | Send a file from the container to the user |
-| **Ask User** | Pause and ask the user a question |
+| **Ask User** | Ask the user a question; the agent keeps working, and the answer reaches it when the user replies |
 
 #### MCP servers
 

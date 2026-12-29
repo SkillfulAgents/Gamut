@@ -9,6 +9,7 @@ import { useMessageStream } from '@renderer/hooks/use-message-stream'
 import { useElapsedTimer } from '@renderer/hooks/use-elapsed-timer'
 import { useAgent } from '@renderer/hooks/use-agents'
 import { usePendingUserRequests } from '@shared/lib/tools/requests/use-pending-user-requests'
+import { isDetachedRequest } from '@shared/lib/tools/requests/request-schema'
 import { apiFetch } from '@renderer/lib/api'
 import { useSessionBackgroundTasks } from '@renderer/context/session-background-tasks-context'
 import { resolveProviderError } from '@renderer/components/provider-error/provider-error-registry'
@@ -77,8 +78,9 @@ export function AgentActivityIndicator({ sessionId, agentSlug }: AgentActivityIn
   // capability_review used to read as "Working…" while a card was parked.
   const tray = useSessionTray()
   const voiceModeActive = useIsVoiceModeActive(sessionId)
+  // A detached card does not hold the turn: the agent works on while the person answers later.
   const isAwaitingInput = isActive &&
-    (pendingUserRequests ?? []).some((r) => r.blocking && !r.autoApproved)
+    (pendingUserRequests ?? []).some((r) => r.blocking && !r.autoApproved && !isDetachedRequest(r))
   const { data: messages } = useMessages(sessionId, agentSlug)
 
   // The agents it waits on keep the card up, whichever turn invoked them: one row per session.

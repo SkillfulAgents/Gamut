@@ -35,6 +35,7 @@ vi.mock('@shared/lib/agent-actor/live/live-sessions', async () => ({
   LiveSessions: (await import('@shared/lib/agent-actor/testing/live-sessions-double')).liveSessionsDouble({
     isActive: (...args) => mockIsActive(...args),
     isAwaitingInput: (...args) => mockIsAwaitingInput(...args),
+    activity: (...args) => (mockIsAwaitingInput(...args) ? 'awaiting' : 'idle'),
   }),
 }))
 vi.mock('@shared/lib/config/settings', () => ({

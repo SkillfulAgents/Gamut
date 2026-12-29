@@ -5,8 +5,8 @@
  *
  * Building blocks, not one rule. Which open question a typed reply may answer
  * differs by surface on purpose, and each keeps its own rule:
- * - chat (resolve-awaiting-input.ts): the first open question request that is
- *   not a recovered stub, whatever else is open; the connector then answers
+ * - chat (resolve-awaiting-input.ts): the first question request the turn is
+ *   held on that is not a recovered stub, whatever else is open; the connector then answers
  *   it only when its posted card asked exactly one question (Telegram), or
  *   not at all (every other connector);
  * - MCP (mcp-server/session-run.ts): only when the session waits on exactly
@@ -14,11 +14,12 @@
  */
 import { z } from 'zod'
 
-const questionsSchema = z.object({ questions: z.array(z.object({
+export const requestQuestionSchema = z.object({
   question: z.string().min(1), header: z.string().optional(),
   options: z.array(z.object({ label: z.string().min(1), description: z.string().optional() })).default([]),
   multiSelect: z.boolean().default(false),
-})).min(1) })
+})
+const questionsSchema = z.object({ questions: z.array(requestQuestionSchema).min(1) })
 export type RequestQuestion = z.infer<typeof questionsSchema>['questions'][number]
 
 /** What these helpers read of a request: its kind and its payload as stored. */

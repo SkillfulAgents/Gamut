@@ -100,6 +100,17 @@ describe('consumeOrCancelAwaitingInput', () => {
     expect(rec.calls).toEqual(['cancel', 'dismiss'])
   })
 
+  it('leaves the text to the agent when it did not wait on the question: the text may be about something else', async () => {
+    const { rec, session, connector } = makeDeps({
+      awaiting: true,
+      pending: [{ id: 't1', kind: 'question', payload: { detached: true } }],
+      answerResult: true,
+    })
+    const consumed = await consumeOrCancelAwaitingInput({ ...base, messageText: 'now do the invoices', hasFiles: false, session, connector })
+    expect(consumed).toBe(false)
+    expect(rec.calls).toEqual(['cancel', 'dismiss'])
+  })
+
   it('does not answer a recovered question stub — no card was ever posted for it', async () => {
     const { rec, session, connector } = makeDeps({
       awaiting: true,

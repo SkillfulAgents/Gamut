@@ -18,6 +18,7 @@ import type { AgentListing, AgentRecord } from '@shared/lib/agent-actor/types'
 import { isHiddenAutomatedSession } from '@shared/lib/services/session-visibility'
 import { displaySlug } from '@shared/lib/utils/file-storage'
 import { agents } from '@shared/lib/agent-actor'
+import { waitsOnPerson } from '@shared/lib/agent-actor/live/activity'
 import {
   normalizeXAgentAttachmentPaths,
   openXAgentFile,
@@ -283,7 +284,7 @@ export async function getTargetTranscript(
   }
 
   const live = await target.sessions.live(sessionId)
-  const status: TranscriptStatus = live.isAwaitingInput
+  const status: TranscriptStatus = waitsOnPerson(live)
     ? 'awaiting_input'
     : live.isActive
       ? 'running'

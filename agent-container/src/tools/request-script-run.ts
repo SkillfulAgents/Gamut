@@ -1,6 +1,7 @@
 import { tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
-import { inputManager } from '../input-manager'
+import { inputManager, pendingNote } from '../input-manager'
+import { ANSWER_ARRIVES_LATER } from '../request-answers'
 
 export const requestScriptRunTool = tool(
   'request_script_run',
@@ -16,6 +17,8 @@ How scripts run:
 - A script has 30 seconds. One still running then is stopped, along with everything it started, and the result says it timed out and shows its output until then.
 - Shell scripts run in zsh, not bash. In zsh a wildcard that matches nothing is an error: the command is skipped, and a for loop over it ends the whole script. Write *.txt(N) where there may be no match.
 - Nothing can be typed into a script: a command that reads its input gets none.
+
+${ANSWER_ARRIVES_LATER} The answer is the script's output. When the user already allowed host scripts, the script runs without asking and this returns its output.
 
 Examples:
 - Open a URL: scriptType "applescript", script: 'open location "https://example.com"'
@@ -47,6 +50,8 @@ Examples:
         explanation: args.explanation,
         scriptType: args.scriptType,
       })
+      const note = pendingNote(output)
+      if (note !== null) return { content: [{ type: 'text' as const, text: note }] }
 
       return {
         content: [{ type: 'text' as const, text: output || 'Script executed successfully (no output).' }],

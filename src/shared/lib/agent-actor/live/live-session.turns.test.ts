@@ -197,15 +197,17 @@ describe('turn analytics', () => {
 
 describe('turn boundaries are made by their emitters, not by the fan-out', () => {
   const emit = (content: Record<string, unknown>) => mockClient.emit(content)
-  const askQuestion = (id: string) => {
+  const askQuestion = async (id: string) => {
     emit({ type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'tool_use', id, name: 'AskUserQuestion' } } })
     emit({ type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'input_json_delta', partial_json: JSON.stringify({ questions: [{ question: 'Which?' }] }) } } })
     emit({ type: 'stream_event', event: { type: 'content_block_stop' } })
+    // It registers once the host has opened its row.
+    await new Promise((resolve) => setTimeout(resolve, 0))
   }
 
-  it('fans a broadcast boundary-shaped event out unchanged, touching no state', () => {
+  it('fans a broadcast boundary-shaped event out unchanged, touching no state', async () => {
     sessions().markActive(SESSION_ID)
-    askQuestion('q-open')
+    await askQuestion('q-open')
     expect(openStreamRequestIds()).toEqual(['q-open'])
 
     const idle = { type: 'session_idle', isActive: false, outcome: 'completed' }
@@ -219,9 +221,9 @@ describe('turn boundaries are made by their emitters, not by the fan-out', () =>
     expect(sessions().isAwaitingInput(SESSION_ID)).toBe(true)
   })
 
-  it('puts the requests a new message supersedes on the stream before its session_active', () => {
+  it('puts the requests a new message supersedes on the stream before its session_active', async () => {
     sessions().markActive(SESSION_ID)
-    askQuestion('q-superseded')
+    await askQuestion('q-superseded')
     sseEvents.length = 0
 
     // A queued message is a boundary for parked asks too.
@@ -237,12 +239,12 @@ describe('turn boundaries are made by their emitters, not by the fan-out', () =>
     expect(openStreamRequestIds()).toEqual([])
   })
 
-  it('puts the requests an ended turn cancels on the stream before its session_idle, which carries the outcome', () => {
+  it('puts the requests an ended turn cancels on the stream before its session_idle, which carries the outcome', async () => {
     // The runtime owns idle, so the result alone does not end the turn.
     emit({ type: 'system', subtype: 'capabilities', session_state_events: true })
     sessions().markActive(SESSION_ID)
     emit({ type: 'assistant', message: { id: 'a1', role: 'assistant', content: [{ type: 'text', text: 'Done.' }] } })
-    askQuestion('q-cancelled')
+    await askQuestion('q-cancelled')
     emit({ type: 'result', subtype: 'success', num_turns: 1, usage: {} })
     sseEvents.length = 0
 

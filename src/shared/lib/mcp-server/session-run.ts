@@ -16,6 +16,7 @@
  * provenance.
  */
 import { agents, type AgentReference } from '@shared/lib/agent-actor'
+import { waitsOnPerson } from '@shared/lib/agent-actor/live/activity'
 import { background } from '@shared/lib/background'
 import { trackServerEvent } from '@shared/lib/analytics/server-analytics'
 import { getTeamBrain } from '@shared/lib/config/settings'
@@ -24,9 +25,11 @@ import { callerHasRoleOnTarget, userXAgentCaller } from '@shared/lib/services/x-
 import { invokeAgent } from '@shared/lib/services/x-agent/invoke'
 import type { XAgentFailure } from '@shared/lib/services/x-agent/operations'
 import { readLastAssistantReply } from '@shared/lib/services/x-agent/last-assistant-reply'
+import { retryFailedAnswers } from '@shared/lib/services/user-requests'
 import { sessionWaits } from '@shared/lib/session-waits'
+import { userRequestWaits } from '@shared/lib/session-waits/user-request-waits'
 import { resolveSignedUpload, takeSignedUpload } from '@shared/lib/signed-file-urls/signed-file-urls'
-import type { PendingUserInputRequest } from '@shared/lib/tools/requests/request-schema'
+import { isDetachedRequest, type PendingUserInputRequest } from '@shared/lib/tools/requests/request-schema'
 import { isRecoveredRequest, isSinglePlainQuestion, requestQuestions, requestText } from '@shared/lib/tools/requests/request-text'
 import type { AgentRole } from '@shared/lib/types/agent'
 import { appendAttachedFiles } from '@shared/lib/utils/attached-files'
@@ -226,8 +229,8 @@ async function waitForSettle(
   try {
     for (;;) {
       const live = await sessions.live(sessionId)
-      if (live.isAwaitingInput) return 'awaiting_input'
       if (live.isActive) {
+        if (waitsOnPerson(live)) return 'awaiting_input'
         started = true
       } else {
         if (!started) {
@@ -235,8 +238,10 @@ async function waitForSettle(
           // Delivered, and the turn has not begun: keep waiting for it.
           started = !!last && last.uuid !== afterDelivery?.boundaryUuid
         }
+        if (started && live.isAwaitingInput) return 'awaiting_input'
         // Idle while waiting on a session it invoked is still at work: it resumes when that one finishes.
-        if (started && (await sessionWaits.heldBy({ type: 'session', agentSlug: target.slug, sessionId })).length === 0) return 'settled'
+        // A request a Stop closed waits on nobody: its notice adds to the transcript and starts no turn.
+        if (started && (await sessionWaits.heldBy({ type: 'session', agentSlug: target.slug, sessionId })).every((wait) => wait.on.kind === 'user-request' && wait.notice?.outcome === 'closed')) return 'settled'
       }
       const remaining = deadline - Date.now()
       if (call.signal.aborted || remaining <= 0) return 'running'
@@ -258,6 +263,9 @@ async function waitForSettle(
 
 const QUESTION_NOTE = 'The agent asked a question. Answer it by calling invoke_agent with this agent and session_id, and the answer as prompt. If you do not know the answer, ask the person you are working for; they can also answer in Gamut at open_in_gamut_url.'
 const SEVERAL_QUESTIONS_NOTE = 'The agent asked several questions at once (pending_request.text lists them). Those are answered in Gamut, not through this server: give the person open_in_gamut_url, then call wait_for_session with this session_id.'
+const RUNNING_NOTE = 'The agent is still working. Call wait_for_session with this agent and session_id to keep waiting. Do NOT call invoke_agent again for the same request: that would start a second run.'
+const ASKED_NOTE = 'It is not paused, but it asked the person for something (pending_request): tell them now. They can answer in Gamut at open_in_gamut_url.'
+const ASKED_QUESTION_NOTE = `${ASKED_NOTE} You can also pass their answer on: call invoke_agent with this session_id and the answer as prompt.`
 const IN_GAMUT_NOTE = 'The agent is waiting on the person, in Gamut: this cannot be done through this server. Give the person open_in_gamut_url; once they have dealt with it, call wait_for_session with this session_id.'
 
 /**
@@ -275,11 +283,15 @@ async function describe(
   options: { extraNote?: string; previousReplyCounts?: boolean } = {},
 ): Promise<RunResult> {
 
+  const open = outcome === 'settled' ? [] : openBlocking((await target.sessions.live(sessionId)).openRequests, sessionId)
+  const question = answerableQuestion(open)
+  const request = question ?? open.find((candidate) => candidate.kind !== 'question') ?? open[0]
+  const pendingRequest = async (): Promise<PendingRequest> => ({
+    kind: request?.kind ?? 'unknown',
+    text: request ? requestText(request) : 'The agent is waiting on the person in Gamut.',
+    open_in_gamut_url: await sessionLink(ctx, target.slug, sessionId),
+  })
   if (outcome === 'awaiting_input') {
-    const live = await target.sessions.live(sessionId)
-    const open = openBlocking(live.openRequests, sessionId)
-    const question = answerableQuestion(open)
-    const request = question ?? open.find((candidate) => candidate.kind !== 'question') ?? open[0]
     const turn = await latestTurn(target, sessionId)
     const note = question ? QUESTION_NOTE : request?.kind === 'question' ? SEVERAL_QUESTIONS_NOTE : IN_GAMUT_NOTE
     return {
@@ -288,11 +300,7 @@ async function describe(
       delivered_files: turn.deliveredFiles,
       status: 'awaiting_input',
       last_message: turn.text,
-      pending_request: {
-        kind: request?.kind ?? 'unknown',
-        text: request ? requestText(request) : 'The agent is waiting on the person in Gamut.',
-        open_in_gamut_url: await sessionLink(ctx, target.slug, sessionId),
-      },
+      pending_request: await pendingRequest(),
       note: options.extraNote ? `${options.extraNote} ${note}` : note,
     }
   }
@@ -305,8 +313,8 @@ async function describe(
       delivered_files: turn.deliveredFiles,
       status: 'running',
       last_message: turn.text,
-      pending_request: null,
-      note: 'The agent is still working. Call wait_for_session with this agent and session_id to keep waiting. Do NOT call invoke_agent again for the same request: that would start a second run.',
+      pending_request: request ? await pendingRequest() : null,
+      note: request ? `${RUNNING_NOTE} ${question ? ASKED_QUESTION_NOTE : ASKED_NOTE}` : RUNNING_NOTE,
     }
   }
 
@@ -443,7 +451,9 @@ async function runInvoke(ctx: McpCallContext, call: McpToolCall, request: Invoke
     if (live.isAwaitingInput) {
       const open = openBlocking(live.openRequests, request.sessionId)
       const question = answerableQuestion(open)
-      if (!question || attachments.length > 0) {
+      // Held on none of them, the agent reads the prompt as any message, and they stay open for the person.
+      const held = open.some((candidate) => !isDetachedRequest(candidate))
+      if (held && (!question || attachments.length > 0)) {
         // Nothing is delivered: cancelling what the person is asked (a secret,
         // a sign-in) from here would take the decision away from them.
         return describe(ctx, target, request.sessionId, 'awaiting_input', undefined, {
@@ -452,15 +462,17 @@ async function runInvoke(ctx: McpCallContext, call: McpToolCall, request: Invoke
             : 'Your prompt was NOT delivered.',
         })
       }
-      const boundary = await lastAssistant(target, request.sessionId)
-      const answered = await target.inputs.answer(question.id, answersFor(question, request.prompt))
-      if (answered !== 'answered') {
-        throw new McpToolError(answered === 'claimed'
-          ? 'Someone is answering this question right now (in Gamut, or another call). Call wait_for_session to see where the session stands.'
-          : 'The question could not be answered (it may have just been answered or cancelled). Call wait_for_session to see where the session stands.')
+      if (question && attachments.length === 0) {
+        const boundary = await lastAssistant(target, request.sessionId)
+        const answered = await target.inputs.answer(question.id, answersFor(question, request.prompt))
+        if (answered !== 'answered') {
+          throw new McpToolError(answered === 'claimed'
+            ? 'Someone is answering this question right now (in Gamut, or another call). Call wait_for_session to see where the session stands.'
+            : 'The question could not be answered (it may have just been answered or cancelled). Call wait_for_session to see where the session stands.')
+        }
+        const outcome = await waitForSettle(target, request.sessionId, waitDeadline, call, { boundaryUuid: boundary?.uuid })
+        return describe(ctx, target, request.sessionId, outcome, boundary?.uuid)
       }
-      const outcome = await waitForSettle(target, request.sessionId, waitDeadline, call, { boundaryUuid: boundary?.uuid })
-      return describe(ctx, target, request.sessionId, outcome, boundary?.uuid)
     }
   }
 
@@ -546,6 +558,8 @@ async function runWait(
   const target = await resolveTarget(ctx, request.agent, 'viewer')
   call.setAuditTarget({ agent: target.slug, sessionId: request.sessionId })
   if (!(await target.sessions.isKnown(request.sessionId))) throw sessionNotFound()
+  // As the app's session read: an answer whose send failed tries again, past the sweep's window too.
+  background(userRequestWaits.heldBy(target.slug, request.sessionId).then(retryFailedAnswers), { name: 'mcp.retry-user-answers' })
   // A turn running now: its reply is whatever lands after the last one seen
   // now or, when none lands, the last one there was.
   const runningNow = (await target.sessions.live(request.sessionId)).isActive

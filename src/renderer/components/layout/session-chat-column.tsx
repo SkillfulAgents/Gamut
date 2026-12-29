@@ -76,12 +76,18 @@ export function SessionChatColumn({
   const [notifiesOnly, setNotifiesOnly] = useState<string | null>(null)
   // Keep the phone awake (PWA only) while this session is actively working.
   useScreenWakeLock(isActive || isWaitingBackground)
-  const { items: pendingRequestItems, count: pendingRequestCount } = usePendingRequests({
+  const { items: pendingRequestItems, count: pendingRequestCount, answerLaterIds } = usePendingRequests({
     sessionId,
     agentSlug,
     pendingUserMessages,
   })
-  const voiceInputRequests = useMemo(() => pendingRequestItems.map(describeVoiceInputRequest), [pendingRequestItems])
+  const voiceInputRequests = useMemo(
+    () => pendingRequestItems.map((item) => ({ ...describeVoiceInputRequest(item), answerLater: answerLaterIds.has(item.key) })),
+    [pendingRequestItems, answerLaterIds],
+  )
+  // A card takes the composer's place. In voice mode, one the agent does not wait on shows above it
+  // instead: the agent works on, so the conversation is not paused.
+  const cardHoldsComposer = pendingRequestItems.some((item) => !voiceModeActive || !answerLaterIds.has(item.key))
 
   const renderCtx: RenderContext | null = sessionId ? { sessionId, agentSlug, readOnly: isViewOnly } : null
 
@@ -132,7 +138,7 @@ export function SessionChatColumn({
           {/* Kept mounted behind a request card or a blocking provider error, just
               hidden: what it holds (a draft, voice mode) survives. Voice mode pauses
               for either and picks the agent's turn back up once it is gone. */}
-          <div hidden={pendingRequestCount > 0}>
+          <div hidden={cardHoldsComposer}>
             <ProviderErrorPlacement placement="composer" sessionId={sessionId} agentSlug={agentSlug}>
               {({ displaced }) => (
                 <>
@@ -165,7 +171,7 @@ export function SessionChatColumn({
                     onMessageFailed={onMessageFailed}
                     initialRuntimeOptions={runtimeOptions}
                     registerDraftHandOver={staleSession.registerDraftHandOver}
-                    suspended={pendingRequestCount > 0 || displaced}
+                    suspended={cardHoldsComposer || displaced}
                     inputRequests={voiceInputRequests}
                     onNotifiesOnlyChange={setNotifiesOnly}
                   />}

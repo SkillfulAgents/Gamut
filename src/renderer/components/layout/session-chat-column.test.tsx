@@ -8,6 +8,7 @@ import type { ProviderErrorPresentation } from '@shared/lib/llm-provider/error-p
 import type { PendingRequestDescriptor } from '@shared/lib/tools/requests/use-pending-requests'
 import type { ProviderErrorComponentProps } from '@renderer/components/provider-error/provider-error-registry'
 import type { VoiceInputRequest } from '@renderer/lib/voice/contracts/conversation'
+import { setVoiceModeActive } from '@renderer/lib/voice-mode-handoff'
 
 // Mock children so we don't pull in the world; just mark them with testids.
 vi.mock('@renderer/components/messages/message-list', () => ({
@@ -40,6 +41,7 @@ vi.mock('@renderer/components/tray/tray-manager', () => ({
 const mockPendingResult = {
   items: [] as PendingRequestDescriptor[],
   count: 0,
+  answerLaterIds: new Set<string>(),
 }
 vi.mock('@shared/lib/tools/requests/use-pending-requests', () => ({
   usePendingRequests: () => mockPendingResult,
@@ -143,6 +145,29 @@ describe('SessionChatColumn composer swap', () => {
     expect(screen.getByTestId('pending-secret')).toBeInTheDocument()
     expect(screen.getByTestId('message-input-mock').getAttribute('data-requests')).toContain('secret:tu-1')
     expect(screen.getByTestId('message-input-mock').getAttribute('data-requests')).toContain('secret A')
+  })
+
+  it.each([
+    { waitedOn: false, shown: true },
+    { waitedOn: true, shown: false },
+  ])('in voice mode, pauses the conversation for a card only when the agent waits on it ($waitedOn)', ({ waitedOn, shown }) => {
+    mockPendingResult.items = [secretDescriptor]
+    mockPendingResult.count = 1
+    mockPendingResult.answerLaterIds = new Set(waitedOn ? [] : ['tu-1'])
+    setVoiceModeActive('s-1', true)
+    try {
+      renderWithProviders(<SessionChatColumn {...baseProps} />)
+
+      const composer = screen.getByTestId('message-input-mock')
+      expect(screen.getByTestId('pending-secret')).toBeInTheDocument()
+      expect(composer).toHaveAttribute('data-suspended', String(!shown))
+      if (shown) expect(composer).toBeVisible()
+      else expect(composer).not.toBeVisible()
+      expect(JSON.parse(composer.getAttribute('data-requests')!)).toEqual([expect.objectContaining({ answerLater: shown })])
+    } finally {
+      setVoiceModeActive('s-1', false)
+      mockPendingResult.answerLaterIds = new Set()
+    }
   })
 
   it('renders multiple descriptors inside the stack in arrival order', () => {
