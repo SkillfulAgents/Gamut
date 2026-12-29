@@ -141,6 +141,16 @@ image.src = url('assets/chart.png');
 
 Root-relative application URLs such as `/api/data` still target the Gamut host and must not be used for dashboard-owned routes.
 
+### Sandboxed dashboards (sign-in on)
+
+When the app has sign-in (cloud and team workspaces), the app serves each dashboard in a sandbox, under a pass in its URL that belongs to the viewer.
+The page has no origin of its own and holds none of the viewer's sign-in.
+- Build dashboard-owned URLs with `url()` or as relative paths. An absolute `/api/agents/...` path, including `DASHBOARD_BASE_PATH` baked into a build or config, drops the pass and fails.
+- `mounted` upstream mode (below) therefore does not work there.
+- No cookies. `localStorage` and `sessionStorage` work, but are empty again after every reload. Keep anything that must last on the dashboard server (Storing Data).
+- No camera, microphone or other browser permission prompts, so speech recognition does not work.
+- The app reloads an open dashboard every few hours to renew its pass, at the dashboard's first page. Keep view state on the dashboard server.
+
 ### Third-party Vite apps and OpenSlide
 
 Frameworks that accept a base at startup can consume the manager-provided value directly:
@@ -172,6 +182,7 @@ and HMR WebSockets both reach Vite beneath the same absolute base:
 The default upstream-path mode is `stripped`, which keeps existing dashboard
 servers receiving root-local paths such as `/api/data`. Use `mounted` only when
 the framework requires inbound requests to retain `DASHBOARD_BASE_PATH`.
+Mounted mode works only without sign-in (Sandboxed dashboards, above).
 
 For an app-owned React Router, prefer the injected runtime value:
 
@@ -198,7 +209,7 @@ A dashboard can also expose a **widget**: a small glanceable card on the user's 
 
 The following APIs are automatically available in all dashboards (injected by the platform):
 
-- **Speech Recognition** — The standard `SpeechRecognition` Web API for voice-to-text. See `/opt/gamut/plugin/skills/dashboards/SPEECH_RECOGNITION.md` for full documentation and examples.
+- **Speech Recognition** — The standard `SpeechRecognition` Web API for voice-to-text (not in sandboxed dashboards). See `/opt/gamut/plugin/skills/dashboards/SPEECH_RECOGNITION.md` for full documentation and examples.
 - **LLM (Anthropic SDK)** — An Anthropic SDK-compatible `Anthropic` client for calling Claude. No API keys needed. See `/opt/gamut/plugin/skills/dashboards/LLM_API.md` for full documentation and examples.
 - **Session Dispatch** — `window.__GAMUT_DASHBOARD__.dispatchSession({ prompt, title? })` asks the app to start a new session on this dashboard's own agent. The app always shows the user a confirmation popup first (with the prompt editable), so wire it to explicit user actions like buttons — never call it automatically. See `/opt/gamut/plugin/skills/dashboards/SESSION_DISPATCH.md` for full documentation and examples.
 

@@ -4,6 +4,8 @@ Dashboards running inside Gamut have access to the standard [Web Speech API](htt
 
 Under the hood, the polyfill routes audio to the user's configured STT provider (Deepgram, OpenAI, or Platform) via the Gamut backend. Dashboards don't need API keys or provider-specific code — just use the standard API.
 
+It does not work in sandboxed dashboards (sign-in on): Gamut does not load it there.
+
 ## Quick Start
 
 ```javascript
@@ -170,7 +172,7 @@ recognition.start();
 
 ## Notes
 
-- The API is automatically available in all dashboards — no imports or setup required.
+- The API is automatically available in dashboards — no imports or setup required.
 - Microphone permission is granted by the Gamut app. The user may see a one-time browser prompt.
 - This is a standard Web API. Search for "Web Speech API SpeechRecognition" for more examples and patterns.
 - If recognition stops unexpectedly after ~10 minutes, the STT provider token expired. Simply call `start()` again in the `onend` handler.

@@ -4,6 +4,7 @@ import {
   DASHBOARD_DISPATCH_ACK_TYPE,
   DASHBOARD_DISPATCH_REQUEST_TYPE,
   DASHBOARD_DISPATCH_RESULT_TYPE,
+  DASHBOARD_PASS_EXPIRING_TYPE,
 } from '@shared/lib/dashboard-dispatch-schema'
 import { getCookies } from 'better-auth/cookies'
 import { MEETING_PARTICIPANT_COOKIE } from '@shared/lib/meeting-integrations/participant-credential'
@@ -11,6 +12,7 @@ import {
   dashboardMountPath,
   dashboardResponseHeaders,
   dashboardUpstreamHeader,
+  getDashboardPassRuntimeJs,
   getDashboardRuntimeJs,
   injectDashboardRuntime,
   rewriteDashboardCookiePath,
@@ -109,6 +111,14 @@ describe('dashboard runtime injection', () => {
     expect(runtimeAt).toBeLessThan(assetAt)
   })
 
+  it('starts a dashboard under its pass with the pass in its base, so the browser fetches assets through it', () => {
+    const managed = '<head><base data-gamut-dashboard-base href="/api/agents/a/artifacts/slides/"><script src="./assets/app.js"></script></head>'
+    for (const html of [managed, '<head><script src="./assets/app.js"></script></head>']) {
+      const result = injectDashboardRuntime(html, { basePath: '/api/agents/a/artifacts/slides/', basePrefix: '/api/d/PASS', slug: 'slides' })
+      expect(result.match(/<base\b[^>]*>/g)).toEqual(['<base data-gamut-dashboard-base href="/api/d/PASS/api/agents/a/artifacts/slides/">'])
+    }
+  })
+
   it('uses the exact browser-visible prefix behind the desktop cloud proxy', () => {
     const runtime = runtimeFor(
       'http://127.0.0.1/cloud/KEY/api/agents/a/artifacts/slides/s/my-deck',
@@ -133,6 +143,36 @@ describe('dashboard runtime injection', () => {
     expect(runtime.url('api/data?limit=2#items')).toBe(
       '/api/agents/a/artifacts/slides/api/data?limit=2#items',
     )
+  })
+})
+
+describe('dashboard pass runtime', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  /** A sandboxed window: reading its storage throws, as the browser's does for an origin-less document. */
+  function sandboxedWindow() {
+    const win: Record<string, any> = { parent: { postMessage: vi.fn() } }
+    for (const name of ['localStorage', 'sessionStorage']) {
+      Object.defineProperty(win, name, { configurable: true, get() { throw new Error('SecurityError') } })
+    }
+    return win
+  }
+
+  it('gives an origin-less page working storage, and asks its host to reload it a minute before the pass expires', () => {
+    vi.useFakeTimers()
+    const win = sandboxedWindow()
+    new Function('window', getDashboardPassRuntimeJs(10 * 60_000))(win)
+
+    win.localStorage.setItem('theme', 1)
+    expect(win.localStorage.getItem('theme')).toBe('1')
+    expect(win.sessionStorage.getItem('theme')).toBeNull()
+
+    vi.advanceTimersByTime(9 * 60_000 - 1)
+    expect(win.parent.postMessage).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(win.parent.postMessage).toHaveBeenCalledWith({ type: DASHBOARD_PASS_EXPIRING_TYPE }, '*')
   })
 })
 

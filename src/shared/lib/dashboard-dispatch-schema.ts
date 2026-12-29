@@ -21,6 +21,9 @@ export const DASHBOARD_DISPATCH_REQUEST_TYPE = 'gamut:dispatch-session-request'
 export const DASHBOARD_DISPATCH_ACK_TYPE = 'gamut:dispatch-session-ack'
 export const DASHBOARD_DISPATCH_RESULT_TYPE = 'gamut:dispatch-session-result'
 
+/** Posted by a dashboard under its pass shortly before the pass expires: its host reloads the frame, which mints a new one. */
+export const DASHBOARD_PASS_EXPIRING_TYPE = 'gamut:dashboard-pass-expiring'
+
 export const DASHBOARD_DISPATCH_PROMPT_MAX = 8000
 export const DASHBOARD_DISPATCH_ID_MAX = 128
 export const DASHBOARD_DISPATCH_TITLE_MAX = 200

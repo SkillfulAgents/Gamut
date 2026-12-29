@@ -59,7 +59,7 @@ describe('useDashboardDispatch', () => {
     }))
   }
 
-  it('acks a valid request, surfaces it as pending, and targets the iframe origin', () => {
+  it('acks a valid request, surfaces it as pending, and posts to the origin-less frame', () => {
     const { result } = renderHook(() => useDashboardDispatch(iframeRef))
 
     sendFromSource(contentWindow, validRequest('r1'))
@@ -72,7 +72,7 @@ describe('useDashboardDispatch', () => {
     const posted = postedMessages()
     expect(posted).toHaveLength(1)
     expect(posted[0].message).toEqual({ type: DASHBOARD_DISPATCH_ACK_TYPE, id: 'r1' })
-    expect(posted[0].targetOrigin).toBe('http://127.0.0.1:3000')
+    expect(posted[0].targetOrigin).toBe('*')
   })
 
   it('ignores messages that are not from this view\'s iframe', () => {

@@ -20,7 +20,7 @@ export async function serveArtifactStream(request: Request): Promise<Response> {
   if ('status' in admitted) return new Response(null, { status: admitted.status })
   const upstream = openContainerWebSocket(admitted.target)
   const [client, server] = Object.values(new WebSocketPair()) as [WorkerWebSocket, WorkerWebSocket]
-  const opened = await artifactUpstreamOpened(upstream, admitted, () => bridgeArtifactStream(WebSocket.accepted(server), upstream, route))
+  const opened = await artifactUpstreamOpened(upstream, admitted, () => bridgeArtifactStream(WebSocket.accepted(server), upstream, route, admitted.closeAt))
   if (!opened) return new Response(null, { status: 502 })
   const headers = upstream.protocol ? { 'Sec-WebSocket-Protocol': upstream.protocol } : undefined
   return new Response(null, { status: 101, webSocket: client, headers } as ResponseInit)
