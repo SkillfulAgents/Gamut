@@ -13,7 +13,10 @@ function api(routes: Record<string, unknown>) {
     if (body === undefined) return new Response('{}', { status: 404 })
     return typeof body === 'number' ? new Response('{}', { status: body }) : Response.json(body)
   })
-  return { requests, get: () => fetchLiveActivityAgents(BASE, fetch as unknown as typeof globalThis.fetch) }
+  return {
+    requests,
+    get: (followed: string[] = []) => fetchLiveActivityAgents(BASE, new Set(followed), fetch as unknown as typeof globalThis.fetch),
+  }
 }
 
 describe('fetchLiveActivityAgents', () => {
@@ -42,8 +45,22 @@ describe('fetchLiveActivityAgents', () => {
       ],
     })
     expect(await get()).toEqual([
-      { slug: 'a', name: 'A', avatar: { color: 'tonal-blue', shape: 'pill' }, status: 'needsInput', sessionId: 'asks', sessionName: 'Asks' },
-      { slug: 'b', name: 'B', avatar: undefined, status: 'working', sessionId: 'newer', sessionName: 'Newer' },
+      { slug: 'a', name: 'A', avatar: { color: 'tonal-blue', shape: 'pill' }, status: 'needsInput', sessionId: 'asks', sessionName: 'Asks', hasUnread: false,
+        sessions: { live: [{ id: 'running', name: 'Running' }, { id: 'asks', name: 'Asks' }], unread: [] } },
+      { slug: 'b', name: 'B', avatar: undefined, status: 'working', sessionId: 'newer', sessionName: 'Newer', hasUnread: true,
+        sessions: { live: [{ id: 'newer', name: 'Newer' }, { id: 'older', name: 'Older' }], unread: ['read-me'] } },
+    ])
+  })
+
+  it('reads the sessions of a followed agent with nothing working, unread or not, ahead of older results', async () => {
+    const { get } = api({
+      '/api/agents': [{ slug: 'old', name: 'Old', hasUnreadNotifications: true }, { slug: 'a', name: 'A' }, { slug: 'idle', name: 'Idle' }],
+      '/api/agents/a/sessions?notable=true': [],
+      '/api/agents/old/sessions?notable=true': [{ id: 'o', name: 'O', hasUnreadNotifications: true }],
+    })
+    expect(await get(['a'])).toMatchObject([
+      { slug: 'a', status: 'done', hasUnread: false, sessions: { live: [], unread: [] } },
+      { slug: 'old', status: 'done', hasUnread: true, sessions: { live: [], unread: ['o'] } },
     ])
   })
 
@@ -67,7 +84,7 @@ describe('fetchLiveActivityAgents', () => {
       '/api/agents': [{ slug: 'a b', name: 'A', hasSessionsAwaitingInput: true }],
       '/api/agents/a%20b/sessions?notable=true': 500,
     })
-    expect(await get()).toMatchObject([{ slug: 'a b', status: 'needsInput', sessionId: null }])
+    expect(await get()).toMatchObject([{ slug: 'a b', status: 'needsInput', sessionId: null, sessions: null }])
   })
 
   it('drops a malformed row and passes on an avatar this version does not know', async () => {

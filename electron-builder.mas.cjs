@@ -57,11 +57,10 @@ module.exports = {
   appId: MAS_APP_ID,
   // The Store delivers updates.
   publish: null,
-  // A sandboxed app can't register a URL scheme at runtime (the direct build's
-  // `setAsDefaultProtocolClient` writes a LaunchServices preference), so the
-  // OAuth deep links' scheme is declared in Info.plist.
-  protocols: [{ name: 'Gamut', schemes: ['superagent'] }],
   mac: {
+    // Includes `protocols`, which this build can't do without: a sandboxed app
+    // can't register a URL scheme at runtime (the direct build's
+    // `setAsDefaultProtocolClient` writes a LaunchServices preference).
     ...mac,
     extraResources: base.mac.extraResources.filter((resource) => !LEFT_OUT_RESOURCES.has(resource.to)),
     bundleShortVersion: STORE_VERSION,

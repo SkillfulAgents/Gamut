@@ -38,6 +38,9 @@ mkdir -p "$ELECTRON_APP/Contents/PlugIns"
 rm -rf "$ELECTRON_APP/Contents/PlugIns/GamutLiveActivity.appex"
 cp -R build/live-activity/GamutLiveActivity.appex "$ELECTRON_APP/Contents/PlugIns/"
 plutil -replace NSSupportsLiveActivities -bool YES "$ELECTRON_APP/Contents/Info.plist"
+# As the packaged app declares superagent://: the menu bar opens the panel's
+# links only in an app that does (docs/live-activity.md).
+plutil -replace CFBundleURLTypes -json '[{"CFBundleURLName":"Gamut","CFBundleURLSchemes":["superagent-dev"]}]' "$ELECTRON_APP/Contents/Info.plist"
 codesign --force --sign - "$ELECTRON_APP"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$ELECTRON_APP"
 # LaunchServices doesn't pick up the extensions of an app under node_modules on

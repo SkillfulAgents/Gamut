@@ -388,6 +388,14 @@
       "hardenedRuntime": true,
       "gatekeeperAssess": false,
       "notarize": true,
+      "protocols": [
+        {
+          "name": "Gamut",
+          "schemes": [
+            "superagent"
+          ]
+        }
+      ],
       "extendInfo": {
         "NSUserActivityTypes": [
           "com.apple.corespotlightitem"

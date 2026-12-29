@@ -35,6 +35,19 @@ const listedSessionSchema = z.object({
   hasUnreadNotifications: z.boolean().optional().catch(undefined),
 })
 
+/** An agent as the API lists it, before `FollowedResults` tells its new results from its old ones. */
+export interface ListedLiveActivityAgent extends LiveActivityAgentInput {
+  /** Any of its sessions has an unread result, those its listing leaves out (scheduled runs) included. */
+  hasUnread: boolean
+  /** What its sessions listing says; null when that wasn't asked or could not be read. */
+  sessions: {
+    /** Working or waiting. */
+    live: Array<{ id: string; name: string | null }>
+    /** The ids of those with an unread result. */
+    unread: string[]
+  } | null
+}
+
 const userSettingsSchema = z.object({ agentOrder: z.array(z.string()).optional().catch(undefined) })
 
 type ListedAgent = z.infer<typeof listedAgentSchema>
@@ -74,13 +87,18 @@ function newestFirst(a: ListedSession, b: ListedSession): number {
  * it so. Two requests while nothing is going on, and one more for each row the
  * panel will list.
  *
+ * `followed` are the agents with a session whose result may hold the activity
+ * (`FollowedResults`): listed as finished even with nothing unread, since the
+ * result may be about to appear.
+ *
  * Throws when the API can't be reached, so a blip leaves the activity as it is.
  * An API that answers with an error has nothing to show.
  */
 export async function fetchLiveActivityAgents(
   baseUrl: string,
+  followed: ReadonlySet<string>,
   fetchImpl: typeof fetch = fetch,
-): Promise<LiveActivityAgentInput[]> {
+): Promise<ListedLiveActivityAgent[]> {
   const get = (path: string) =>
     fetchImpl(`${baseUrl}${path}`, { headers: POLL_HEADERS, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
   const [agentsRes, settingsRes] = await Promise.all([
@@ -91,23 +109,36 @@ export async function fetchLiveActivityAgents(
   const listed = parseEach(listedAgentSchema, await agentsRes.json())
   const settings = settingsRes?.ok ? userSettingsSchema.safeParse(await settingsRes.json().catch(() => null)) : null
 
-  const agents = applyAgentOrder(listed, settings?.data?.agentOrder).flatMap((agent): LiveActivityAgentInput[] => {
-    const status = statusOf(agent)
-    return status ? [{ slug: agent.slug, name: agent.name, avatar: agent.avatar, status, sessionId: null, sessionName: null }] : []
+  const agents = applyAgentOrder(listed, settings?.data?.agentOrder).flatMap((agent): Array<Omit<ListedLiveActivityAgent, 'sessions'>> => {
+    const mayBeFresh = followed.has(agent.slug)
+    const status = statusOf(agent) ?? (mayBeFresh ? 'done' : null)
+    if (!status) return []
+    const fresh = status === 'done' && mayBeFresh
+    return [{ slug: agent.slug, name: agent.name, avatar: agent.avatar, status, sessionId: null, sessionName: null, hasUnread: !!agent.hasUnreadNotifications, fresh }]
   })
   if (!isWorthShowing(agents)) return []
 
   const limit = pLimit(SESSION_FETCH_CONCURRENCY)
-  return Promise.all(inDisplayOrder(agents).map((agent, index) => {
-    if (index >= MAX_LIVE_ACTIVITY_ROWS) return agent
-    return limit(async (): Promise<LiveActivityAgentInput> => {
+  // `fresh` was a guess, for the order and for whose sessions to ask about.
+  return Promise.all(inDisplayOrder(agents).map(({ fresh: _, ...agent }, index): ListedLiveActivityAgent | Promise<ListedLiveActivityAgent> => {
+    if (index >= MAX_LIVE_ACTIVITY_ROWS) return { ...agent, sessions: null }
+    return limit(async () => {
       // `notable`: only live and unread sessions. An older deployment lists them all.
       const sessions = await get(`/api/agents/${encodeURIComponent(agent.slug)}/sessions?notable=true`)
-        .then(async (res) => (res.ok ? parseEach(listedSessionSchema, await res.json()) : []))
-        // The row still says what the agent is doing, and opens the agent.
-        .catch((): ListedSession[] => [])
+        .then(async (res) => (res.ok ? parseEach(listedSessionSchema, await res.json()) : null))
+        .catch(() => null)
+      // The row still says what the agent is doing, and opens the agent.
+      if (!sessions) return { ...agent, sessions: null }
       const session = sessions.sort(newestFirst).find(MAKES_IT_SO[agent.status])
-      return { ...agent, sessionId: session?.id ?? null, sessionName: session?.name ?? null }
+      return {
+        ...agent,
+        sessionId: session?.id ?? null,
+        sessionName: session?.name ?? null,
+        sessions: {
+          live: sessions.filter((s) => s.isActive || s.isAwaitingInput).map(({ id, name }) => ({ id, name: name ?? null })),
+          unread: sessions.filter((s) => s.hasUnreadNotifications).map(({ id }) => id),
+        },
+      }
     })
   }))
 }

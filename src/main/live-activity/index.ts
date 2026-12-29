@@ -57,6 +57,11 @@ export function liveActivityAgentsChanged(): void {
   sync?.localAgentsChanged()
 }
 
+/** This computer's notification stream says a result became unread or was read. */
+export function liveActivityResultsChanged(): void {
+  sync?.localResultsChanged()
+}
+
 /** The app now drives the other Superagent: show its agents, not the previous one's. */
 export function liveActivityTargetSwitched(): void {
   sync?.targetSwitched()
