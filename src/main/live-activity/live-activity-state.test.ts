@@ -11,8 +11,14 @@ describe('buildLiveActivityState', () => {
     expect(buildLiveActivityState([], 'superagent')).toBeNull()
   })
 
-  it('is null when every agent has only finished: unread results alone do not hold the menu bar', () => {
+  it('is null when every agent finished earlier: old unread results do not hold the menu bar', () => {
     expect(buildLiveActivityState([agent('a', 'done'), agent('b', 'done')], 'superagent')).toBeNull()
+  })
+
+  it('stays for a result that just came in, listed ahead of older ones', () => {
+    const state = buildLiveActivityState([agent('old', 'done'), agent('new', 'done', { fresh: true })], 'superagent')
+    expect(state?.agents.map((a) => a.id)).toEqual(['new', 'old'])
+    expect(state?.agents[0]).not.toHaveProperty('fresh')
   })
 
   it('lists finished agents while another is working', () => {

@@ -27,14 +27,16 @@ const DETAILS: Record<LiveActivityStatus, string> = {
 function agents(statuses: LiveActivityStatus[]): LiveActivityAgentInput[] {
   return statuses.map((status, i) => {
     const [slug, name, color, shape] = ROSTER[i % ROSTER.length]
-    return { slug, name, avatar: { color, shape }, status, sessionId: null, sessionName: DETAILS[status] }
+    return { slug, name, avatar: { color, shape }, status, sessionId: null, sessionName: DETAILS[status], fresh: status === 'done' }
   })
 }
 
 const FIXTURES: Record<string, LiveActivityStatus[]> = {
   one: ['working'],
   'one-input': ['needsInput'],
+  'one-done': ['done'],
   two: ['working', 'working'],
+  'two-done': ['done', 'done'],
   many: ['working', 'working', 'done', 'working', 'done'],
   'many-input': ['working', 'needsInput', 'working', 'done', 'working'],
   overflow: ['working', 'working', 'needsInput', 'working', 'done', 'working', 'working', 'working', 'done'],

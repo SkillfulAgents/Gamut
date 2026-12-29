@@ -3,6 +3,7 @@ import type { ApiTarget } from '@shared/lib/api-target'
 import { registerTasks } from '@shared/lib/background-work/testing/register-tasks'
 import type { LiveActivityBridge, LiveActivityCommand } from './live-activity-bridge'
 import type { LiveActivityReply } from './live-activity-schema'
+import { RESULT_GRACE_MS } from './live-activity-results'
 import { DEBOUNCE_MS, END_ON_QUIT_TIMEOUT_MS, LiveActivitySync, RETRY_MS, SHOWN_POLL_MS } from './live-activity-sync'
 
 const LOCAL = 'http://localhost:4000'
@@ -13,10 +14,13 @@ const idle = (slug: string) => ({ slug, name: slug })
 
 function setup() {
   const agents: Record<string, unknown[] | 'unreachable'> = { [LOCAL]: [], [CLOUD]: [] }
+  /** Every agent's sessions listing. */
+  const listing = { sessions: [] as unknown[] }
   /** Holds the next agents request until released. */
   let gate: Promise<void> | null = null
   const fetch = vi.fn(async (input: string | URL | Request) => {
     const url = String(input)
+    if (url.includes('/sessions?')) return Response.json(listing.sessions)
     if (!url.endsWith('/api/agents')) return Response.json([])
     const answer = agents[url.slice(0, -'/api/agents'.length)]
     await gate
@@ -46,7 +50,7 @@ function setup() {
   })
   registerTasks(sync)
   return {
-    sync, agents, commands, bridge, state, unsubscribe,
+    sync, agents, listing, commands, bridge, state, unsubscribe,
     agentStatusChanged: () => agentStatusChanged(),
     reply: (next: LiveActivityReply) => { reply = next },
     hold: () => {
@@ -83,6 +87,69 @@ describe('LiveActivitySync', () => {
     t.agents[LOCAL] = [idle('a')]
     await pass(SHOWN_POLL_MS)
     expect(t.sent()).toEqual([['a'], null])
+  })
+
+  describe('when the last agent finishes', () => {
+    async function finished() {
+      const t = setup()
+      t.agents[LOCAL] = [working('a')]
+      t.listing.sessions = [{ id: 's', name: 'Task', isActive: true }]
+      t.sync.start()
+      await pass(DEBOUNCE_MS)
+      t.agents[LOCAL] = [idle('a')]
+      t.listing.sessions = []
+      t.sync.localAgentsChanged()
+      await pass(DEBOUNCE_MS)
+      return t
+    }
+    const statuses = (t: ReturnType<typeof setup>) =>
+      t.commands.map((c) => (c.op === 'sync' ? c.state && c.state.agents.map((a) => `${a.id} ${a.status}`) : c.op))
+    async function unread(t: ReturnType<typeof setup>) {
+      t.agents[LOCAL] = [{ ...idle('a'), hasUnreadNotifications: true }]
+      t.listing.sessions = [{ id: 's', name: 'Task', hasUnreadNotifications: true }]
+      t.sync.localResultsChanged()
+      await pass(DEBOUNCE_MS)
+    }
+
+    it('stays up as finished for its result, and leaves as soon as that is read', async () => {
+      const t = await finished()
+      await pass(2_000)
+      await unread(t)
+      await pass(10 * 60_000)
+      expect(statuses(t)).toEqual([['a working'], ['a done']])
+
+      t.agents[LOCAL] = [idle('a')]
+      t.listing.sessions = []
+      t.sync.localResultsChanged()
+      await pass(DEBOUNCE_MS)
+      expect(statuses(t)).toEqual([['a working'], ['a done'], null])
+    })
+
+    it('leaves on the next poll when no result appears', async () => {
+      expect(SHOWN_POLL_MS).toBeGreaterThan(RESULT_GRACE_MS)
+      const t = await finished()
+      await pass(SHOWN_POLL_MS)
+      expect(statuses(t)).toEqual([['a working'], ['a done'], null])
+    })
+
+    it('does not carry a result over to the other Superagent, where an agent may have the same slug', async () => {
+      const t = await finished()
+      await unread(t)
+      t.agents[CLOUD] = [{ ...idle('a'), hasUnreadNotifications: true }]
+      t.state.target = 'cloud'
+      t.sync.targetSwitched()
+      await pass(DEBOUNCE_MS)
+      expect(statuses(t)).toEqual([['a working'], ['a done'], null])
+    })
+  })
+
+  it('asks nothing about a new or read result while nothing is shown', async () => {
+    const t = setup()
+    t.sync.start()
+    await pass(DEBOUNCE_MS)
+    t.sync.localResultsChanged()
+    await pass(60 * 60_000)
+    expect(t.listRequests()).toBe(1)
   })
 
   it('asks the API nothing while nothing is shown, until an agent’s status changes', async () => {

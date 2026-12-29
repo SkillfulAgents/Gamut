@@ -7,9 +7,9 @@ const CONFIG = '../../electron-builder.mas.cjs'
 interface Resource { to: string }
 interface MasConfig {
   appId: string
-  protocols: { schemes: string[] }[]
   mac: {
     extraResources: Resource[]
+    protocols: { schemes: string[] }[]
     extraFiles?: Resource[]
     sign?: string
     files: string[]
@@ -31,7 +31,7 @@ function loadConfig(env: Record<string, string | undefined> = {}): MasConfig {
 const regular = require('../../package.json') as {
   version: string
   scripts: Record<string, string>
-  build: { appId: string; files: string[]; mac: { extraResources: Resource[]; extraFiles: Resource[]; sign: string; extendInfo: Record<string, unknown> } }
+  build: { appId: string; files: string[]; mac: { extraResources: Resource[]; protocols: { schemes: string[] }[]; extraFiles: Resource[]; sign: string; extendInfo: Record<string, unknown> } }
 }
 
 afterEach(() => {
@@ -83,7 +83,11 @@ describe('the Mac App Store build config', () => {
     const config = loadConfig()
     expect(regular.build.mac.extendInfo).toHaveProperty('CFBundleAlternateNames')
     expect(config.mac.extendInfo).not.toHaveProperty('CFBundleAlternateNames')
-    expect(config.protocols.flatMap((protocol) => protocol.schemes)).toEqual(['superagent'])
+    // The regular build declares it too: the menu bar opens the Live Activity's
+    // links only in an app that does (docs/live-activity.md).
+    for (const { mac } of [config, regular.build]) {
+      expect(mac.protocols.flatMap((protocol) => protocol.schemes)).toEqual(['superagent'])
+    }
     expect(config.mac.extendInfo.ElectronTeamID).toBe('HL9SP7TJ3J')
   })
 

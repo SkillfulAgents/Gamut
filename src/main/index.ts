@@ -47,6 +47,7 @@ import {
 } from './quick-dispatch-window'
 import {
   liveActivityAgentsChanged,
+  liveActivityResultsChanged,
   parseLiveActivityLink,
   showLiveActivityFixture,
   startLiveActivity,
@@ -1559,6 +1560,7 @@ function startNotificationListener(): void {
         agentStatusSource.requestRefresh()
         liveActivityAgentsChanged()
       }
+      if (data.type === 'notifications_changed') liveActivityResultsChanged()
 
       if (data.type === 'os_notification') {
         // Only show notification if window is closed/destroyed.

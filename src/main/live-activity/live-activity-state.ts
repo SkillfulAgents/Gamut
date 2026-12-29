@@ -14,6 +14,8 @@ export interface LiveActivityAgentInput {
   status: LiveActivityStatus
   sessionId: string | null
   sessionName: string | null
+  /** Finished while the activity was up, and not read yet (`FollowedResults`). */
+  fresh?: boolean
 }
 
 export interface LiveActivityAgent {
@@ -40,8 +42,12 @@ export const MAX_LIVE_ACTIVITY_ROWS = 6
 const NAME_LIMIT = 40
 const DETAIL_LIMIT = 60
 
-/** Who needs the person comes first, then who is working, then what finished. */
-const STATUS_ORDER: Record<LiveActivityStatus, number> = { needsInput: 0, working: 1, done: 2 }
+/** Who needs the person comes first, then who is working, then what finished, a result that just came in first. */
+const STATUS_ORDER: Record<LiveActivityStatus, number> = { needsInput: 0, working: 1, done: 3 }
+
+function rank(agent: LiveActivityAgentInput): number {
+  return agent.fresh ? 2 : STATUS_ORDER[agent.status]
+}
 
 const FALLBACK_DETAIL: Record<LiveActivityStatus, string> = {
   working: 'Working',
@@ -65,17 +71,17 @@ export function liveActivityAgentUrl(scheme: string, slug: string, sessionId: st
 }
 
 /**
- * An agent working or waiting for input is what brings the activity up;
- * finished agents with unread results are listed while it is up but don't
- * hold it there, or it would hardly ever leave the menu bar.
+ * An agent working or waiting for input is what brings the activity up, and a
+ * result that came in while it was up keeps it there. Older unread results are
+ * listed but don't hold it, or it would hardly ever leave the menu bar.
  */
 export function isWorthShowing(agents: readonly LiveActivityAgentInput[]): boolean {
-  return agents.some((agent) => agent.status !== 'done')
+  return agents.some((agent) => agent.status !== 'done' || agent.fresh)
 }
 
 /** By status, keeping the given order (the user's) within each. */
-export function inDisplayOrder(agents: readonly LiveActivityAgentInput[]): LiveActivityAgentInput[] {
-  return [...agents].sort((a, b) => STATUS_ORDER[a.status] - STATUS_ORDER[b.status])
+export function inDisplayOrder<T extends LiveActivityAgentInput>(agents: readonly T[]): T[] {
+  return [...agents].sort((a, b) => rank(a) - rank(b))
 }
 
 /**

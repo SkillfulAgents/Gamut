@@ -1,8 +1,9 @@
 # Menu bar Live Activity (macOS 27.3+)
 
 While an agent works or waits for the person, the desktop app shows a Live
-Activity in the macOS menu bar: a pill, and a panel a click drops down. With
-nothing working, the menu bar has only the tray icon, as before.
+Activity in the macOS menu bar: a pill, and a panel a click drops down. It stays
+for a result that came in meanwhile until the person opens it. Otherwise the
+menu bar has only the tray icon, as before.
 
 - **Pill:** one agent shows its orb and, while it works, the orb's in-app
   working pose (three dots in its colours and shape), held still; several show
@@ -28,6 +29,7 @@ bridge itself answers `available: false` before 27.3.
 | `src/main/live-activity/index.ts` | Wiring for `main/index.ts`. |
 | `src/main/live-activity/live-activity-sync.ts` | The service that keeps the activity in line: when to refresh, what macOS refused, what to do on quit. |
 | `src/main/live-activity/live-activity-agents.ts` | What it reads from the API. |
+| `src/main/live-activity/live-activity-results.ts` | Which unread results are new and hold it in the menu bar. |
 | `src/main/live-activity/live-activity-state.ts` | Agents to rows: order, cap, links. |
 | `src/main/live-activity/live-activity-bridge.ts` | Loads the dylib with koffi and calls it on a worker thread, one call at a time. |
 | `scripts/electron-builder/sign-mac.cjs` | Signs the extension in a release build. |
@@ -61,6 +63,13 @@ Read from `MenuBarAgent`'s logs (`/usr/bin/log show --predicate 'process == "Men
   before the containers' long stop. One left by a crash or force quit is
   adopted by the first refresh after launch: updated in place (no window
   needed), or ended.
+- **A click opens only an app that declares the link's scheme.** The menu bar is
+  sandboxed, and LaunchServices refuses its links (error -10820, "cannot open the
+  specified document or URL") to an app whose Info.plist doesn't list the scheme,
+  unless that very copy is the registered default handler. The app registers
+  itself at launch, but that only covered the copy in `/Applications`: one
+  running from elsewhere showed the error. So `protocols` in `package.json`
+  declares `superagent`. A link opened from a terminal goes through either way.
 - **One activity per app.** Each activity gets its own pill, so the app keeps
   exactly one.
 - **Only timers move, and only in the panel.** The system's widget renderer
@@ -85,16 +94,31 @@ Read from `MenuBarAgent`'s logs (`/usr/bin/log show --predicate 'process == "Men
 
 ## What brings it up
 
-An agent working or waiting for input. Agents with unread results are listed
-while it is up but don't hold it there, or it would hardly leave the menu bar.
+An agent working or waiting for input. A result that comes in while it is up
+keeps it there until the person opens it, for an hour at most. Results left
+unread from before are listed but neither bring it up nor hold it, or it would
+hardly leave the menu bar.
+
+`FollowedResults` tells the two apart by session: it remembers the sessions seen
+working or waiting while the activity is up, and only their unread results hold
+it. The agent's own unread flag would not do, since an agent that just finished
+may have an old result in another session. Three things follow:
+
+- The unread result appears seconds after the session stops, once its
+  notification is written (summarizing it may take 8 s). Until then, for 12 s at
+  most, the agent already shows as finished; if no result appears (the person
+  was watching, or stopped it), the next poll takes the activity down.
+- It is kept in memory, so after a restart every unread result is an old one.
+- The sessions listing leaves scheduled runs out, so theirs don't hold it.
 
 It refreshes when the agent list the tray is drawn from changes
 (`agentStatusSource`: a window pushes it, for the cloud workspace too), on this
-computer's notification stream (`isAgentStatusEvent`), and on a target switch.
-While it is up it also polls every 15 s, since a session's name and a result
-being read announce nothing. With nothing in the menu bar it asks the API
-nothing. A refresh is the agent list and the saved order, plus one session
-request for each row the panel will list.
+computer's notification stream (`isAgentStatusEvent`, and `notifications_changed`
+while it is up), and on a target switch. While it is up it also polls every
+15 s, since a session's name announces nothing, nor does an unread mark set or
+cleared by hand, nor a result in the cloud workspace. With nothing in the menu bar it asks the API nothing. A refresh is
+the agent list and the saved order, plus one session request for each row the
+panel will list.
 
 An API that can't be reached leaves the activity as it is, and is asked again; one
 that answers with an error has nothing to show.
@@ -125,7 +149,7 @@ ELECTRON_EXEC_PATH="$PWD/scripts/electron-launchservices.sh" npm run dev:electro
 Fixtures show fixed states without busy agents (ignored in a packaged app):
 
 ```sh
-open -g "superagent-dev://live-activity-fixture/one"   # one, one-input, two, many, many-input, overflow, off
+open -g "superagent-dev://live-activity-fixture/one"   # one, one-input, one-done, two, two-done, many, many-input, overflow, off
 ```
 
 ## Packaging

@@ -3,9 +3,15 @@ import { PassTask, taskManager, type Service } from '@shared/lib/background-work
 import { fetchLiveActivityAgents } from './live-activity-agents'
 import type { LiveActivityBridge } from './live-activity-bridge'
 import { liveActivityAttributes } from './live-activity-links'
+import { FollowedResults } from './live-activity-results'
 import { buildLiveActivityState, type LiveActivityAgentInput } from './live-activity-state'
 
-/** How often the panel is brought up to date while it is in the menu bar: session names and unread results announce nothing. */
+/**
+ * How often the panel is brought up to date while it is in the menu bar: session
+ * names announce nothing, nor do the cloud workspace's unread results. Longer
+ * than RESULT_GRACE_MS, so the poll after an agent finished settles whether it
+ * left a result.
+ */
 export const SHOWN_POLL_MS = 15_000
 /** How soon a refresh that failed, or a start macOS refused, is tried again when nothing asks sooner. */
 export const RETRY_MS = 60_000
@@ -33,8 +39,8 @@ export interface LiveActivitySyncDeps {
 
 /**
  * Keeps the app's one Live Activity in line with its agents: starts it when one
- * works or waits for the person, updates it, and ends it when none does and on
- * quit. See docs/live-activity.md.
+ * works or waits for the person, updates it, and ends it when none does and the
+ * results that came in meanwhile are read, and on quit. See docs/live-activity.md.
  *
  * With nothing in the menu bar it asks the API nothing: the agent list the tray
  * is drawn from says when an agent starts. While the activity is up it polls.
@@ -55,6 +61,7 @@ export class LiveActivitySync implements Service {
   private failed = false
   /** Development only: fixed agents in place of the real ones. */
   private fixture: LiveActivityAgentInput[] | null = null
+  private readonly results = new FollowedResults()
   private lastTarget: ApiTarget | null = null
   /** Counts target switches, so an answer about the previous Superagent is not shown. */
   private targetGeneration = 0
@@ -93,9 +100,18 @@ export class LiveActivitySync implements Service {
     if (this.lastTarget !== 'cloud') this.requestRefresh()
   }
 
+  /**
+   * The same stream says a result became unread or was read. Only what is on
+   * screen can change by it, so with nothing there it asks nothing.
+   */
+  localResultsChanged(): void {
+    if (this.shown) this.localAgentsChanged()
+  }
+
   /** The app now drives the other Superagent. */
   targetSwitched(): void {
     this.targetGeneration++
+    this.results.clear()
     this.requestRefresh()
   }
 
@@ -146,11 +162,13 @@ export class LiveActivitySync implements Service {
     const generation = this.targetGeneration
     const { target, baseUrl } = await this.deps.activeTarget()
     if (generation === this.targetGeneration) this.lastTarget = target
-    const agents = this.fixture ?? (await fetchLiveActivityAgents(baseUrl, this.deps.fetch))
+    const { fixture } = this
+    const listed = fixture ? [] : await fetchLiveActivityAgents(baseUrl, this.results.agentSlugs(), this.deps.fetch)
     // Quitting ends the activity, and a start after that would outlive the app.
     // A switch asked for a refresh of its own.
     if (this.ending || generation !== this.targetGeneration) return
 
+    const agents = fixture ?? this.results.update(listed, Date.now(), this.shown !== null)
     const state = buildLiveActivityState(agents, this.deps.scheme)
     const next = state && JSON.stringify(state)
     if (next === this.shown && !this.waitingForWindow) return
