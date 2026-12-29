@@ -15,9 +15,11 @@
 #   --sign            a codesign identity (default "-", ad-hoc). A real one also
 #                     gets the hardened runtime and a timestamp, for notarization.
 #
-# Needs: an Xcode with the macOS 27.3 SDK, from LIVE_ACTIVITY_DEVELOPER_DIR or
-# else the selected one (DEVELOPER_DIR / xcode-select). Without it this skips,
-# and the app ships without the Live Activity. A no-op off macOS.
+# Needs: an Xcode with the macOS 27.3 SDK: LIVE_ACTIVITY_DEVELOPER_DIR if set,
+# else the selected one (DEVELOPER_DIR / xcode-select), else the first in
+# /Applications that has it (CI's runners select an older one). Without it this
+# skips, and the app ships without the Live Activity; with
+# LIVE_ACTIVITY_REQUIRED=true (CI) it fails instead. A no-op off macOS.
 #
 # Output (build/live-activity/):
 #   libLiveActivityBridge.dylib   (arm64 + x86_64, loads on macOS 13+)
@@ -40,9 +42,6 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-if [ -n "${LIVE_ACTIVITY_DEVELOPER_DIR:-}" ]; then
-  export DEVELOPER_DIR="$LIVE_ACTIVITY_DEVELOPER_DIR"
-fi
 SRC="native/macos/live-activity"
 OUT="build/live-activity"
 APPEX="$OUT/GamutLiveActivity.appex"
@@ -50,12 +49,39 @@ APPEX="$OUT/GamutLiveActivity.appex"
 # made for the dev app) never outlives a run that skips or fails.
 rm -rf "$OUT"
 
-SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
-if [ "$(printf '%s\n27.3\n' "$SDK_VERSION" | sort -V | head -1)" != "27.3" ]; then
-  echo "Skipping the Live Activity: it needs the macOS 27.3 SDK, and this Xcode has $SDK_VERSION."
-  echo "Point LIVE_ACTIVITY_DEVELOPER_DIR at an Xcode 27.3 (…/Xcode.app/Contents/Developer) to build it."
+MIN_SDK="27.3"
+sdk_version() { xcrun --sdk macosx --show-sdk-version 2>/dev/null || true; }
+has_min_sdk() { [ -n "$1" ] && [ "$(printf '%s\n%s\n' "$1" "$MIN_SDK" | sort -V | head -1)" = "$MIN_SDK" ]; }
+
+if [ -n "${LIVE_ACTIVITY_DEVELOPER_DIR:-}" ]; then
+  export DEVELOPER_DIR="$LIVE_ACTIVITY_DEVELOPER_DIR"
+fi
+SDK_VERSION="$(sdk_version)"
+FOUND="  ${DEVELOPER_DIR:-$(xcode-select -p 2>/dev/null || echo "no Xcode selected")}: ${SDK_VERSION:-no macOS SDK}"
+if ! has_min_sdk "$SDK_VERSION" && [ -z "${LIVE_ACTIVITY_DEVELOPER_DIR:-}" ]; then
+  for XCODE in /Applications/Xcode*.app; do
+    CANDIDATE="$XCODE/Contents/Developer"
+    [ -d "$CANDIDATE" ] || continue
+    SDK_VERSION="$(DEVELOPER_DIR="$CANDIDATE" sdk_version)"
+    FOUND="$FOUND"$'\n'"  $CANDIDATE: ${SDK_VERSION:-no macOS SDK}"
+    if has_min_sdk "$SDK_VERSION"; then
+      export DEVELOPER_DIR="$CANDIDATE"
+      break
+    fi
+  done
+fi
+if ! has_min_sdk "$SDK_VERSION"; then
+  MESSAGE="The Live Activity needs an Xcode with the macOS $MIN_SDK SDK. Found:"$'\n'"$FOUND"
+  if [ "${LIVE_ACTIVITY_REQUIRED:-}" = "true" ]; then
+    echo "$MESSAGE" >&2
+    echo "LIVE_ACTIVITY_REQUIRED is set, so the build stops here." >&2
+    exit 1
+  fi
+  echo "$MESSAGE"
+  echo "Skipping it. Install Xcode $MIN_SDK, or point LIVE_ACTIVITY_DEVELOPER_DIR at one (…/Xcode.app/Contents/Developer)."
   exit 0
 fi
+echo "Building the Live Activity with ${DEVELOPER_DIR:-the selected Xcode} (macOS SDK $SDK_VERSION)"
 
 # The extension's version follows the app's, as plain integers.
 VERSION="$(node -p "require('./package.json').version.split(/[-+]/)[0]")"

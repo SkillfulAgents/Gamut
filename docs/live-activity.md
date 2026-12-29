@@ -24,7 +24,7 @@ bridge itself answers `available: false` before 27.3.
 | `native/macos/live-activity/LiveActivityBridge.swift` | `live_activity_apply(json)`: `status`, and `sync` (start, update, or end with `state: null`). Runs in the main process, loaded through koffi: ActivityKit gives an activity to the app whose process requests it. |
 | `native/macos/live-activity/extension/` | The widget extension that draws it (`GamutLiveActivity.appex`, in `Contents/PlugIns`). |
 | `native/macos/live-activity/orb/` | The agent orb in SwiftUI: a copy of the iOS app's port of the web orb (`orb/README.md`). A change to the web orb belongs in both Swift copies until they share one package. |
-| `scripts/build-live-activity.sh` | Builds both into `build/live-activity/`. Needs the macOS 27.3 SDK (`LIVE_ACTIVITY_DEVELOPER_DIR` = an Xcode 27.3's `Contents/Developer`); skips without it, and the app ships without the feature. |
+| `scripts/build-live-activity.sh` | Builds both into `build/live-activity/`. Needs the macOS 27.3 SDK: `LIVE_ACTIVITY_DEVELOPER_DIR` (an Xcode 27.3's `Contents/Developer`), else the selected Xcode, else one in `/Applications`. Skips without it, and the app has no Live Activity; fails instead with `LIVE_ACTIVITY_REQUIRED=true`. |
 | `src/main/live-activity/index.ts` | Wiring for `main/index.ts`. |
 | `src/main/live-activity/live-activity-sync.ts` | The service that keeps the activity in line: when to refresh, what macOS refused, what to do on quit. |
 | `src/main/live-activity/live-activity-agents.ts` | What it reads from the API. |
@@ -138,7 +138,10 @@ open -g "superagent-dev://live-activity-fixture/one"   # one, one-input, two, ma
   (`scripts/electron-builder/sign-mac.cjs`) signs it with the app's own identity,
   from the keychain electron-builder made, and then signs the app as
   electron-builder does by default.
-- The build machine needs Xcode 27.3. Without it the build succeeds and the app
-  ships without the feature, so a release has it only once CI's runners do.
+- The build machine needs Xcode 27.3, next to the one it selects for everything
+  else. A local build without it succeeds and leaves the feature out. CI sets
+  `LIVE_ACTIVITY_REQUIRED` (release, `main` and PR builds), so there it fails and
+  lists the Xcodes it found: 0.7.13-rc.1 shipped without the feature because
+  the runner's 26.5 SDK only logged a skip.
 - **Mac App Store:** left out (`electron-builder.mas.cjs`). The extension needs a
   Store provisioning profile of its own.

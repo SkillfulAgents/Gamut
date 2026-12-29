@@ -143,9 +143,11 @@ jobs:
 
   # Build macOS Electron app (signed + notarized)
   build-mac:
-    # Not GitHub's macos-26 (3 cores): on the same commit, dist:mac took 25 min
-    # there and 14 min on Blacksmith's 6 vCPU runner.
-    runs-on: blacksmith-12vcpu-macos-26
+    # GitHub's runner, not Blacksmith's: the Live Activity needs Xcode 27.3, and
+    # Blacksmith's macOS 26 and 27 images stopped at 27.2 (Dec 2026). Blacksmith is
+    # faster (dist:mac took 14 min on 6 vCPU, 25 min on GitHub's 3 cores), so go
+    # back once its images have 27.3.
+    runs-on: xcode-27
     # The app bundles the agent image this release publishes (dist:mac's
     # download:agent-image), so it waits for it: ~35 s when the layers are
     # cached from main. lima-image builds the built-in runtime's VM image.
@@ -212,6 +214,9 @@ jobs:
           PLATFORM_PROXY_URL: ${{ secrets.PLATFORM_PROXY_URL }}
           PLATFORM_AUTH_ISSUER_URL: ${{ secrets.PLATFORM_AUTH_ISSUER_URL }}
           LIMA_IMAGE_DIR: build/lima-image
+          # Never ship without the menu bar Live Activity: it needs an Xcode with
+          # the macOS 27.3 SDK, which scripts/build-live-activity.sh looks for.
+          LIVE_ACTIVITY_REQUIRED: 'true'
           # A release never ships without its agent image.
           AGENT_IMAGE_REQUIRED: 'true'
           # Notarization is most of this step and electron-builder logs only
