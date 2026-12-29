@@ -7,7 +7,7 @@
  * pairing tokens, shared-lifetime access sessions, atomically rotated refresh
  * credentials, and per-user device-family listing/revocation.
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest'
 import { backgroundSettled } from '@shared/lib/background'
 import Database from 'better-sqlite3'
 import fs from 'fs'
@@ -162,6 +162,37 @@ beforeEach(async () => {
   wipeAuthTables()
   // Approval off so second/third signed-up users get working sessions.
   await writeAuthSettings({ requireAdminApproval: false })
+})
+
+describe('hosted Android pairing', () => {
+  it('requires rollout and a trusted production origin, never just a request header', async () => {
+    const { token } = await signUpUser()
+    try {
+      vi.stubEnv('GAMUT_ANDROID_APP_LINKS', 'true')
+      vi.stubEnv('TRUSTED_ORIGINS', 'https://office.example.com')
+      expect((await (await mintRequest(token)).json()).androidAppLinks).toBeUndefined()
+      vi.stubEnv('TRUSTED_ORIGINS', 'https://office.ongamut.so')
+      expect((await (await mintRequest(token)).json()).androidAppLinks).toBe(true)
+      vi.stubEnv('GAMUT_ANDROID_APP_LINKS', 'false')
+      expect((await (await mintRequest(token)).json()).androidAppLinks).toBeUndefined()
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
+
+  it('serves a public, isolated install page outside the app shell', async () => {
+    const response = await app.request('/api/auth/mobile/connect#v=1&token=mp_sample')
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toContain('text/html')
+    expect(response.headers.get('cache-control')).toBe('no-store')
+    expect(response.headers.get('referrer-policy')).toBe('no-referrer')
+    expect(response.headers.get('content-security-policy')).toContain("default-src 'none'")
+    const html = await response.text()
+    expect(html).not.toMatch(/mp_sample|<script[^>]+src|location\.hash|gamut:\/\//)
+    expect(html).toContain('history.replaceState')
+    expect(html).toContain('play.google.com/store/apps/details?id=so.gamut.app')
+    expect(html).toContain('apps.apple.com/app/id6801340586')
+  })
 })
 
 describe('minting pairing tokens', () => {

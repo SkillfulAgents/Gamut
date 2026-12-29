@@ -17,6 +17,21 @@ let mobileBearer = ''
 let mobileRefresh = ''
 
 test.describe('Mobile pairing', () => {
+  test('the browser fallback strips the code on first load and repeated links', async ({ page }) => {
+    const path = '/api/auth/mobile/connect'
+    const requests: string[] = []
+    page.on('request', request => requests.push(request.url()))
+    for (const width of [320, 824]) {
+      await page.setViewportSize({ width, height: 720 })
+      await page.goto(`${path}#v=1&token=mp_example_${width}`)
+      await expect(page).toHaveURL(path)
+      await expect(page.getByRole('link', { name: /Google Play/ })).toBeVisible()
+      await expect(page.getByRole('link', { name: /App Store/ })).toBeVisible()
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    }
+    expect(requests.every(url => !url.includes('mp_example_'))).toBe(true)
+  })
+
   test('user signs up and the Mobile settings tab is visible', async ({ user1Page }) => {
     const authPage = new AuthPage(user1Page)
     const appPage = new AppPage(user1Page)

@@ -35,6 +35,25 @@ describe('MobileTab pairing QR', () => {
     vi.useRealTimers()
   })
 
+  it('switches the QR and manual code together without minting a second token', async () => {
+    mockApiFetch.mockImplementation(async (path) => path === '/api/auth/mobile/devices'
+      ? jsonResponse({ devices: [] })
+      : jsonResponse({
+          token: 'mp_code', expiresAt: new Date(Date.now() + 300_000).toISOString(),
+          deploymentUrl: 'https://team.ongamut.so', androidAppLinks: true,
+        }))
+    renderWithProviders(<MobileTab />)
+    await act(async () => { fireEvent.click(screen.getByTestId('mobile-pairing-mint')) })
+    const qr = screen.getByTestId('qr-code')
+    expect(qr.textContent).toMatch(/^gamut:\/\/connect/)
+    fireEvent.click(screen.getByLabelText('Android'))
+    expect(qr.textContent).toBe('https://team.ongamut.so/api/auth/mobile/connect#v=1&token=mp_code')
+    expect(screen.getByTestId('mobile-pairing-deeplink').textContent).toBe(qr.textContent)
+    fireEvent.click(screen.getByLabelText('iPhone or iPad'))
+    expect(qr.textContent).toMatch(/^gamut:\/\/connect/)
+    expect(mockApiFetch.mock.calls.filter(([path]) => path === '/api/auth/mobile/pairing-token')).toHaveLength(1)
+  })
+
   it('keeps automatic remint single-flight while the request is slow', async () => {
     let mintCalls = 0
     let resolveRefresh!: (response: Response) => void

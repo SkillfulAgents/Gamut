@@ -11,11 +11,9 @@ import { cn } from '@shared/lib/utils'
 import { SettingRow, SettingsCard, SettingsSection } from './setting-row'
 import { Alert, AlertDescription } from '@renderer/components/ui/alert'
 
-interface PairingToken {
-  token: string
-  expiresAt: string
-  deploymentUrl: string
-}
+import {
+  buildDeepLink, canPairWithAndroidLink, IOS_STORE_URL, MOBILE_INSTALL_PATH, type PairingToken,
+} from '@shared/lib/auth/mobile-links'
 
 interface MobileDevice {
   id: string
@@ -29,10 +27,8 @@ interface MobileDevice {
 /** Mint interval headroom: re-mint while the QR is visible ~60s before expiry. */
 const REMINT_BEFORE_EXPIRY_MS = 60 * 1000
 
-const APP_STORE_URL = 'https://apps.apple.com/app/id6801340586'
-
-function buildDeepLink(pairing: PairingToken): string {
-  return `gamut://connect?v=1&url=${encodeURIComponent(pairing.deploymentUrl)}&token=${pairing.token}`
+function onAndroid(): boolean {
+  return /Android/i.test(navigator.userAgent)
 }
 
 async function mintPairingToken(): Promise<PairingToken> {
@@ -52,7 +48,7 @@ function AppStoreButton() {
       size="sm"
       onClick={() => {
         track('app_store_link_clicked', { surface: 'settings_mobile' })
-        void openExternalUrl(APP_STORE_URL)
+        void openExternalUrl(IOS_STORE_URL)
       }}
       data-testid="mobile-app-store-link"
     >
@@ -65,6 +61,7 @@ function AppStoreButton() {
 // --- QR pairing card ---
 
 function PairingQrCard() {
+  const [android, setAndroid] = useState(onAndroid)
   const [pairing, setPairing] = useState<PairingToken | null>(null)
   const [secondsLeft, setSecondsLeft] = useState(0)
   const [error, setError] = useState<string | null>(null)
@@ -106,7 +103,7 @@ function PairingQrCard() {
     return () => clearInterval(interval)
   }, [pairing, mint])
 
-  const deepLink = pairing ? buildDeepLink(pairing) : null
+  const deepLink = pairing ? buildDeepLink(pairing, android) : null
 
   return (
     <SettingRow
@@ -136,6 +133,19 @@ function PairingQrCard() {
 
       {pairing && (
         <div className="mt-3 space-y-3">
+          {canPairWithAndroidLink(pairing) && (
+            <fieldset className="flex flex-wrap gap-4 text-sm">
+              <legend className="mb-2 font-medium">Which phone will scan this code?</legend>
+              <label className="flex cursor-pointer items-center gap-2">
+                <input type="radio" name="pairing-phone" checked={android} onChange={() => setAndroid(true)} />
+                Android
+              </label>
+              <label className="flex cursor-pointer items-center gap-2">
+                <input type="radio" name="pairing-phone" checked={!android} onChange={() => setAndroid(false)} />
+                iPhone or iPad
+              </label>
+            </fieldset>
+          )}
           <div className="inline-flex flex-col items-center gap-2 rounded-card border p-4 bg-white">
             {deepLink && <QRCode value={deepLink} size={192} />}
           </div>
@@ -170,7 +180,7 @@ function ConnectAppButton() {
     setError(null)
     try {
       const pairing = await mintPairingToken()
-      window.location.href = buildDeepLink(pairing)
+      window.location.href = buildDeepLink(pairing, onAndroid())
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to connect')
     } finally {
@@ -187,7 +197,7 @@ function ConnectAppButton() {
            conditional loading child, which breaks Radix Slot's single-child
            requirement. */
         <a
-          href="gamut://connect"
+          href={onAndroid() ? MOBILE_INSTALL_PATH : 'gamut://connect'}
           onClick={handleClick}
           data-testid="mobile-connect-app-button"
           className={cn(buttonVariants({ variant: 'soft', size: 'sm' }), minting && 'pointer-events-none opacity-50')}

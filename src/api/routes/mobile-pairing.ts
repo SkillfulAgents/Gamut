@@ -1,5 +1,7 @@
 import { Hono } from 'hono'
 import type { Context } from 'hono'
+import { hostedOrigin } from '@shared/lib/auth/mobile-links'
+import { mobileInstallPage } from './mobile-install'
 import { bodyLimit } from 'hono/body-limit'
 import { captureException } from '@shared/lib/error-reporting'
 import {
@@ -57,6 +59,10 @@ async function getRequestSession(c: Context): Promise<SessionInfo | null> {
  */
 const mobilePairing = new Hono()
 
+// This storefront never handles a token. Verified Android apps receive
+// the fragment directly. The browser fetches only this bare path.
+mobilePairing.get('/connect', mobileInstallPage)
+
 const limitBody = bodyLimit({
   maxSize: MAX_JSON_BODY_BYTES,
   onError: (c) => c.json({ error: 'Request body too large' }, 400, NO_STORE_HEADERS),
@@ -81,8 +87,10 @@ mobilePairing.post('/pairing-token', async (c) => {
     const { mintPairingToken } = await import('@shared/lib/auth/mobile-pairing')
     const { getAppBaseUrl } = await import('@shared/lib/auth/config')
     const { token, expiresAt } = await mintPairingToken(info.user.id)
+    const deploymentUrl = await getAppBaseUrl()
+    const androidAppLinks = process.env.GAMUT_ANDROID_APP_LINKS === 'true' && hostedOrigin(deploymentUrl)
     return c.json(
-      { token, expiresAt: expiresAt.toISOString(), deploymentUrl: await getAppBaseUrl() },
+      { token, expiresAt: expiresAt.toISOString(), deploymentUrl, ...(androidAppLinks ? { androidAppLinks: true } : {}) },
       200,
       NO_STORE_HEADERS,
     )
