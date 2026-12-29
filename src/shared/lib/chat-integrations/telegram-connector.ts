@@ -902,8 +902,8 @@ export class TelegramConnector extends ChatAgentIntegration {
         return lastMessageId
       }
 
-      // secret_request / file_request are handled by the isUnsupportedInChat early-return above
-      // (desktop-only fallback); they intentionally have no prompt case here.
+      // secret_request is handled by the isUnsupportedInChat early-return above
+      // (desktop-only fallback); it intentionally has no prompt case here.
 
       case 'file_delivery': {
         // File transfer from container to chat is not yet supported — show metadata only

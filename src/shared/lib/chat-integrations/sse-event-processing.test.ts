@@ -928,7 +928,6 @@ describe('all user request event types', () => {
   const userRequestKinds = [
     { kind: 'question', cardType: 'question_request', payload: { questions: [{ question: 'Which DB?' }] } },
     { kind: 'secret', cardType: 'secret_request', payload: { secretName: 'API_KEY' } },
-    { kind: 'file', cardType: 'file_request', payload: { description: 'Upload a CSV' } },
     { kind: 'connected_account', cardType: 'connected_account_request', payload: { toolkit: 'github' } },
     { kind: 'remote_mcp', cardType: 'remote_mcp_request', payload: { url: 'https://example.com/mcp', name: 'my-mcp' } },
     { kind: 'browser_input', cardType: 'browser_input_request', payload: { message: 'Sign in' } },
@@ -1724,7 +1723,6 @@ describe('processSSEEvent: immediate clears', () => {
   const cardKinds = [
     'question',
     'secret',
-    'file',
     'connected_account',
     'remote_mcp',
     'browser_input',

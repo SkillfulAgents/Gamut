@@ -8,11 +8,12 @@
 
 import { tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
+import { FILE_REQUEST_NOT_SHOWN, FILE_REQUEST_NOT_SHOWN_TEXT } from '../file-request'
 import { inputManager } from '../input-manager'
 
 export const requestFileTool = tool(
   'request_file',
-  `Request a file from the user. The user will be prompted to upload a file through the UI.
+  `Request a file from the user. In the app, the user gets an upload prompt. In a chat or email conversation, they attach the file to a message, and the tool says so.
 
 Use this when you need the user to provide a file (document, image, data file, etc.) for processing.
 
@@ -59,12 +60,15 @@ Example usage:
     console.log(`[request_file] Using toolUseId: ${toolUseId}`)
 
     try {
-      // This blocks until the user uploads a file or declines
-      const filePath = await inputManager.createPendingWithType<string>(
+      const filePath = await inputManager.createPendingWithType<string | typeof FILE_REQUEST_NOT_SHOWN>(
         toolUseId,
         'file_request',
         { description: args.description, fileTypes: args.fileTypes }
       )
+
+      if (typeof filePath !== 'string') {
+        return { content: [{ type: 'text' as const, text: FILE_REQUEST_NOT_SHOWN_TEXT }] }
+      }
 
       console.log(`[request_file] File uploaded to: ${filePath}`)
 

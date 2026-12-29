@@ -807,7 +807,6 @@ describe('Chat integration E2E', () => {
       { kind: 'connected_account', trigger: 'ask account', cardType: 'connected_account_request' },
       { kind: 'remote_mcp', trigger: 'request mcp', cardType: 'remote_mcp_request' },
       { kind: 'script_run', trigger: 'ask script', cardType: 'script_run_request', expect: { scriptType: process.platform === 'win32' ? 'powershell' : 'shell' } },
-      { kind: 'file', trigger: 'need a file', cardType: 'file_request', expect: { description: 'A CSV of last quarter' } },
       { kind: 'browser_input', trigger: 'need browser help', cardType: 'browser_input_request', expect: { message: 'Please sign in' } },
       { kind: 'capability_review', trigger: 'launch subagent', cardType: 'capability_review_request', capability: 'subagents' },
     ]
@@ -851,6 +850,20 @@ describe('Chat integration E2E', () => {
       await waitForCondition(() => mockConnector.sentCards.length > 0, 8000)
       return mockConnector.sentCards[0]
     }
+
+    it('answers a file request on the first Telegram message without opening a card', async () => {
+      const integrationId = await createTestIntegration()
+      await agentIntegrationManager.addIntegration(integrationId)
+      const fetch = vi.spyOn(mockContainerClient, 'fetch')
+      mockConnector.simulateIncomingMessage('need a file', 'chat-1', 'user-1')
+      await waitForCondition(() => fetch.mock.calls.some(([path]) => String(path).endsWith('/resolve')), 8000)
+
+      expect(fetch).toHaveBeenCalledWith(expect.stringMatching(/^\/inputs\/.+\/resolve$/), expect.objectContaining({
+        body: JSON.stringify({ value: { outcome: 'not-shown' } }),
+      }))
+      expect(userInputRequestManager.getOpenRequestsForAgent('test-agent')).toEqual([])
+      expect(mockConnector.sentCards).toEqual([])
+    })
 
     it.each(WIRE_ROWS)('a real $kind tool_use reaches chat as $cardType', async (row) => {
       if (row.capability) mockAgentCapabilities[row.capability] = 'review'

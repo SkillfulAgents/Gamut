@@ -9,6 +9,7 @@
  * and the global feed are handed over synchronously, as they always were.
  */
 import { createLocalHostPort, type ComputerUseCaller, type HostCallHandlers, type HostEventHandlers, type SessionNotification } from '@shared/lib/agent-actor/host-port'
+import { setupProviderSchema } from '@shared/lib/agent-integrations/finished-setup-schema'
 import { globalFeed, type GlobalFeedEvent } from '@shared/lib/notifications/global-feed'
 import { notificationManager } from '@shared/lib/notifications/notification-manager'
 import { trackServerEvent } from '@shared/lib/analytics/server-analytics'
@@ -124,6 +125,11 @@ export const localHostCalls: HostCallHandlers = {
       : (await computerUse()).placeComputerUseCall(method, params),
   computerUseAppIcon: async ({ app }) => (await import('@shared/lib/computer-use/app-icon')).getAppIconBase64(app),
   hostScript: async ({ script, scriptType }) => (await import('./script')).runHostScript(script, scriptType),
+  integrationChannel: async ({ agentSlug, sessionId }) => {
+    const { getSessionWithIntegration } = await import('@shared/lib/services/agent-integration-session-service')
+    const linked = await getSessionWithIntegration(agentSlug, sessionId)
+    return setupProviderSchema.safeParse(linked?.integration.provider).data
+  },
   loginRequest: async (request) => (await import('@shared/lib/browser-vault/login-host')).decideLoginRequest(request),
   stopSessionWaits: async ({ waitId, ...waiter }) => (await import('@shared/lib/services/x-agent/wait-notices')).stopWaitsOf(waiter, waitId),
 }

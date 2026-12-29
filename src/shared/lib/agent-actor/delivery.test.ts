@@ -102,6 +102,12 @@ describe('deliver', () => {
     })
   })
 
+  it('records where each message came from for the session\'s file requests', async () => {
+    const record = vi.spyOn(sessions(), 'recordMessageChannel')
+    await delivery().deliver({ context: { ...FROM_APP, channel: 'slack' }, sessionId: SESSION, content: 'hi', uuid: 'm1', echo: { content: 'hi' } })
+    expect(record).toHaveBeenCalledExactlyOnceWith(SESSION, 'slack')
+  })
+
   it('reports the provider the session\'s turns run on, as the send resolved it', async () => {
     send().mockImplementation(async () => {
       // The container resolves the turn's runtime while it takes the message.

@@ -37,13 +37,6 @@ describe('isUnsupportedInChat / describeUnsupportedRequest', () => {
     expect(describeUnsupportedRequest(event)).toBe("The agent needs you to sign in to a website, which isn't safe to do in chat. Open Gamut on your desktop to continue.")
   })
 
-  it('flags file_request as unsupported and mentions uploading', () => {
-    const event: UserRequestEvent = { type: 'file_request', toolUseId: 't5', description: 'a CSV export' }
-    expect(isUnsupportedInChat(event)).toBe(true)
-    expect(describeUnsupportedRequest(event, desktopContext)).toContain('upload')
-    expect(describeUnsupportedRequest(event, desktopContext)).toContain('desktop')
-  })
-
   it('desktop context includes desktop wording and the deeplink', () => {
     const event: UserRequestEvent = {
       type: 'script_run_request',

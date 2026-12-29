@@ -770,7 +770,7 @@ export function usePendingRequests({
       // behind the session's earlier calls, then run under a grant): their
       // fallbacks only fill in requests the server holds, such as one
       // recovered after a restart, which carries no payload.
-      const fallback = (requests: PendingRequestBuckets[typeof kind]) => (kind === 'loginRequests' || kind === 'computerUseRequests'
+      const fallback = (requests: PendingRequestBuckets[typeof kind]) => (kind === 'loginRequests' || kind === 'computerUseRequests' || kind === 'fileRequests'
         ? (requests as Array<{ toolUseId: string }>).filter((request) => openRequestIds.has(request.toolUseId))
         : requests) as PendingRequestBuckets[typeof kind]
       mergeBucket(
