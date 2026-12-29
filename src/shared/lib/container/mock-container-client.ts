@@ -121,10 +121,17 @@ export class SimpleTextResponseScenario implements MockScenario {
   execute(sessionId: string, client: MockContainerClient, userMessage: string): void {
     const words = this.responseText.split(' ')
     const finalDelay = 60 + words.length * 5
+    // Node groups timers by duration, so after a stall a 50 ms timer can fire before an
+    // earlier 45 ms one. Each timer runs the next step in line, not a step of its own.
+    const steps: Array<() => void> = []
+    const schedule = (step: () => void, delayMs: number): void => {
+      steps.push(step)
+      setTimeout(() => steps.shift()?.(), delayMs)
+    }
 
     // Start assistant message - wrapped in stream_event
     // The content needs a 'type' field that LiveSession.frame switches on
-    setTimeout(() => {
+    schedule(() => {
       client.emitStreamMessage(sessionId, {
         type: 'stream_event',
         content: { type: 'stream_event', event: { type: 'message_start' } },
@@ -132,7 +139,7 @@ export class SimpleTextResponseScenario implements MockScenario {
     }, 10)
 
     // Stream content block start - text block
-    setTimeout(() => {
+    schedule(() => {
       client.emitStreamMessage(sessionId, {
         type: 'stream_event',
         content: { type: 'stream_event', event: { type: 'content_block_start', content_block: { type: 'text' } } },
@@ -141,7 +148,7 @@ export class SimpleTextResponseScenario implements MockScenario {
 
     // Stream text in chunks
     words.forEach((word, i) => {
-      setTimeout(() => {
+      schedule(() => {
         client.emitStreamMessage(sessionId, {
           type: 'stream_event',
           content: { type: 'stream_event', event: { type: 'content_block_delta', delta: { type: 'text_delta', text: (i > 0 ? ' ' : '') + word } } },
@@ -150,7 +157,7 @@ export class SimpleTextResponseScenario implements MockScenario {
     })
 
     // End content block
-    setTimeout(() => {
+    schedule(() => {
       client.emitStreamMessage(sessionId, {
         type: 'stream_event',
         content: { type: 'stream_event', event: { type: 'content_block_stop' } },
@@ -158,7 +165,7 @@ export class SimpleTextResponseScenario implements MockScenario {
     }, 40 + words.length * 5)
 
     // End message
-    setTimeout(() => {
+    schedule(() => {
       client.emitStreamMessage(sessionId, {
         type: 'stream_event',
         content: { type: 'stream_event', event: { type: 'message_stop' } },
@@ -166,7 +173,7 @@ export class SimpleTextResponseScenario implements MockScenario {
     }, 50 + words.length * 5)
 
     // Write JSONL entries before sending result
-    setTimeout(() => {
+    schedule(() => {
       // Write user message
       client.writeJsonlEntry(sessionId, {
         type: 'user',
