@@ -2296,6 +2296,14 @@ export const COMMON_MCP_SERVERS: CommonMcpServer[] = [
     category: 'Developer Tools',
   },
   {
+    slug: 'zipline',
+    displayName: 'Zipline',
+    description: 'GitHub Actions runs, job logs, reruns, and runner costs',
+    url: 'https://zipline.fast/mcp',
+    authType: 'oauth',
+    category: 'Developer Tools',
+  },
+  {
     slug: 'parallel-task',
     displayName: 'Parallel Task',
     description: 'Run web research and data enrichment tasks',
