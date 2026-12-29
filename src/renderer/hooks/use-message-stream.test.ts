@@ -105,6 +105,32 @@ describe('useMessageStream', () => {
     unmount()
   })
 
+  it('drops the streamed copy of a removed reply only when it is the newest one', async () => {
+    const { useMessageStream, dropRemovedStreamingMessage } = await getHookModule()
+    const wrapper = createWrapper()
+    const { result, unmount } = renderHook(() => useMessageStream('removed', 'agent-1'), { wrapper })
+    const send = (data: Record<string, unknown>) => act(() => MockEventSource.instances[0].simulateMessage(data))
+    wrapper.queryClient.setQueryData(['messages', 'removed', 'agent-1'], {
+      messages: [
+        { id: 'a1', type: 'assistant', content: { text: 'Done.' }, toolCalls: [] },
+        { id: 'a2', type: 'assistant', content: { text: 'Done.' }, toolCalls: [] },
+      ],
+      nextCursor: null,
+    })
+    const turnOutcome = { id: 'done', status: 'completed', responseText: 'Done.', error: null }
+    send({ type: 'connected', isActive: false, turnOutcome, backgroundTasks: [] })
+
+    act(() => dropRemovedStreamingMessage(wrapper.queryClient, 'removed', 'a1'))
+    expect(result.current.streamingMessage).toBe('Done.')
+    act(() => dropRemovedStreamingMessage(wrapper.queryClient, 'removed', 'a2'))
+    expect(result.current.streamingMessage).toBeNull()
+
+    // The host cleared the removed reply's text, so a heartbeat brings nothing back.
+    send({ type: 'ping', isActive: false, turnOutcome: { ...turnOutcome, responseText: '' } })
+    expect(result.current.streamingMessage).toBeFalsy()
+    unmount()
+  })
+
   it('keeps background work visible after a cancelled foreground turn, including reconnect', async () => {
     const { useMessageStream } = await getHookModule()
     const { result, unmount } = renderHook(() => useMessageStream('cancel-background', 'agent-1'), { wrapper: createWrapper() })

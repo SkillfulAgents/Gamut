@@ -11,7 +11,7 @@ import type { InterruptScope } from '@shared/lib/container/types'
 import type { WorkflowTree } from '@shared/lib/workflows/workflow-schemas'
 import { MESSAGES_PAGE_LIMIT, MESSAGES_PAGE_OLDER_LIMIT } from '@shared/lib/messages-page'
 import { pickDeltaAnchor, mergeDeltaMessages } from '@shared/lib/messages-delta'
-import { isSessionStreamOpen } from '@renderer/hooks/use-message-stream'
+import { dropRemovedStreamingMessage, isSessionStreamOpen } from '@renderer/hooks/use-message-stream'
 
 // Re-export for convenience
 export type { ApiMessage, ApiMessageOrBoundary }
@@ -540,6 +540,7 @@ export function useDeleteMessage() {
       if (!res.ok) throw new Error('Failed to delete message')
     },
     onSuccess: (_, { sessionId, agentSlug, messageId }) => {
+      dropRemovedStreamingMessage(queryClient, sessionId, messageId)
       queryClient.setQueryData<string[]>(deletedMessagesKey(sessionId), (cur = []) =>
         cur.includes(messageId) ? cur : [...cur, messageId]
       )

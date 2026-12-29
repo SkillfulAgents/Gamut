@@ -394,7 +394,8 @@ function messagesFromQueryCache(data: unknown): ApiMessageOrBoundary[] | null {
 function lastPersistedAssistantMatches(
   queryClient: QueryClient,
   sessionId: string,
-  expectedText: string
+  expectedText: string,
+  messageId?: string
 ): boolean {
   const entries = queryClient.getQueriesData({
     queryKey: ['messages', sessionId],
@@ -404,6 +405,7 @@ function lastPersistedAssistantMatches(
     if (!messages) continue
     for (let i = messages.length - 1; i >= 0; i--) {
       if (messages[i].type === 'assistant') {
+        if (messageId !== undefined && messages[i].id !== messageId) return false
         const content = (messages[i] as ApiMessage).content as { text?: string } | undefined
         const persisted = content?.text?.trim() || ''
         if (!persisted) return false
@@ -1726,6 +1728,20 @@ export function consumeThinkingBlocks(sessionId: string, ids: readonly number[])
   if (blocks.length === current.blocks.length) return
   sessionThinking.set(sessionId, { ...current, blocks })
   streamListeners.get(sessionId)?.forEach(listener => listener())
+}
+
+/**
+ * The user removed a reply. If it is the newest one, drop the text it streamed
+ * too: that copy is hidden only while the transcript has the reply. Call it
+ * while the messages cache still holds the removed reply.
+ */
+export function dropRemovedStreamingMessage(queryClient: QueryClient, sessionId: string, messageId: string): void {
+  const current = streamStates.get(sessionId)
+  const streamed = current?.streamingMessage?.trim()
+  if (!current || !streamed || current.isStreaming) return
+  if (!lastPersistedAssistantMatches(queryClient, sessionId, streamed, messageId)) return
+  streamStates.set(sessionId, { ...current, streamingMessage: null })
+  streamListeners.get(sessionId)?.forEach((listener) => listener())
 }
 
 export function removePeerUserMessage(sessionId: string, uuid: string): void {
