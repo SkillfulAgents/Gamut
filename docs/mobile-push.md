@@ -15,3 +15,9 @@ Deploy [the shared relay](https://github.com/SkillfulAgents/iOS-App/pull/515) an
 - Treat a push only as a hint. Validate the pairing and user, then read the actual notice and any review state from the authenticated workspace before presenting actions. Push data never authorizes a decision or supplies a destination URL.
 
 The database already stores the device platform. To keep existing deployments compatible, table, setting and channel identifiers retain their original names.
+
+## Direct replies
+
+Clients can use the existing conversation message endpoint with `notificationReply: true` and a UUID `requestId` unique to the reply. Gamut checks the agent and session as usual. The actor rejects the reply with 409 if a question or review is pending, including one that arrives during connection. Ordinary chat messages keep their existing interruption behavior.
+
+A replay of an accepted reply returns the original message UUID and queue status. In-flight, uncertain and conflicting replays receive 409. Open the conversation to inspect that state. Keep the local attempt recorded even when the response goes missing, since older hosts ignore these optional fields and a local server may restart. See [AppState](app-state.md#notification-replies) for the claim lifetime.

@@ -168,6 +168,33 @@ describe('deliver', () => {
     expect(open()).toEqual([])
   })
 
+  it('keeps input that arrived while an inline reply was connecting', async () => {
+    await delivery().attach(SESSION)
+    sessions().markActive(SESSION)
+    const cancel = vi.spyOn(sessions(), 'cancelAwaitingInput')
+    runtime.ensureRunning.mockImplementationOnce(async () => {
+      askQuestion('just-opened')
+      return client as ContainerClient
+    })
+    await expect(delivery().deliver({
+      context: FROM_APP, sessionId: SESSION, content: 'late reply', uuid: 'm3',
+      requireNoPendingInput: true, coalesce: true, cancelAwaiting: true,
+    })).rejects.toMatchObject({ accepted: false, status: 409 })
+    expect(cancel).not.toHaveBeenCalled()
+    expect(send()).not.toHaveBeenCalled()
+    expect(userInputRequestManager.getStoreIdsForSession(SLUG, SESSION, 'stream')).toEqual(['just-opened'])
+  })
+
+  it('refuses a stale reply even when a parked question belongs to an idle session', async () => {
+    await delivery().attach(SESSION)
+    askQuestion('parked')
+    await expect(delivery().deliver({
+      context: FROM_APP, sessionId: SESSION, content: 'late', requireNoPendingInput: true,
+    })).rejects.toMatchObject({ accepted: false, status: 409 })
+    expect(send()).not.toHaveBeenCalled()
+    expect(userInputRequestManager.getStoreIdsForSession(SLUG, SESSION, 'stream')).toEqual(['parked'])
+  })
+
   it('appends to the transcript without a turn: nothing is cancelled or marked', async () => {
     const cancel = vi.spyOn(sessions(), 'cancelAwaitingInput')
 

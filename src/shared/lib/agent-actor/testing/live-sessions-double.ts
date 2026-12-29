@@ -28,6 +28,7 @@ const NOTHING_LIVE: { [K in keyof Methods]: (...args: Parameters<Methods[K]>) =>
   activity: () => 'idle',
   isActive: () => false,
   has: () => false,
+  hasPendingInput: () => false,
   isAwaitingInput: () => false,
   isWaitingBackground: () => false,
   isCompacting: () => false,

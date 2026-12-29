@@ -30,6 +30,7 @@ import { zValidator } from '@hono/zod-validator'
 import { agentAvatarSchema } from '@shared/lib/types/agent-avatar'
 import { startWithCreationSetup } from '@shared/lib/services/session-creation-setup'
 import { completeAgentCreation, reserveAgentCreation } from './agent-creation-request'
+import { reserveNotificationReply } from './notification-reply'
 import { getPolyfillJs } from '../speech-recognition-polyfill'
 import accountReauth from './account-reauth'
 import mcpReauth from './mcp-reauth'
@@ -2951,6 +2952,14 @@ agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
     // so the client can materialize its optimistic copy by exact id match.
     const messageUuid = randomUUID()
     const text = content.trim()
+    let reply: Awaited<ReturnType<typeof reserveNotificationReply>> | undefined
+    if (body.notificationReply === true) {
+      const requestId = z.string().uuid().safeParse(body.requestId)
+      if (!requestId.success) return c.json({ error: 'Invalid notification reply ID' }, 400)
+      reply = await reserveNotificationReply(getCurrentUserId(c), requestId.data, agentSlug, sessionId, text)
+      if (reply.kind === 'replay') return c.json({ success: true, ...reply.receipt }, 201)
+      if (reply.kind === 'conflict') return c.json({ error: 'Check the conversation before replying again' }, 409)
+    }
 
     // Checked before the session's binding is known: a connection the caller
     // cannot bind outright is one it may only continue, and the delivery
@@ -2994,7 +3003,8 @@ agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
         // An open AskUserQuestion / secret / file request would deadlock the
         // message behind the blocked tool: it is cancelled, so the message
         // starts a fresh turn.
-        cancelAwaiting: true,
+        cancelAwaiting: !reply,
+        requireNoPendingInput: !!reply,
         coalesce: true,
         context: appOrigin(c),
         echo: wroteAt ? {
@@ -3007,9 +3017,13 @@ agents.post('/:id/sessions/:sessionId/messages', AgentUser(), async (c) => {
       // A message that certainly never went (refused, or the session is
       // gone) leaves no attribution behind.
       if (isAuthMode() && deliveryFailure(error)?.accepted === false) await deleteMessageAuthorBestEffort(agentSlug, sessionId, messageUuid)
+      if (reply && deliveryFailure(error)?.status === 409) {
+        return c.json({ error: 'Open the conversation to review its current state' }, 409)
+      }
       throw error
     }
     const queued = delivery.status !== 'sent' || delivery.queued
+    if (reply?.kind === 'ready') await reply.finish(messageUuid, queued)
     if (delivery.status === 'sent' && shouldQuery !== false) {
       await nameSessionFromFirstHumanMessage(actor, sessionId, text, agent.name)
     }
