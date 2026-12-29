@@ -8,7 +8,6 @@ import { Authenticated, ResolveAgent, AgentUser, getAgentId } from '../middlewar
 import { getSettings, type AppSettings, type VoiceProvider } from '@shared/lib/config/settings'
 import { resolveAgentCapabilities } from '@shared/lib/config/capability-policy-schema'
 import { getVoiceProvider } from '@shared/lib/voice'
-import { STT_PROVIDERS } from '@shared/lib/voice/provider-types'
 import type { VoiceRole } from '@shared/lib/voice/connection-types'
 import { defaultTtsVoice, personalTtsVoice, voiceRouting } from '@shared/lib/voice/routing'
 import { mobileConfiguredFields } from '@shared/lib/voice/mobile-compat'
@@ -164,19 +163,11 @@ async function mapLiveConversation(c: Context<LimitedJsonBodyEnv>, agentSlug: st
 voice.post('/live/map', (c) => mapLiveConversation(c, null))
 voice.post('/live/agents/:id/map', ResolveAgent(), AgentUser(), (c) => mapLiveConversation(c, getAgentId(c)))
 
-const sttProviderSchema = z.enum(STT_PROVIDERS)
 voice.get('/token', async (c) => {
   let provider: VoiceProvider | undefined
   try {
-    const providerParam = c.req.query('provider')
     const settings = await getSettings()
-    if (providerParam) {
-      const parsed = sttProviderSchema.safeParse(providerParam)
-      if (!parsed.success) return c.json({ error: `Invalid voice provider: ${providerParam}` }, 400)
-      provider = parsed.data
-    } else {
-      provider = voiceRouting(settings.voice).stt ?? undefined
-    }
+    provider = voiceRouting(settings.voice).stt ?? undefined
     if (!provider) return missingProvider(c)
     const configured = getVoiceProvider(provider)
     const result = await configured.getEphemeralToken(settings)
