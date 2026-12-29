@@ -125,6 +125,43 @@ describe('LiveActivitySync', () => {
       expect(statuses(t)).toEqual([['a working'], ['a done'], null])
     })
 
+    it('leaves at once when the person opens it, though the window has yet to mark it read', async () => {
+      const t = await finished()
+      await unread(t)
+      t.sync.sessionOpened('s')
+      await pass(0)
+      expect(statuses(t)).toEqual([['a working'], ['a done'], null])
+      // Marked read: nothing left to do.
+      t.agents[LOCAL] = [idle('a')]
+      t.listing.sessions = []
+      t.sync.localResultsChanged()
+      await pass(RETRY_MS)
+      expect(statuses(t)).toHaveLength(3)
+    })
+
+    it('drops only the row the person opened, in the cloud workspace too', async () => {
+      const t = setup()
+      t.state.target = 'cloud'
+      t.agents[CLOUD] = [working('a'), working('b')]
+      t.listing.sessions = [{ id: 's', name: 'Task', isActive: true }]
+      t.sync.start()
+      await pass(DEBOUNCE_MS)
+      t.agents[CLOUD] = [{ ...idle('a'), hasUnreadNotifications: true }, working('b')]
+      t.listing.sessions = [{ id: 's', name: 'Task', hasUnreadNotifications: true }]
+      await pass(SHOWN_POLL_MS)
+      t.sync.sessionOpened('s')
+      await pass(0)
+      expect(statuses(t)).toEqual([['a working', 'b working'], ['b working', 'a done'], ['b working']])
+    })
+
+    it('leaves as soon as its result was written and read, when the person was watching', async () => {
+      const t = await finished()
+      t.sync.localResultWritten('s')
+      t.sync.localResultsChanged()
+      await pass(DEBOUNCE_MS)
+      expect(statuses(t)).toEqual([['a working'], ['a done'], null])
+    })
+
     it('leaves on the next poll when no result appears', async () => {
       expect(SHOWN_POLL_MS).toBeGreaterThan(RESULT_GRACE_MS)
       const t = await finished()
@@ -148,6 +185,7 @@ describe('LiveActivitySync', () => {
     t.sync.start()
     await pass(DEBOUNCE_MS)
     t.sync.localResultsChanged()
+    t.sync.sessionOpened('s')
     await pass(60 * 60_000)
     expect(t.listRequests()).toBe(1)
   })

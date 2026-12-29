@@ -48,7 +48,7 @@ describe('fetchLiveActivityAgents', () => {
       { slug: 'a', name: 'A', avatar: { color: 'tonal-blue', shape: 'pill' }, status: 'needsInput', sessionId: 'asks', sessionName: 'Asks', hasUnread: false,
         sessions: { live: [{ id: 'running', name: 'Running' }, { id: 'asks', name: 'Asks' }], unread: [] } },
       { slug: 'b', name: 'B', avatar: undefined, status: 'working', sessionId: 'newer', sessionName: 'Newer', hasUnread: true,
-        sessions: { live: [{ id: 'newer', name: 'Newer' }, { id: 'older', name: 'Older' }], unread: ['read-me'] } },
+        sessions: { live: [{ id: 'newer', name: 'Newer' }, { id: 'older', name: 'Older' }], unread: [{ id: 'read-me', name: 'Read me' }] } },
     ])
   })
 
@@ -60,7 +60,7 @@ describe('fetchLiveActivityAgents', () => {
     })
     expect(await get(['a'])).toMatchObject([
       { slug: 'a', status: 'done', hasUnread: false, sessions: { live: [], unread: [] } },
-      { slug: 'old', status: 'done', hasUnread: true, sessions: { live: [], unread: ['o'] } },
+      { slug: 'old', status: 'done', hasUnread: true, sessions: { live: [], unread: [{ id: 'o', name: 'O' }] } },
     ])
   })
 
