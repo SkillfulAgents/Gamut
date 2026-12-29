@@ -46,8 +46,24 @@ interface ProxyTarget {
 async function handleProxyRequest(c: Context, { agentSlug, accountId, rest, callerSessionId }: ProxyTarget) {
   const startTime = Date.now()
 
-  // Stamp elapsed time (request entry → now) onto every audit entry. Every exit
-  // path logs through this, so the API Logs Duration column is always populated.
+  // 1. Validate synthetic token
+  const authHeader = c.req.header('Authorization')
+  if (!authHeader?.startsWith('Bearer ')) {
+    return c.json({ error: 'Missing or invalid Authorization header' }, 401)
+  }
+
+  const synthToken = authHeader.slice(7)
+  const validatedAgent = await validateProxyToken(synthToken)
+  if (!validatedAgent) {
+    return c.json({ error: 'Invalid proxy token' }, 401)
+  }
+
+  if (validatedAgent !== agentSlug) {
+    return c.json({ error: 'Token does not match agent' }, 403)
+  }
+
+  // Stamp elapsed time (request entry → now) onto every audit entry, so the API
+  // Logs Duration column is always populated.
   const logAuditEntry = (entry: ProxyAuditEntry) =>
     writeProxyAuditEntry({ ...entry, durationMs: Date.now() - startTime })
 
@@ -77,49 +93,6 @@ async function handleProxyRequest(c: Context, { agentSlug, accountId, rest, call
       errorMessage: message,
     })
     return c.json({ error: 'invalid_target_path', message }, 400)
-  }
-
-  // 1. Validate synthetic token
-  const authHeader = c.req.header('Authorization')
-  if (!authHeader?.startsWith('Bearer ')) {
-    await logAuditEntry({
-      agentSlug,
-      accountId,
-      toolkit: '',
-      targetHost,
-      targetPath,
-      method: c.req.method,
-      errorMessage: 'Missing or invalid Authorization header',
-    })
-    return c.json({ error: 'Missing or invalid Authorization header' }, 401)
-  }
-
-  const synthToken = authHeader.slice(7)
-  const validatedAgent = await validateProxyToken(synthToken)
-  if (!validatedAgent) {
-    await logAuditEntry({
-      agentSlug,
-      accountId,
-      toolkit: '',
-      targetHost,
-      targetPath,
-      method: c.req.method,
-      errorMessage: 'Invalid proxy token',
-    })
-    return c.json({ error: 'Invalid proxy token' }, 401)
-  }
-
-  if (validatedAgent !== agentSlug) {
-    await logAuditEntry({
-      agentSlug,
-      accountId,
-      toolkit: '',
-      targetHost,
-      targetPath,
-      method: c.req.method,
-      errorMessage: 'Token does not match agent',
-    })
-    return c.json({ error: 'Token does not match agent' }, 403)
   }
 
   // 2. Look up connected account and verify it belongs to this agent

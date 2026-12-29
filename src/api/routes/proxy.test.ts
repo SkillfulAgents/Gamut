@@ -197,6 +197,7 @@ describe('proxy route', () => {
     expect(res.status).toBe(401)
     const body = await res.json()
     expect(body.error).toContain('Authorization')
+    expect(mockInsertValues).not.toHaveBeenCalled()
   })
 
   it('returns 401 for invalid synthetic token', async () => {
@@ -208,16 +209,18 @@ describe('proxy route', () => {
     )
     expect(res.status).toBe(401)
     expect(mockValidateProxyToken).toHaveBeenCalledWith('synth_bad')
+    expect(mockInsertValues).not.toHaveBeenCalled()
   })
 
-  it('returns 403 when token belongs to different agent', async () => {
+  it.each(['gmail/v1/messages', 'gmail//messages'])('returns 403 when token belongs to different agent: %s', async (path) => {
     mockValidateProxyToken.mockResolvedValue('other-agent')
 
     const res = await makeRequest(
-      '/api/proxy/my-agent/acc-123/api.gmail.com/gmail/v1/messages',
+      `/api/proxy/my-agent/acc-123/api.gmail.com/${path}`,
       { headers: { Authorization: 'Bearer synth_other' } }
     )
     expect(res.status).toBe(403)
+    expect(mockInsertValues).not.toHaveBeenCalled()
   })
 
   it('returns 404 when account is not mapped to agent', async () => {
@@ -454,46 +457,6 @@ describe('proxy route', () => {
   // Audit logging tests
   // =========================================================================
   describe('audit logging', () => {
-    it('logs audit entry on 401 (missing auth) with correct errorMessage', async () => {
-      await makeRequest(
-        '/api/proxy/my-agent/acc-123/api.gmail.com/gmail/v1/messages'
-      )
-
-      expect(mockInsertValues).toHaveBeenCalledOnce()
-      const entry = mockInsertValues.mock.calls[0][0]
-      expect(entry.agentSlug).toBe('my-agent')
-      expect(entry.accountId).toBe('acc-123')
-      expect(entry.errorMessage).toContain('Authorization')
-      // Duration is stamped even on early-exit (pre-validation) paths
-      expect(typeof entry.durationMs).toBe('number')
-    })
-
-    it('logs audit entry on 401 (invalid token)', async () => {
-      mockValidateProxyToken.mockResolvedValue(null)
-
-      await makeRequest(
-        '/api/proxy/my-agent/acc-123/api.gmail.com/gmail/v1/messages',
-        { headers: { Authorization: 'Bearer bad-tok' } }
-      )
-
-      expect(mockInsertValues).toHaveBeenCalledOnce()
-      const entry = mockInsertValues.mock.calls[0][0]
-      expect(entry.errorMessage).toContain('Invalid proxy token')
-    })
-
-    it('logs audit entry on 403 (token mismatch)', async () => {
-      mockValidateProxyToken.mockResolvedValue('other-agent')
-
-      await makeRequest(
-        '/api/proxy/my-agent/acc-123/api.gmail.com/gmail/v1/messages',
-        { headers: { Authorization: 'Bearer synth_other' } }
-      )
-
-      expect(mockInsertValues).toHaveBeenCalledOnce()
-      const entry = mockInsertValues.mock.calls[0][0]
-      expect(entry.errorMessage).toContain('does not match')
-    })
-
     it('logs audit entry on 403 (host not allowed) — includes toolkit + host', async () => {
       mockValidateProxyToken.mockResolvedValue('my-agent')
       mockDbFrom.mockReturnValue({ innerJoin: mockInnerJoin })
@@ -1656,6 +1619,8 @@ describe('proxy target path canonicalisation', () => {
 
     expect(mockInsertValues).toHaveBeenCalledOnce()
     const entry = mockInsertValues.mock.calls[0][0]
+    expect(entry).toMatchObject({ agentSlug: 'my-agent', accountId: 'acc-123' })
+    expect(typeof entry.durationMs).toBe('number')
     expect(entry.targetHost).toBe('gmail.googleapis.com')
     expect(entry.targetPath).toBe(path)
     expect(entry.errorMessage).toBe(body.message)
