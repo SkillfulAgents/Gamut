@@ -517,6 +517,14 @@ export const COMMON_MCP_SERVERS: CommonMcpServer[] = [
     category: 'Search & AI',
   },
   {
+    slug: 'socialscrape',
+    displayName: 'SocialScrape',
+    description: 'Social media data: profiles, posts, comments, ads, and transcripts from 29 platforms',
+    url: 'https://api.socialscrape.dev/mcp',
+    authType: 'oauth',
+    category: 'Search & AI',
+  },
+  {
     slug: 'deepwiki',
     displayName: 'DeepWiki',
     description: 'AI-powered GitHub repo documentation search',
