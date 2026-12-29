@@ -37,6 +37,7 @@ import { LocalVoiceService } from './voice/local/local-voice-service'
 import { setServerAnalyticsVersion } from './analytics/server-analytics'
 import { APP_VERSION } from './config/version'
 import { shutdownComputerUse } from './computer-use/executor'
+import { stopAllScripts } from './host/script-calls'
 import { reconcileSkillsetConfigsForCurrentAuth } from './services/skillset-reconcile'
 import { attachErrorReportingIdentity, setErrorReportingUser } from './error-reporting'
 import { getSettings } from './config/settings'
@@ -131,6 +132,9 @@ function backgroundServices(): Service[] {
       await credentialBroker.shutdown()
       await stopAllProviders()
     }),
+
+    // Before the containers: how a script ended is noted for its session, not delivered to a runtime going down.
+    new ReleasedAtShutdown('host-scripts', () => stopAllScripts()),
 
     // The startup slots go in this order, FIFO, and the last three below can be
     // slow (image pull on fresh installs; reading every schedule, whose overdue

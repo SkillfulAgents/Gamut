@@ -266,8 +266,8 @@ import { widgetRefreshService, withRefreshingFlags } from '@shared/lib/services/
 import { widgetSchemeSchema, widgetSizeSchema } from '@shared/lib/widgets/widget-schema'
 import { getSessionIdsWithUnreadMentions, getSessionIdsWithUnreadNotifications, getUnreadMentionsByAgents, getUnreadNotificationPreviewsByAgents } from '@shared/lib/services/notification-service'
 import { invokedSessionResult, INVOKE_AGENT_TOOL, type InvokedSession } from '@shared/lib/services/x-agent/invoked-session-schema'
-import { recheckWaiter } from '@shared/lib/services/x-agent/wait-notices'
-import { sessionWaits, type SessionWait } from '@shared/lib/session-waits'
+import { describeWaits, recheckWaits } from '@shared/lib/services/session-waits'
+import { isWaitOfKind, sessionWaits, type SessionWait } from '@shared/lib/session-waits'
 import { notificationManager } from '@shared/lib/notifications/notification-manager'
 import { markSessionUnread, clearSessionUnread, getSessionIdsMarkedUnread, getSessionIdsMarkedUnreadByAgents } from '@shared/lib/services/session-unread-service'
 import { deleteSessionAndRecords } from '@shared/lib/services/session-deletion'
@@ -2140,8 +2140,8 @@ agents.post('/:id/open-directory', AgentAdmin(), async (c) => {
   }
 })
 
-/** The session a wait is on, as the waiter's views list it: the client names its agent. */
-function waitedOn({ id, on, createdAt }: SessionWait): ApiWaitedOnSession {
+/** The session a wait is on, as clients from before `waits` list it. */
+function waitedOn({ id, on, createdAt }: SessionWait<'agent-session'>): ApiWaitedOnSession {
   return { agentSlug: on.agentSlug, sessionId: on.sessionId, toolUseId: on.toolUseId, waitId: id, openedAt: createdAt.toISOString() }
 }
 
@@ -3132,9 +3132,9 @@ agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
       // Shown in the header's row, which is auth mode's only.
       isAuthMode() ? agentsWaitingOnSessionsBestEffort(agentSlug, [sessionId]) : undefined,
     ])
-    // A callee this session waits on may have been lost while nobody looked.
-    if (heldWaits.length > 0) background(recheckWaiter(heldWaits), { name: 'agents.recheck-session-waits' })
-    const waitingOn = heldWaits.map(waitedOn)
+    // What this session waits on may have ended, or been lost, while nobody looked.
+    if (heldWaits.length > 0) background(recheckWaits(heldWaits), { name: 'agents.recheck-session-waits' })
+    const waitingOn = heldWaits.filter((wait) => isWaitOfKind(wait, 'agent-session')).map(waitedOn)
 
     return c.json({
       id: session.id,
@@ -3176,6 +3176,7 @@ agents.get('/:id/sessions/:sessionId', AgentRead(), async (c) => {
             pendingWakeSummary: pendingWake.name ?? undefined,
           }
         : {}),
+      waits: describeWaits(heldWaits),
       waitingOn,
     })
   } catch (error) {
@@ -3433,9 +3434,9 @@ agents.get('/:id/sessions/:sessionId/context', AgentUser(), async (c) => {
 // background task (backgrounded Bash, background subagent, workflow) by the
 // id the stream reported in background_task_started. The runtime answers on
 // the stream with the task's terminal signal, which retires it from the
-// session's task list — this route only asks. A wait the session holds on an
-// agent it invoked is one of its tasks: it closes, whether or not the
-// container runs, and the session it waited on runs on.
+// session's task list — this route only asks. A wait the session holds is one
+// of its tasks: it closes, whether or not the container runs, and ends what is
+// its own to end (a script on this machine stops, an agent it invoked runs on).
 const taskIdParamSchema = z.string().min(1).max(200).regex(/^[A-Za-z0-9_.:-]+$/)
 
 agents.post('/:id/sessions/:sessionId/tasks/:taskId/stop', AgentUser(), async (c) => {

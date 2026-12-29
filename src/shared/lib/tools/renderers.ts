@@ -19,7 +19,7 @@ import { deliverFileRenderer } from './deliver-file/renderer'
 import { deliverSessionRenderer } from './deliver-session/renderer'
 import { requestFileRenderer } from './request-file/renderer'
 import { requestRemoteMcpRenderer } from './request-remote-mcp/renderer'
-import { requestScriptRunRenderer } from './request-script-run/renderer'
+import { getHostScriptRenderer, requestScriptRunRenderer, stopHostScriptRenderer } from './request-script-run/renderer'
 import { requestBrowserInputRenderer } from './request-browser-input/renderer'
 import { requestLoginRenderer } from './request-login/renderer'
 import { taskRenderer } from './task/renderer'
@@ -103,6 +103,8 @@ const toolRenderers = new Map([
   requestFileRenderer,
   requestRemoteMcpRenderer,
   requestScriptRunRenderer,
+  getHostScriptRenderer,
+  stopHostScriptRenderer,
   requestBrowserInputRenderer,
   requestLoginRenderer,
   browserOpenRenderer,

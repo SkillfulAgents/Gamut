@@ -6,8 +6,8 @@ import { AgentActivityIndicator } from './agent-activity-indicator'
 import type { BackgroundTaskRef } from '@renderer/lib/background-task-label'
 import { parsePlatformErrorResponse } from '@shared/lib/llm-provider/platform-error-presentation'
 import type { ProviderErrorPresentation } from '@shared/lib/llm-provider/error-presentation'
-import type { ApiWaitedOnSession } from '@shared/lib/types/api'
-import type { ActivityAgentCall } from './activity-card'
+import type { ApiSessionWait, ApiWaitedOnSession } from '@shared/lib/types/api'
+import type { ActivityWait } from './activity-card'
 
 import { SessionBackgroundTasksProvider } from '@renderer/context/session-background-tasks-context'
 import type { ReactElement } from 'react'
@@ -15,19 +15,29 @@ const render = (ui: ReactElement) => renderView(ui, {
   wrapper: ({ children }) => <SessionBackgroundTasksProvider sessionId="s-1" agentSlug="agent-1">{children}</SessionBackgroundTasksProvider>,
 })
 
-let mockWaitStates: Record<string, ActivityAgentCall['state']> = {}
+let mockWaitStates: Record<string, ActivityWait['state']> = {}
 const AGENT_NAMES: Record<string, string> = { 'helper-b': 'Helper B', 'helper-c': 'Helper C' }
-vi.mock('@renderer/hooks/use-waited-on-agent-calls', async original => ({
-  ...await original<typeof import('@renderer/hooks/use-waited-on-agent-calls')>(),
-  useWaitedOnAgentCalls: (_messages: unknown, _slug: string, waitingOn: ApiWaitedOnSession[] = []) => waitingOn.map(wait => ({
-    key: JSON.stringify([wait.agentSlug, wait.sessionId]), name: AGENT_NAMES[wait.agentSlug], agent: { slug: wait.agentSlug }, prompt: 'Summarize', state: mockWaitStates[wait.sessionId] ?? 'working', sessionId: wait.sessionId,
-    wait: { id: wait.waitId, openedAt: wait.openedAt },
-  })),
-}))
+vi.mock('@renderer/hooks/use-session-waits', async original => {
+  const actual = await original<typeof import('@renderer/hooks/use-session-waits')>()
+  return {
+    ...actual,
+    useSessionWaits: (_messages: unknown, _slug: string, session: Parameters<typeof actual.sessionWaits>[0]) => actual.sessionWaits(session).map((wait): ActivityWait => ({
+      key: wait.session ? JSON.stringify([wait.session.agentSlug, wait.session.sessionId]) : wait.id,
+      name: wait.session ? AGENT_NAMES[wait.session.agentSlug] : wait.title,
+      waitingFor: wait.session ? AGENT_NAMES[wait.session.agentSlug] : wait.waitingFor,
+      detail: wait.session ? 'Summarize' : wait.detail ?? '',
+      state: (wait.session && mockWaitStates[wait.session.sessionId]) ?? 'working',
+      stopEndsWork: wait.stopEndsWork,
+      ...(wait.session ? { agent: { slug: wait.session.agentSlug, avatar: undefined } } : {}),
+      wait: { id: wait.id, openedAt: wait.openedAt },
+    })),
+  }
+})
 
 let mockWaitingOn: ApiWaitedOnSession[] | undefined
+let mockWaits: ApiSessionWait[] | undefined
 vi.mock('@renderer/hooks/use-sessions', () => ({
-  useSession: () => ({ data: { waitingOn: mockWaitingOn } }),
+  useSession: () => ({ data: { waits: mockWaits, waitingOn: mockWaitingOn } }),
 }))
 
 // Mock useMessageStream
@@ -138,6 +148,7 @@ describe('AgentActivityIndicator', () => {
     platformAuth.connected = false
     mockAgent = undefined
     mockWaitingOn = undefined
+    mockWaits = undefined
     mockWaitStates = {}
   })
 
@@ -162,12 +173,30 @@ describe('AgentActivityIndicator', () => {
     const { rerender } = render(<AgentActivityIndicator sessionId="s-1" agentSlug="agent-1" />)
 
     expect(screen.getByTestId('activity-indicator-header')).toHaveTextContent('Waiting for Helper B, Helper C')
-    expect(screen.getAllByTestId('agent-call-activity-row').map(row => row.textContent)).toEqual(['Helper B Summarize10s', 'Helper C Summarize10s'])
+    expect(screen.getAllByTestId('wait-activity-row').map(row => row.textContent)).toEqual(['Helper B Summarize10s', 'Helper C Summarize10s'])
 
     // The last wait closed: the card goes.
     mockWaitingOn = []
     rerender(<AgentActivityIndicator sessionId="s-1" agentSlug="agent-1" />)
     expect(screen.queryByTestId('activity-indicator-header')).not.toBeInTheDocument()
+  })
+
+  it('stays up for a script on the user\'s machine, and for a kind of wait it does not know, each with its own Stop', async () => {
+    const openedAt = '2026-01-01T00:00:00Z'
+    mockWaits = [
+      { id: 'script_1', kind: 'host-script', title: 'Script on your machine', waitingFor: 'a script on your machine', detail: 'a scan of the disk', openedAt, stopEndsWork: true },
+      { id: 'n1', kind: 'some-later-kind', title: 'Build 42', waitingFor: 'build 42', openedAt, stopEndsWork: false },
+    ]
+    render(<AgentActivityIndicator sessionId="s-1" agentSlug="agent-1" />)
+    expect(screen.getByTestId('activity-indicator-header')).toHaveTextContent('Waiting for a script on your machine, build 42')
+    expect(screen.getAllByTestId('wait-activity-row').map(row => row.textContent)).toEqual(['Script on your machine a scan of the disk10s', 'Build 4210s'])
+    expect(screen.getByRole('button', { name: 'Stop waiting for Build 42' })).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Stop Script on your machine a scan of the disk' }))
+    expect(mockStopBackgroundTask.mutateAsync).toHaveBeenCalledWith({ sessionId: 's-1', agentSlug: 'agent-1', taskId: 'script_1' })
+
+    await userEvent.click(screen.getByRole('button', { name: 'Collapse activity details' }))
+    expect(screen.getByTestId('activity-summary-ticker')).toHaveTextContent('2 background processes')
   })
 
   it('marks a waited-on agent gone idle as paused, not done', () => {
@@ -176,7 +205,7 @@ describe('AgentActivityIndicator', () => {
     mockWaitStates = { s9: 'idle' }
     render(<AgentActivityIndicator sessionId="s-1" agentSlug="agent-1" />)
 
-    const row = screen.getByTestId('agent-call-activity-row')
+    const row = screen.getByTestId('wait-activity-row')
     expect(within(row).getByLabelText('Paused')).toBeInTheDocument()
     expect(row).not.toHaveTextContent('✓')
   })
@@ -189,11 +218,11 @@ describe('AgentActivityIndicator', () => {
     const { rerender } = render(<AgentActivityIndicator sessionId="s-1" agentSlug="agent-1" />)
     mockWaitingOn = [c]
     rerender(<AgentActivityIndicator sessionId="s-1" agentSlug="agent-1" />)
-    expect(screen.getAllByTestId('agent-call-activity-row')).toHaveLength(2)
+    expect(screen.getAllByTestId('wait-activity-row')).toHaveLength(2)
     expect(screen.getByLabelText('Wait closed')).toBeVisible()
     mockStreamState.isActive = false
     rerender(<AgentActivityIndicator sessionId="s-1" agentSlug="agent-1" />)
-    expect(screen.getAllByTestId('agent-call-activity-row')).toHaveLength(1)
+    expect(screen.getAllByTestId('wait-activity-row')).toHaveLength(1)
     expect(screen.getByRole('button', { name: 'Stop waiting for Helper C' })).toBeInTheDocument()
   })
 
@@ -207,7 +236,7 @@ describe('AgentActivityIndicator', () => {
 
     mockWaitingOn = []
     rerender(<AgentActivityIndicator sessionId="s-1" agentSlug="agent-1" />)
-    expect(screen.getByTestId('agent-call-activity-row')).toHaveTextContent('✓Helper B Summarize')
+    expect(screen.getByTestId('wait-activity-row')).toHaveTextContent('✓Helper B Summarize')
     expect(screen.queryByTestId('stop-task-button')).not.toBeInTheDocument()
   })
 
@@ -217,7 +246,7 @@ describe('AgentActivityIndicator', () => {
     mockWaitingOn = [b, c]
     mockStreamState.isActive = true
     const { rerender } = render(<AgentActivityIndicator sessionId="s-1" agentSlug="agent-1" />)
-    const names = () => screen.getAllByTestId('agent-call-activity-row').map(row => row.textContent?.split(' ').slice(0, 2).join(' '))
+    const names = () => screen.getAllByTestId('wait-activity-row').map(row => row.textContent?.split(' ').slice(0, 2).join(' '))
     expect(names()).toEqual(['Helper B', 'Helper C'])
 
     mockWaitingOn = [c]

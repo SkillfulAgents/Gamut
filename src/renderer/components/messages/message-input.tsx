@@ -4,7 +4,7 @@ import { useMessages, useSendMessage, useUploadFile, useUploadFolder, useInterru
 import { useMessageStream } from '@renderer/hooks/use-message-stream'
 import { labelBackgroundTasks } from '@renderer/lib/background-task-label'
 import { StopSessionDialog } from './stop-session-dialog'
-import { useWaitedOnAgentCalls } from '@renderer/hooks/use-waited-on-agent-calls'
+import { useSessionWaits } from '@renderer/hooks/use-session-waits'
 import { WifiOff } from 'lucide-react'
 import { useIsOnline } from '@renderer/context/connectivity-context'
 import { useUser } from '@renderer/context/user-context'
@@ -139,14 +139,14 @@ export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessage
   const { data: messages } = useMessages(sessionId, agentSlug)
   // A wait is a background task to Stop: listed with them, stopped with them.
   const { data: session } = useSession(sessionId, agentSlug)
-  const waits = useWaitedOnAgentCalls(messages, agentSlug, session?.waitingOn)
+  const waits = useSessionWaits(messages, agentSlug, session)
   // Idle on its waits is waiting in the background, as on its tasks.
   const isWaitingBackground = isWaitingOnTasks || (!isActive && waits.length > 0)
   const [stopDialogOpen, setStopDialogOpen] = useState(false)
   const stopDialogTasks = useMemo(
     () => (stopDialogOpen ? [
       ...labelBackgroundTasks(backgroundTasks, messages),
-      ...waits.map((call) => ({ taskId: call.wait.id, startedAt: Date.parse(call.wait.openedAt), title: call.name, detail: call.prompt || null, isWait: true })),
+      ...waits.map(({ wait, name, detail, stopEndsWork }) => ({ taskId: wait.id, startedAt: Date.parse(wait.openedAt), title: name, detail: detail || null, runsOn: !stopEndsWork })),
     ] : []),
     [stopDialogOpen, backgroundTasks, messages, waits]
   )

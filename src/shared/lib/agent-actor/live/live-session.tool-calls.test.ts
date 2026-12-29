@@ -1572,7 +1572,7 @@ describe('Script run request detection', () => {
   it('auto-executes AND registers with autoApproved:true when use_host_shell granted', async () => {
     grantComputerUse()
     sseEvents.length = 0
-    live.host.answer('hostScript', { exitCode: 0, stdout: 'ProductName: macOS', stderr: '' })
+    live.host.answer('hostScript', { status: 'ended' as const, exitCode: 0, stdout: 'ProductName: macOS', stderr: '' })
 
     await simulateToolUse('mcp__user-input__request_script_run', 'tool-sr-granted', {
       script: 'sw_vers',
@@ -1593,7 +1593,9 @@ describe('Script run request detection', () => {
 
     // The host runs the script; its output goes to the container's pending input.
     await vi.waitFor(() => expect(openStreamRequestIds()).not.toContain('tool-sr-granted'))
-    expect(live.host.calls).toEqual([['hostScript', { script: 'sw_vers', scriptType: 'shell' }]])
+    expect(live.host.calls).toEqual([['hostScript', {
+      agentSlug: AGENT_SLUG, sessionId: SESSION_ID, toolUseId: 'tool-sr-granted', script: 'sw_vers', scriptType: 'shell', explanation: 'Check macOS version',
+    }]])
     expect(live.runtime.containerFetch).toHaveBeenCalledWith('/inputs/tool-sr-granted/resolve', expect.objectContaining({
       body: JSON.stringify({ value: 'Exit code: 0\n\nstdout:\nProductName: macOS' }),
     }))
@@ -1655,7 +1657,7 @@ describe('Script run request detection', () => {
     vi.spyOn(live.agents.get(AGENT_SLUG).computerUse, 'check').mockImplementation(() => new Promise((resolve) => {
       landCheck = resolve
     }))
-    live.host.answer('hostScript', { exitCode: 0, stdout: 'ran', stderr: '' })
+    live.host.answer('hostScript', { status: 'ended' as const, exitCode: 0, stdout: 'ran', stderr: '' })
     sseEvents.length = 0
 
     await simulateToolUse('mcp__user-input__request_script_run', 'tool-sr-stopped', {
@@ -1682,7 +1684,7 @@ describe('Script run request detection', () => {
     vi.spyOn(live.agents.get(AGENT_SLUG).computerUse, 'check').mockImplementation(() => new Promise((resolve) => {
       landCheck = resolve
     }))
-    live.host.answer('hostScript', { exitCode: 0, stdout: 'ran', stderr: '' })
+    live.host.answer('hostScript', { status: 'ended' as const, exitCode: 0, stdout: 'ran', stderr: '' })
     const scripts = () => live.host.calls.filter(([name]) => name === 'hostScript').length
 
     await simulateToolUse('mcp__user-input__request_script_run', `tool-sr-handoff-${ticks}`, {
@@ -1705,7 +1707,7 @@ describe('Script run request detection', () => {
     vi.spyOn(live.agents.get(AGENT_SLUG).computerUse, 'check').mockImplementation(() => new Promise((resolve) => {
       landCheck = resolve
     }))
-    live.host.answer('hostScript', { exitCode: 0, stdout: 'ran', stderr: '' })
+    live.host.answer('hostScript', { status: 'ended' as const, exitCode: 0, stdout: 'ran', stderr: '' })
 
     await simulateToolUse('mcp__user-input__request_script_run', 'tool-sr-container-stopped', {
       script: 'rm -rf ~/scratch',
@@ -1727,7 +1729,7 @@ describe('Script run request detection', () => {
     vi.spyOn(live.agents.get(AGENT_SLUG).computerUse, 'check').mockImplementation(() => new Promise((resolve) => {
       landCheck = resolve
     }))
-    live.host.answer('hostScript', { exitCode: 0, stdout: 'ran', stderr: '' })
+    live.host.answer('hostScript', { status: 'ended' as const, exitCode: 0, stdout: 'ran', stderr: '' })
     const scripts = () => live.host.calls.filter(([name]) => name === 'hostScript').length
 
     await simulateToolUse('mcp__user-input__request_script_run', `tool-sr-container-handoff-${ticks}`, {
@@ -1750,7 +1752,7 @@ describe('Script run request detection', () => {
     vi.spyOn(live.agents.get(AGENT_SLUG).computerUse, 'check').mockImplementation(() => new Promise((resolve) => {
       landCheck = resolve
     }))
-    live.host.answer('hostScript', { exitCode: 0, stdout: 'ran', stderr: '' })
+    live.host.answer('hostScript', { status: 'ended' as const, exitCode: 0, stdout: 'ran', stderr: '' })
 
     await simulateToolUse('mcp__user-input__request_script_run', 'tool-sr-reattached', {
       script: 'sw_vers',
@@ -1766,7 +1768,7 @@ describe('Script run request detection', () => {
 
   it('does NOT set isAwaitingInput when use_host_shell is auto-approved', async () => {
     grantComputerUse()
-    live.host.answer('hostScript', { exitCode: 0, stdout: '', stderr: '' })
+    live.host.answer('hostScript', { status: 'ended' as const, exitCode: 0, stdout: '', stderr: '' })
 
     await simulateToolUse('mcp__user-input__request_script_run', 'tool-sr-auto-status', {
       script: 'sw_vers',

@@ -69,7 +69,7 @@ const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
 // An auto-approved script runs on the host: it answers like a script that ran.
 const live = attachLiveSessionsHarness({
-  answers: { hostScript: { exitCode: 0, stdout: 'ProductVersion: 15.0', stderr: '' } },
+  answers: { hostScript: { status: 'ended' as const, exitCode: 0, stdout: 'ProductVersion: 15.0', stderr: '' } },
 })
 
 /** The global feed from now on, as a subscriber that joined now would see it. */

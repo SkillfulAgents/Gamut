@@ -35,7 +35,7 @@ import { deliverFileDef } from './deliver-file/definition'
 import { deliverSessionDef } from './deliver-session/definition'
 import { requestFileDef } from './request-file/definition'
 import { requestRemoteMcpDef } from './request-remote-mcp/definition'
-import { requestScriptRunDef } from './request-script-run/definition'
+import { getHostScriptDef, requestScriptRunDef, stopHostScriptDef } from './request-script-run/definition'
 import { requestBrowserInputDef } from './request-browser-input/definition'
 import { requestLoginDef } from './request-login/definition'
 import {
@@ -128,6 +128,8 @@ const definitions: Record<string, ToolDefinition> = {
   'mcp__user-input__request_file': requestFileDef,
   'mcp__user-input__request_remote_mcp': requestRemoteMcpDef,
   'mcp__user-input__request_script_run': requestScriptRunDef,
+  'mcp__user-input__get_host_script': getHostScriptDef,
+  'mcp__user-input__stop_host_script': stopHostScriptDef,
   'mcp__user-input__request_browser_input': requestBrowserInputDef,
   'mcp__user-input__request_login': requestLoginDef,
 

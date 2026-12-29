@@ -226,6 +226,14 @@ export class ToolCalls {
    */
   private readonly hostRunChecks: Map<string, string | undefined>
   /**
+   * Host scripts whose call is not over, by the subagent call that made them,
+   * if any. The host hears when one is: its result came (a Stop gives it one
+   * before the turn is marked stopped), or its caller was dropped. Not read
+   * off the open requests: a message sent meanwhile settles those, and the
+   * script runs on. Carried across a reattach.
+   */
+  private readonly hostScripts: Map<string, string | undefined>
+  /**
    * The session's computer-use line (computerUse): the work holding it, if
    * any, the calls already handled, and the parked calls holding it until
    * they are decided (by the subagent call that made them, if any). Carried
@@ -244,6 +252,7 @@ export class ToolCalls {
     this.loginDecisions = prior?.loginDecisions ?? new Map()
     this.hostToolsRun = prior?.hostToolsRun ?? new Set()
     this.hostRunChecks = prior?.hostRunChecks ?? new Map()
+    this.hostScripts = prior?.hostScripts ?? new Map()
     this.computerUseLine = prior?.computerUseLine ?? { tail: null, handled: new Set(), parked: new Map() }
   }
 
@@ -255,18 +264,27 @@ export class ToolCalls {
   }
 
   /**
-   * Abandon the host-run grant checks in flight whose caller `dropped`
-   * selects (`undefined`: the main agent); all of them by default.
+   * Abandon the host runs whose caller `dropped` selects (`undefined`: the
+   * main agent), all of them by default: grant checks in flight run nothing
+   * when they land, and a script a call still waits for stops.
    */
-  dropHostRunChecks(dropped: (parentToolUseId: string | undefined) => boolean = () => true): void {
+  dropHostRuns(dropped: (parentToolUseId: string | undefined) => boolean = () => true): void {
     for (const [toolUseId, parent] of this.hostRunChecks) {
       if (dropped(parent)) this.hostRunChecks.delete(toolUseId)
+    }
+    for (const [toolUseId, parent] of this.hostScripts) {
+      if (dropped(parent)) this.scriptCallEnded(toolUseId)
     }
     // Their parked computer-use calls stop holding the session's line: a
     // spared subagent's calls must not wait on a card nobody will answer.
     for (const { parentToolUseId, release } of [...this.computerUseLine.parked.values()]) {
       if (dropped(parentToolUseId)) release()
     }
+  }
+
+  private scriptCallEnded(toolUseId: string): void {
+    if (!this.hostScripts.delete(toolUseId)) return
+    this.ctx.host.send('scriptCallEnded', { agentSlug: this.ctx.agentSlug, sessionId: this.ctx.sessionId, toolUseId })
   }
 
   /** A tool call on the main agent's stream. */
@@ -319,6 +337,7 @@ export class ToolCalls {
       if (block.type !== 'tool_result' || !block.tool_use_id) continue
       this.loginDecisions.delete(block.tool_use_id)
       this.hostRunChecks.delete(block.tool_use_id)
+      this.scriptCallEnded(block.tool_use_id)
       this.computerUseLine.parked.get(block.tool_use_id)?.release()
       // Its result is in: replaying it to a client that connects later would
       // resurrect a decided card.
@@ -352,6 +371,7 @@ export class ToolCalls {
       if (block.type !== 'tool_result' || !block.tool_use_id) continue
       this.loginDecisions.delete(block.tool_use_id)
       this.hostRunChecks.delete(block.tool_use_id)
+      this.scriptCallEnded(block.tool_use_id)
       this.computerUseLine.parked.get(block.tool_use_id)?.release()
       if (!this.ctx.requests.resolveIfInStore(block.tool_use_id, 'stream', block.is_error ? 'declined' : 'answered')) continue
       // Every other tab drops the card off this (the resolving tab already did).
@@ -590,10 +610,12 @@ export class ToolCalls {
     // The persisted grants are a settings read.
     await this.checkGrant(toolUse.id, parentToolUseId, async () =>
       (await this.ctx.computerUse.check('use_host_shell')) === 'granted', (autoApproved, stillWanted) => {
-      this.register('script_run', toolUse.id, { script, explanation: input.explanation, scriptType }, {
+      const runInBackground = input.run_in_background === true
+      this.register('script_run', toolUse.id, { script, explanation: input.explanation, scriptType, ...(runInBackground && { runInBackground }) }, {
         parentToolUseId,
         autoApproved,
       })
+      this.hostScripts.set(toolUse.id, parentToolUseId)
       if (autoApproved) {
         // After the registration: the run claims the request it settles.
         background(runAutoApproved(this.ctx.runs, this.ctx.host, {

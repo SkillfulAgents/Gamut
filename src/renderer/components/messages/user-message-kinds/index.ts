@@ -3,6 +3,7 @@ import { integrationMessage } from './integration'
 import { connectionReplacementNotice } from './connection-replacement'
 import { compactCommand } from './compact'
 import { interruptMarker } from './interrupt'
+import { scriptFinishedNotice } from './script-finished'
 import { signInMethodRequestNotice } from './sign-in-method-request'
 import { slashCommand } from './slash-command'
 import { systemMessage } from './system'
@@ -31,6 +32,7 @@ export const USER_MESSAGE_KINDS: readonly UserMessageKindSpec[] = [
   voiceModeNotice,
   connectionReplacementNotice,
   agentFinishedNotice,
+  scriptFinishedNotice,
   systemMessage,
   signInMethodRequestNotice,
   interruptMarker,

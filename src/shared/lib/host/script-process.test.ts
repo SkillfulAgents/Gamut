@@ -1,4 +1,5 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'fs'
+import { spawn } from 'child_process'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import path from 'path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -51,11 +52,48 @@ describe.skipIf(process.platform === 'win32')('startScriptProcess', () => {
     expect(await sh('kill -KILL $$').ended).toBe('SIGKILL')
   })
 
-  it('resolves with the spawn error when the interpreter is not there', async () => {
+  it('ends as a shell says it when the interpreter is not there', async () => {
     const script = startScriptProcess('/no/such/interpreter', [])
-    expect(await script.ended).toBe('ENOENT')
-    expect(script.output()).toEqual({ stdout: '', stderr: '' })
+    // 126 from bash, 127 from dash.
+    expect([126, 127]).toContain(await script.ended)
+    expect(script.output().stderr).toContain('/no/such/interpreter')
     await script.stop()
+  })
+
+  it('takes its arguments as they are, whatever is in them', async () => {
+    const args = ['a  b', '$HOME `id` "q" \'s\'', 'line one\n\nline two\\n', '-n', '*', '']
+    const script = startScriptProcess(process.execPath, ['-e', 'process.stdout.write(JSON.stringify(process.argv.slice(1)))', '--', ...args])
+    expect(await script.ended).toBe(0)
+    expect(JSON.parse(script.output().stdout)).toEqual(args)
+  })
+
+  // A crash runs no shutdown hook.
+  it('stops with everything it started when this process is killed', async () => {
+    const holder = file('holder.cjs')
+    writeFileSync(holder, `
+      const { startScriptProcess } = require(${JSON.stringify(path.resolve(__dirname, 'script-process.ts'))})
+      startScriptProcess('/bin/sh', ['-c', ${JSON.stringify(`trap '' TERM; echo $$ > ${file('stubborn')}; sleep 60 & echo $! > ${file('child')}; while :; do sleep 0.1; done`)}])
+      setInterval(() => {}, 1000)
+    `)
+    const app = spawn(process.execPath, ['--import', 'tsx', holder], { stdio: 'ignore' })
+    await until(() => existsSync(file('child')) && readFileSync(file('child'), 'utf8') !== '', 10_000)
+    expect(alive(pidIn('stubborn'))).toBe(true)
+    app.kill('SIGKILL')
+    await until(() => !alive(pidIn('child')) && !alive(pidIn('stubborn')), 5_000)
+  })
+
+  // The guard would be one more child, which never ends while the script runs.
+  it.runIf(existsSync('/usr/bin/perl'))('lets a program wait for all its children', async () => {
+    const script = startScriptProcess('/usr/bin/perl', ['-e', 'fork() or exit; 1 while wait() != -1; print "all done"'])
+    const waiting = new Promise((resolve) => setTimeout(() => resolve('still waiting'), 3_000))
+    expect(await Promise.race([script.ended, waiting])).toBe(0)
+    expect(script.output().stdout).toBe('all done')
+  })
+
+  it('leaves no guard behind once the script ended', async () => {
+    const script = sh(`echo $$ > ${file('pid')}`)
+    await script.ended
+    await until(() => { try { process.kill(-pidIn('pid'), 0); return false } catch { return true } })
   })
 
   it('gives a command that reads its input the end of it', async () => {

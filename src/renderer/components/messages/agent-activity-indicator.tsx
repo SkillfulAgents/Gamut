@@ -1,4 +1,4 @@
-import { useAgentWaitActivity, useWaitedOnAgentCalls } from '@renderer/hooks/use-waited-on-agent-calls'
+import { useSessionWaits, useWaitActivity } from '@renderer/hooks/use-session-waits'
 import { useSession } from '@renderer/hooks/use-sessions'
 import { useSessionTray } from '@renderer/context/session-tray-context'
 import { useSessionSubagents } from '@renderer/hooks/use-session-subagents'
@@ -20,8 +20,13 @@ import { agentAvatarAccent } from '@shared/lib/types/agent-avatar-orbs'
 import { computerUsePreferences, type ComputerUseSettings } from '@shared/lib/computer-use/types'
 
 import { deriveTaskList, Todo } from '@shared/lib/utils/derive-task-list'
-import { ActivityCard, ActivityErrorCard, type ActivitySubagentItem } from './activity-card'
+import type { SessionTray } from '@renderer/components/tray/session-tray'
+import { ActivityCard, ActivityErrorCard, type ActivitySubagentItem, type WaitTab } from './activity-card'
 import { deriveActivityStatus } from './activity-orb'
+
+function openTab<K extends 'invoked-agents' | 'background'>(tray: SessionTray, { utility, target }: WaitTab<K>): void {
+  tray.openUtility(utility, target)
+}
 
 interface AgentActivityIndicatorProps {
   sessionId: string
@@ -81,10 +86,10 @@ export function AgentActivityIndicator({ sessionId, agentSlug }: AgentActivityIn
     (pendingUserRequests ?? []).some((r) => r.blocking && !r.autoApproved)
   const { data: messages } = useMessages(sessionId, agentSlug)
 
-  // The agents it waits on keep the card up, whichever turn invoked them: one row per session.
+  // What it waits on keeps the card up between turns, whichever turn started it: one row each.
   const { data: session } = useSession(sessionId, agentSlug)
-  const waitedOnCalls = useWaitedOnAgentCalls(messages, agentSlug, session?.waitingOn)
-  const shown = isActive || waitedOnCalls.length > 0
+  const openWaits = useSessionWaits(messages, agentSlug, session)
+  const shown = isActive || openWaits.length > 0
 
   // Use activeStartTime from SSE (set when session_active fires) as primary source.
   // Falls back to last persisted user message timestamp (for page refresh recovery).
@@ -100,7 +105,7 @@ export function AgentActivityIndicator({ sessionId, agentSlug }: AgentActivityIn
 
   const elapsed = useElapsedTimer(isActive ? timerStartTime : null)
   const activeTurn = isActive ? JSON.stringify([agentSlug, sessionId, timerStartTime?.getTime()]) : null
-  const agentCalls = useAgentWaitActivity(waitedOnCalls, activeTurn)
+  const waits = useWaitActivity(openWaits, activeTurn)
 
   const { data: subagents } = useSessionSubagents(agentSlug, sessionId)
   const subagentRows: ActivitySubagentItem[] = (subagents?.entries ?? []).filter(entry => entry.activeSubagent || entry.waitingForChildren).map(entry => ({
@@ -154,7 +159,7 @@ export function AgentActivityIndicator({ sessionId, agentSlug }: AgentActivityIn
     apiRetry,
     isThinking,
     activeForm: activeItem?.activeForm ?? null,
-    waitingFor: isActive ? undefined : waitedOnCalls.map((call) => call.name),
+    waitingFor: isActive ? undefined : openWaits.map((wait) => wait.waitingFor),
   })
 
   return (
@@ -173,10 +178,8 @@ export function AgentActivityIndicator({ sessionId, agentSlug }: AgentActivityIn
         revokeError,
         onRevoke: handleRevokeComputerUse,
       } : null}
-      agentCalls={agentCalls}
-      onOpenAgentCall={tray ? call => {
-        if (call.agent && call.sessionId) tray.openUtility('invoked-agents', { slug: call.agent.slug, sessionId: call.sessionId })
-      } : undefined}
+      waits={waits}
+      onOpenWait={tray ? ({ opens }) => { if (opens) openTab(tray, opens) } : undefined}
       subagents={subagentRows}
       onOpenSubagent={tray ? item => tray.openUtility('subagents', item.id) : undefined}
       backgroundTasks={tasks?.running}

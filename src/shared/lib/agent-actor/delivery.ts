@@ -350,10 +350,11 @@ export function createSessionDelivery(
     if (options.ifActive && !live.isActive(sessionId)) {
       return { path: 'skipped-idle', interrupted: false, processKept: false, escalated: false }
     }
+    let closedWaits = false
     if (options.scope === 'all') {
       // Close the outgoing waits before the stop reports its outcome to any caller.
       try {
-        await stopWaits(sessionId)
+        closedWaits = await stopWaits(sessionId)
       } catch (error) {
         captureException(error, { tags: { component: 'session-delivery', operation: 'stop-waits' }, extra: { agentSlug: slug, sessionId } })
       }
@@ -365,6 +366,7 @@ export function createSessionDelivery(
     const escalated = options.scope === 'turn' && !!options.escalateUntracked && live.hasOnlyUntrackedBackgroundWork(sessionId)
     const scope = escalated ? 'all' : options.scope
     const finish = (result: StopSessionResult) => {
+      if (closedWaits) deps.host.send('sessionStopped', { agentSlug: slug, sessionId })
       if (options.denyReviews) deps.denyReviews(sessionId)
       return result
     }

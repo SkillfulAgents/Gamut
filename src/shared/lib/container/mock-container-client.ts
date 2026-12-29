@@ -1549,6 +1549,12 @@ export class DeadSubagentInputScenario implements MockScenario {
   }
 }
 
+/** A host script's result as the host gave it: the app reads the script's job id back from the transcript. */
+function mockScriptResult(pending: { inputType: string } | undefined, init: RequestInit | undefined): string | undefined {
+  if (pending?.inputType !== 'mcp__user-input__request_script_run') return undefined
+  return z.object({ value: z.string() }).safeParse(JSON.parse(String(init?.body))).data?.value
+}
+
 function getMessageParam(userMessage: string, key: string): string | undefined {
   const prefix = `${key}=`
   const rawValue = userMessage
@@ -2521,6 +2527,19 @@ export class MockContainerClient extends EventEmitter implements ContainerClient
         input: process.platform === 'win32'
           ? { script: 'Get-ComputerInfo', explanation: 'Check OS version', scriptType: 'powershell' }
           : { script: 'sw_vers', explanation: 'Check OS version', scriptType: 'shell' },
+      },
+    ])],
+    // A script that outlasts its call, so it goes on in the background: a line
+    // a second, for `seconds=<n>` seconds (20). It really runs on this machine.
+    ['run long script', new UserInputRequestScenario([
+      {
+        name: 'mcp__user-input__request_script_run',
+        input: (message) => ({
+          script: `i=0\nwhile [ $i -lt ${Number(getMessageParam(message, 'seconds') ?? 20)} ]; do\n  echo "sized folder $i"\n  sleep 1\n  i=$((i+1))\ndone\necho "all folders sized"`,
+          explanation: 'Allow a read-only scan of disk usage on this Mac?',
+          scriptType: 'shell',
+          run_in_background: true,
+        }),
       },
     ])],
     ['use computer', new UserInputRequestScenario([
@@ -3706,7 +3725,7 @@ West</textarea></label>
             type: 'tool_result',
             tool_use_id: toolUseId,
             content: skippedQuestion?.content
-              ?? (resolveMatch[2] === 'resolve' ? 'User provided input' : 'User declined the request'),
+              ?? (resolveMatch[2] === 'resolve' ? mockScriptResult(pendingInput, init) ?? 'User provided input' : 'User declined the request'),
           }]
           const sidechainParent = this.sidechainToolParents.get(toolUseId)
           if (sidechainParent) {

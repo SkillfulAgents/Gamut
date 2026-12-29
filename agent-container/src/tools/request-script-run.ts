@@ -13,7 +13,9 @@ Before using this tool, check the HOST_PLATFORM environment variable:
 Each invocation requires the user to click "Run" or "Deny" in the UI. Always provide a clear explanation of what the script does so the user can make an informed decision.
 
 How scripts run:
-- A script has 30 seconds. One still running then is stopped, along with everything it started, and the result says it timed out and shows its output until then.
+- A script that ends within 30 seconds answers this call. One still running then moves to the background and keeps running: the call returns its output so far and a job id, and you are notified in this session when it ends, with its exit code and the end of its output. Do not poll or sleep while you wait: go on with other work, or end your turn.
+- Set run_in_background when you know a script will take long: the call returns the job id at once. Don't use nohup or & for that: nobody is notified when such a command ends, and the user can't see or stop it.
+- get_host_script reads a background script's output so far, stop_host_script stops it. The user sees it running and can stop it too. It ends when the app quits.
 - Shell scripts run in zsh, not bash. In zsh a wildcard that matches nothing is an error: the command is skipped, and a for loop over it ends the whole script. Write *.txt(N) where there may be no match.
 - Nothing can be typed into a script: a command that reads its input gets none.
 
@@ -27,6 +29,7 @@ Examples:
     scriptType: z.enum(['applescript', 'shell', 'powershell']).describe(
       'The type of script to execute. Check HOST_PLATFORM env var: darwin → applescript or shell, win32 → powershell'
     ),
+    run_in_background: z.boolean().optional().describe('Return at once with a job id instead of waiting for the script. You are notified when it ends.'),
   },
   async (args) => {
     console.log(`[request_script_run] Requesting script execution (${args.scriptType}): ${args.explanation}`)

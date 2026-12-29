@@ -56,11 +56,11 @@ export interface HostCalls {
   }
   /** An app's icon as base64 PNG, from this machine; null when it has none. */
   computerUseAppIcon: { request: { app: string }; response: string | null }
-  /** Run a script on this machine. A script that fails still resolves, with its exit code. */
-  hostScript: { request: { script: string; scriptType: string }; response: HostScriptOutput }
+  /** Run a script on this machine. A script that fails still resolves, with its exit code; one that takes long is answered as running, and its session waits on it. */
+  hostScript: { request: HostScriptCall; response: HostScriptResult }
   /** Answer a request_login call from the user's vault, or say how to leave it for the user. */
   loginRequest: { request: LoginRequestCall; response: LoginDecision }
-  /** Close the session's waits, or one wait by id. True when a wait was closed. */
+  /** Close the session's waits, or one wait by id, ending the work that is the wait's own to end. True when a wait was closed. */
   stopSessionWaits: { request: { agentSlug: string; sessionId: string; waitId?: string }; response: boolean }
 }
 
@@ -99,6 +99,28 @@ export interface HostEvents {
   computerUseTurnEnded: { sessionId: string }
   /** A session's turn ended, with how: the sessions waiting on it may hear. */
   sessionSettled: { agentSlug: string; sessionId: string; outcome: SessionTurnOutcome }
+  /** The stop that closed all of the session's waits (`stopSessionWaits`) is through: a message sent now is not thrown away with it. */
+  sessionStopped: { agentSlug: string; sessionId: string }
+  /**
+   * A call that ran a script is over, however it ended. A script it was still
+   * waiting for stops: nobody would hear of it. One already in the background
+   * is the session's, and runs on, unless it is `unheard`: the agent was never
+   * told of it.
+   */
+  scriptCallEnded: { agentSlug: string; sessionId: string; toolUseId: string; unheard?: boolean }
+}
+
+/** A script the user approved, and the call that asked for it. */
+export interface HostScriptCall {
+  agentSlug: string
+  sessionId: string
+  toolUseId: string
+  script: string
+  scriptType: string
+  /** The question the user approved: names the script afterwards. */
+  explanation?: string
+  /** The agent asked for the background: the call does not wait for the script. */
+  background?: boolean
 }
 
 /** A session-scoped host tool the agent called, with its raw streamed input. */
@@ -129,6 +151,8 @@ export const HOST_TOOL_NAMES = [
   'update_webhook_endpoint',
   'inspect_webhook_events',
   'add_sign_in_method',
+  'get_host_script',
+  'stop_host_script',
 ] as const
 
 export type HostToolName = (typeof HOST_TOOL_NAMES)[number]
@@ -166,14 +190,13 @@ export interface ComputerUseCaller {
   agentSlug: string
 }
 
-export interface HostScriptOutput {
-  /** The exit status, the signal that ended it, or the spawn error's name (ENOENT) when the interpreter could not run. */
-  exitCode: number | string
-  /** The limit it was stopped at, with everything it had started. Absent when it ended by itself. */
-  timedOutAfterMs?: number
-  stdout: string
-  stderr: string
-}
+/** What became of a script by the time its call is answered; `stdout` and `stderr` are its output until then. */
+export type HostScriptResult = { stdout: string; stderr: string } & (
+  /** `exitCode`: the exit status, the signal that ended it, or the spawn error's name (ENOENT) when the interpreter could not run. */
+  | { status: 'ended'; exitCode: number | string }
+  /** It runs on in the background. `notified`: its session will be told when it ends. `movedAfterMs`: how long the call waited, when it did. */
+  | { status: 'running'; jobId: string; notified: boolean; movedAfterMs?: number }
+)
 
 export type SessionNotification =
   | {

@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 
 import { useElapsedTimer } from '@renderer/hooks/use-elapsed-timer'
 import { useSessionTray } from '@renderer/context/session-tray-context'
+import type { TrayUtilityTargets } from '@renderer/components/tray/tray-resident'
 import { RequestError } from '@shared/lib/tools/requests/request-error'
 import { ACTIVITY_TREE_CONNECTORS, ACTIVITY_TREE_TRACER } from '@renderer/components/ui/tree-connectors'
 import { HoverScrollText } from '@renderer/components/ui/hover-scroll-text'
@@ -49,20 +50,28 @@ export interface ActivityBackgroundTask {
   detail?: string | null
 }
 
-/** A conversation the caller is waiting on or whose wait ended this turn. */
-export interface ActivityAgentCall {
+type WaitTabId = 'invoked-agents' | 'background'
+/** A drawer tab, and what to show in it. */
+export type WaitTab<K extends WaitTabId = WaitTabId> = { [P in K]: { utility: P; target: TrayUtilityTargets[P] } }[K]
+
+/** Something the session waits on, or did until it ended this turn: an agent it called, a script on the user's machine. */
+export interface ActivityWait {
   key: string
-  /** The called agent's name. */
+  /** What it waits on, named. */
   name: string
-  /** For its avatar beside the name. */
+  /** What that is doing: what an agent was asked, what a script is for. */
+  detail: string
+  /** Completes "Waiting for …". */
+  waitingFor: string
+  /** The called agent, for its avatar beside the name. */
   agent?: Pick<ApiAgent, 'slug' | 'avatar'> | null
-  /** What this session asked of it. */
-  prompt: string
-  /** The called session's activity while the wait is open. */
+  /** Whether it is at work while the wait is open. */
   state: CalledSessionState
-  /** The session the wait is on. */
-  sessionId: string
-  /** The session's open wait on it: the row times it and can stop it. */
+  /** Stopping it ends the work, rather than only the waiting. */
+  stopEndsWork: boolean
+  /** The drawer tab that shows it, if one does. */
+  opens?: WaitTab
+  /** The open wait: the row times it and can stop it. */
   wait?: { id: string; openedAt: string }
 }
 
@@ -92,8 +101,8 @@ export interface ActivityCardProps {
   /** No composer box beneath it (voice mode): the card stands on its own, all corners rounded. */
   detached?: boolean
   computerUse?: ActivityComputerUse | null
-  agentCalls?: ActivityAgentCall[]
-  onOpenAgentCall?: (call: ActivityAgentCall) => void
+  waits?: ActivityWait[]
+  onOpenWait?: (wait: ActivityWait) => void
   subagents?: ActivitySubagentItem[]
   backgroundTasks?: ActivityBackgroundTask[]
   todos?: Todo[] | null
@@ -121,8 +130,8 @@ export function ActivityCard({
   isAwaitingInput = false,
   detached = false,
   computerUse,
-  agentCalls = [],
-  onOpenAgentCall,
+  waits = [],
+  onOpenWait,
   subagents = [],
   backgroundTasks = [],
   todos,
@@ -144,14 +153,17 @@ export function ActivityCard({
   const backgroundAgentCount = visibleBackgroundTasks.filter((task) => task.isSubagent).length
   const backgroundWorkflowCount = visibleBackgroundTasks.filter((task) => task.isWorkflow).length
   const monitorCount = visibleBackgroundTasks.filter((task) => task.isMonitor).length
+  const activeWaits = waits.filter((wait) => wait.state !== 'idle')
+  const invokedAgentCount = activeWaits.filter((wait) => wait.agent).length
   const backgroundProcessCount = visibleBackgroundTasks.length - backgroundWorkflowCount - backgroundAgentCount - monitorCount
+    + activeWaits.length - invokedAgentCount
   const activeSubagentCount = subagents.filter((item) => item.status === 'running').length + backgroundAgentCount
   const pendingTaskCount = todos?.filter((todo) => todo.status !== 'completed').length ?? 0
   // The tree is live work only — things running right now, hanging off the orb.
   // The plan is a different kind of thing (intent, not activity), so it sits
   // below the tree under its own header rather than taking branches.
   const hasTreeRows = !!computerUse
-    || agentCalls.length > 0
+    || waits.length > 0
     || subagents.length > 0
     || visibleBackgroundTasks.length > 0
   const hasPlan = !!todos && pendingTaskCount > 0
@@ -164,7 +176,7 @@ export function ActivityCard({
     formatActivityCount(monitorCount, 'monitor', 'monitors'),
     formatActivityCount(backgroundWorkflowCount, 'background workflow', 'background workflows'),
     formatActivityCount(activeSubagentCount, 'subagent', 'subagents'),
-    formatActivityCount(agentCalls.filter(call => call.state !== 'idle').length, 'invoked agent', 'invoked agents'),
+    formatActivityCount(invokedAgentCount, 'invoked agent', 'invoked agents'),
     formatActivityCount(pendingTaskCount, 'pending task', 'pending tasks'),
   ].filter(Boolean).join(', ')
 
@@ -287,12 +299,12 @@ export function ActivityCard({
               </li>
             ))}
 
-            {agentCalls.map((call, index) => (
-              <AgentCallActivityRow
-                key={call.key}
-                call={call}
+            {waits.map((wait, index) => (
+              <WaitRow
+                key={wait.key}
+                wait={wait}
                 tracerRow={computerUseRows + subagents.length + index}
-                onOpen={onOpenAgentCall && call.sessionId ? () => onOpenAgentCall(call) : undefined}
+                onOpen={onOpenWait && wait.opens ? () => onOpenWait(wait) : undefined}
                 onStopTask={onStopTask}
               />
             ))}
@@ -301,7 +313,7 @@ export function ActivityCard({
               <BackgroundTaskRow
                 key={task.taskId}
                 task={task}
-                tracerRow={computerUseRows + subagents.length + agentCalls.length + index}
+                tracerRow={computerUseRows + subagents.length + waits.length + index}
                 onStop={onStopTask}
               />
             ))}
@@ -345,32 +357,33 @@ function formatActivityCount(count: number, singular: string, plural: string): s
   return `${count} ${count === 1 ? singular : plural}`
 }
 
-function AgentCallActivityRow({ call, tracerRow, onOpen, onStopTask }: {
-  call: ActivityAgentCall
+/** One row for whatever the session waits on. */
+function WaitRow({ wait, tracerRow, onOpen, onStopTask }: {
+  wait: ActivityWait
   tracerRow: number
   onOpen?: () => void
   onStopTask?: (taskId: string) => Promise<void>
 }) {
-  const running = call.state !== 'idle'
-  const elapsed = useElapsedTimer(call.wait?.openedAt ?? null)
-  const fullText = call.prompt ? `${call.name} ${call.prompt}` : call.name
+  const running = wait.state !== 'idle'
+  const elapsed = useElapsedTimer(wait.wait?.openedAt ?? null)
+  const fullText = wait.detail ? `${wait.name} ${wait.detail}` : wait.name
   const content = (
     <>
-      <CalledAgentAvatar agent={call.agent} size={12} state={call.state} />
+      {wait.agent && <CalledAgentAvatar agent={wait.agent} size={12} state={wait.state} />}
       <span className="min-w-0 truncate">
-        <span>{call.name}</span>
-        {call.prompt && <span className="text-muted-foreground">{' '}{call.prompt}</span>}
+        <span>{wait.name}</span>
+        {wait.detail && <span className="text-muted-foreground">{' '}{wait.detail}</span>}
       </span>
     </>
   )
   return (
     <li
       style={tracerRowStyle(tracerRow)}
-      data-testid="agent-call-activity-row"
+      data-testid="wait-activity-row"
       data-tracer-live={running ? 'true' : undefined}
     >
       <div className={cn('flex items-center gap-1.5', !running && 'text-muted-foreground')}>
-        <RowMark>{running ? null : call.wait ? <Pause aria-label="Paused" className="h-2.5 w-2.5" /> : <span aria-label="Wait closed">✓</span>}</RowMark>
+        <RowMark>{running ? null : wait.wait ? <Pause aria-label="Paused" className="h-2.5 w-2.5" /> : <span aria-label="Wait closed">✓</span>}</RowMark>
         {onOpen ? (
           <button
             type="button"
@@ -378,7 +391,7 @@ function AgentCallActivityRow({ call, tracerRow, onOpen, onStopTask }: {
             className="group flex min-w-0 flex-1 items-center gap-1 rounded-sm text-left hover:underline"
             title={fullText}
             aria-label={`Open ${fullText}`}
-            data-testid="agent-call-activity-open"
+            data-testid="wait-activity-open"
           >
             {content}
             <ChevronRight className="h-3 w-3 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100" />
@@ -389,8 +402,8 @@ function AgentCallActivityRow({ call, tracerRow, onOpen, onStopTask }: {
         {elapsed && (
           <span className="shrink-0 text-muted-foreground tabular-nums">{elapsed}</span>
         )}
-        {onStopTask && call.wait && (
-          <StopTaskButton taskId={call.wait.id} label={`Stop waiting for ${call.name}`} onStop={onStopTask} />
+        {onStopTask && wait.wait && (
+          <StopTaskButton taskId={wait.wait.id} label={wait.stopEndsWork ? `Stop ${fullText}` : `Stop waiting for ${wait.name}`} onStop={onStopTask} />
         )}
       </div>
     </li>

@@ -11,12 +11,13 @@
  * so a tool call delivered twice (a subagent's comes on two paths) or a
  * double click never drives the machine twice.
  */
-import type { HostCalls, HostPort, HostScriptOutput, ComputerUsePermissionStatus } from './host-port'
+import type { HostCalls, HostPort, HostScriptResult, ComputerUsePermissionStatus } from './host-port'
 import type { ComputerUseOps, ContainerOps, InputOps, MessageOps } from './types'
 import type { PendingUserInputRequest } from '@shared/lib/tools/requests/request-schema'
 import { ANY_APPLICATION_LEVEL, type ComputerUsePermissionLevel, type PermissionGrantType } from '@shared/lib/computer-use/types'
 import { capturesScreen, isSystemTarget } from '@shared/lib/computer-use/commands'
 import { background } from '@shared/lib/background'
+import { backgroundResult, formatStreams } from '@shared/lib/tools/request-script-run/script-job-message'
 
 /** The parts of the agent's actor a run uses. */
 export interface HostRunActor {
@@ -162,17 +163,34 @@ export async function runScript(actor: HostRunActor, host: HostPort, run: Script
     if (grantType === 'timed') await actor.inputs.computerUse.grant('use_host_shell', 'timed')
     // Checked in the same step as the script starts: nothing in between.
     if (guard.stillWanted && !guard.stillWanted()) return { status: 'abandoned' }
-    const result = await host.call('hostScript', { script, scriptType })
+    // What the request says beyond the script itself is the agent's own, not the decision's.
+    const { explanation, runInBackground } = request.kind === 'script_run' ? request.payload : {}
+    const result = await host.call('hostScript', {
+      agentSlug: actor.slug,
+      sessionId,
+      toolUseId,
+      script,
+      scriptType,
+      ...(explanation !== undefined && { explanation }),
+      ...(runInBackground && { background: true }),
+    })
 
-    const undelivered = await resolveInput(actor, toolUseId, formatScriptOutput(result))
-    if (undelivered !== null) return { status: 'undeliverable', detail: undelivered }
+    const undelivered = await resolveInput(actor, toolUseId, formatScriptResult(result, request.parentToolUseId !== undefined))
+      .catch((error: unknown) => {
+        dropUnheardScript(actor, host, run, result)
+        throw error
+      })
+    if (undelivered !== null) {
+      dropUnheardScript(actor, host, run, result)
+      return { status: 'undeliverable', detail: undelivered }
+    }
     if (request.autoApproved) {
       // No tab ever showed this request, so none needs telling it settled.
       await actor.inputs.resolve(toolUseId, 'answered')
     } else {
       await actor.inputs.complete(sessionId, toolUseId, 'answered')
     }
-    host.send('analytics', { event: 'script_executed', properties: { scriptType, exitCode: result.exitCode } })
+    host.send('analytics', { event: 'script_executed', properties: { scriptType, ...(result.status === 'ended' ? { exitCode: result.exitCode } : { background: true }) } })
     return { status: 'resolved' }
   })
 }
@@ -184,7 +202,8 @@ export async function runScript(actor: HostRunActor, host: HostPort, run: Script
 // invites a second try while the first still runs.
 const AUTO_RUN_START_MS = 50_000
 // A backstop past the executor's longest command (5 minutes) for a host that
-// never answers; a script gets this long in all.
+// never answers; a script's call is answered within 30 seconds, by its result
+// or by its move to the background.
 const AUTO_RUN_TIMEOUT_MS = { computerUse: AUTO_RUN_START_MS + 6 * 60_000, script: 35_000 }
 
 export type AutoApprovedRun = ({ kind: 'computerUse' } & ComputerUseRun) | ({ kind: 'script' } & ScriptRun)
@@ -220,7 +239,8 @@ export async function runAutoApproved(actor: HostRunActor, host: HostPort, run: 
     ])
     if (outcome === 'timed_out') {
       // The machine work cannot be called back; if it finishes, its result
-      // finds the call already failed and goes nowhere.
+      // finds the call already failed and goes nowhere. A script can be, and is.
+      if (run.kind === 'script') host.send('scriptCallEnded', { agentSlug: actor.slug, sessionId, toolUseId, unheard: true })
       await giveUp(`Auto-execute failed: no result after ${timeoutMs / 1000} seconds`)
     } else if (outcome.status === 'missing_permissions') {
       const missing = [
@@ -280,13 +300,13 @@ async function resolveInput(actor: HostRunActor, toolUseId: string, value: strin
   return `${response.status} ${await response.text().catch(() => '')}`
 }
 
+/** The agent never heard of the script it left running, and its request can be decided again: no copy runs on meanwhile. */
+function dropUnheardScript(actor: HostRunActor, host: HostPort, { sessionId, toolUseId }: ScriptRun, result: HostScriptResult): void {
+  if (result.status === 'running') host.send('scriptCallEnded', { agentSlug: actor.slug, sessionId, toolUseId, unheard: true })
+}
+
 /** A script's result as the agent reads it. */
-function formatScriptOutput({ exitCode, timedOutAfterMs, stdout, stderr }: HostScriptOutput): string {
-  return [
-    timedOutAfterMs === undefined
-      ? `Exit code: ${exitCode}`
-      : `Timed out: the script was still running after ${timedOutAfterMs / 1000} seconds, so it was stopped, along with everything it had started. What it did until then was not undone.`,
-    stdout ? `stdout:\n${stdout}` : '',
-    stderr ? `stderr:\n${stderr}` : '',
-  ].filter(Boolean).join('\n\n')
+function formatScriptResult(result: HostScriptResult, fromSubagent: boolean): string {
+  if (result.status === 'running') return backgroundResult({ ...result, fromSubagent })
+  return [`Exit code: ${result.exitCode}`, formatStreams(result)].filter(Boolean).join('\n\n')
 }

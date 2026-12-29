@@ -16,6 +16,7 @@ import {
   scheduleTask,
   updateScheduledTask,
 } from './scheduling'
+import { getHostScript, stopHostScript } from './scripts'
 import { cancelTrigger, getAvailableTriggersTool, listTriggers, setupTrigger, updateTrigger } from './triggers'
 import { createWebhookEndpoint, inspectWebhookEvents, updateWebhookEndpoint } from './webhook-endpoints'
 
@@ -36,6 +37,8 @@ const handlers: Record<HostToolName, (request: HostToolRequest) => Promise<HostT
   update_webhook_endpoint: updateWebhookEndpoint,
   inspect_webhook_events: inspectWebhookEvents,
   add_sign_in_method: addSignInMethod,
+  get_host_script: getHostScript,
+  stop_host_script: stopHostScript,
 }
 
 export function runHostTool(request: HostToolRequest): Promise<HostToolResult> {

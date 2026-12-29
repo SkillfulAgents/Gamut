@@ -665,6 +665,26 @@ describe('stop', () => {
     expect(closed.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(client.interruptSession).mock.invocationCallOrder[0])
   })
 
+  // The interrupt throws away what is queued: whoever has something to tell the session waits for this.
+  it('tells the host once a full stop that closed waits is through, however it went', async () => {
+    const stopped = () => live.host.sent('sessionStopped')
+    await delivery().stop(SESSION, { scope: 'all' })
+    expect(stopped()).toEqual([])
+
+    live.host.answer('stopSessionWaits', true)
+    vi.mocked(client.interruptSession).mockImplementationOnce(async () => {
+      expect(stopped()).toEqual([])
+      return { interrupted: true, processKept: false, discardedUuids: [] }
+    })
+    await delivery().stop(SESSION, { scope: 'all' })
+    expect(stopped()).toEqual([{ agentSlug: SLUG, sessionId: SESSION }])
+    running = false
+    await delivery().stop(SESSION, { scope: 'all' })
+    expect(stopped()).toHaveLength(2)
+    await delivery().stop(SESSION, { scope: 'turn' })
+    expect(stopped()).toHaveLength(2)
+  })
+
   it('leaves an idle session alone when asked to stop only a running one', async () => {
     sessions().markInterrupted(SESSION)
     expect((await delivery().stop(SESSION, { scope: 'turn', ifActive: true })).path).toBe('skipped-idle')
