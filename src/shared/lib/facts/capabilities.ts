@@ -24,12 +24,12 @@ export function runtimeCapabilities(server: Pick<ServerFacts, 'os' | 'distributi
     // The speech models are data in the container, and the native library that
     // runs them ships signed inside the bundle, so local voice stays.
     case 'mac-app-store':
-      return { ...NOTHING_ON_THE_HOST, canRunVoiceModels: true }
+      return { ...NOTHING_ON_THE_HOST, canRunVoiceModels: true, canFetchOwnAddress: true }
     // A web deployment's machine is not the person's computer, so what acts on
     // the person's desktop is off. What acts on the server's own machine stays:
     // git for private skillsets, and looking for an installed Ollama.
     case 'deployment':
-      return { ...NOTHING_ON_THE_HOST, canFindHostApps: true, canRunHostGit: true, canRunVoiceModels: true }
+      return { ...NOTHING_ON_THE_HOST, canFindHostApps: true, canRunHostGit: true, canRunVoiceModels: true, canFetchOwnAddress: true }
   }
 }
 
@@ -44,6 +44,7 @@ function desktopCapabilities(os: Os): ServerCapabilities {
     canFindHostApps: true,
     canRunHostGit: true,
     canRunVoiceModels: true,
+    canFetchOwnAddress: true,
   }
 }
 
@@ -55,6 +56,7 @@ const NOTHING_ON_THE_HOST: ServerCapabilities = {
   canFindHostApps: false,
   canRunHostGit: false,
   canRunVoiceModels: false,
+  canFetchOwnAddress: false,
 }
 
 /**

@@ -59,7 +59,7 @@ export default defineConfig({
         // the MCP OAuth discovery documents (/.well-known) and the consent page
         // (/oauth, served with frame-ancestors 'none') must hit the network.
         navigateFallback: 'index.html',
-        navigateFallbackDenylist: [/^\/api\//, /^\/auth\//, /^\/mcp(?:$|[/?])/, /^\/\.well-known\//, /^\/oauth(?:\/|$)/i],
+        navigateFallbackDenylist: [/^\/api\//, /^\/hooks\//, /^\/auth\//, /^\/mcp(?:$|[/?])/, /^\/\.well-known\//, /^\/oauth(?:\/|$)/i],
         // Vendor chunk exceeds workbox's 2MB default before compression.
         maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
         inlineWorkboxRuntime: true, // single sw.js file, nothing extra at the dist root
@@ -194,10 +194,11 @@ export default defineConfig({
     },
     devServer({
       entry: 'src/api/index.ts',
-      // Only handle /api/* routes, the MCP endpoint (/mcp, outside /api) and
-      // its OAuth discovery documents (/.well-known/*, at the root as RFC 8414
-      // and RFC 9728 place them).
-      exclude: [/^(?!\/api|\/mcp(?:$|[/?])|\/\.well-known\/).*/],
+      // Only handle /api/* routes, webhooks (/hooks/<id>), the MCP endpoint (/mcp,
+      // outside /api) and its OAuth discovery documents (/.well-known/*, at the
+      // root as RFC 8414 and RFC 9728 place them). Webhooks by their ids: the
+      // rest of /hooks/ is the renderer's own source, src/renderer/hooks.
+      exclude: [/^(?!\/api|\/hooks\/(?:whep_|_probe)|\/mcp(?:$|[/?])|\/\.well-known\/).*/],
     }),
   ],
   resolve: {

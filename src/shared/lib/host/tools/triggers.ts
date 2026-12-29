@@ -10,7 +10,7 @@ import { db } from '@shared/lib/db'
 import { connectedAccounts } from '@shared/lib/db/schema'
 import { isPlatformComposioActive } from '@shared/lib/composio/client'
 import { deleteComposioTrigger, enableComposioTrigger, getAvailableTriggers } from '@shared/lib/composio/triggers'
-import { webhooksUnavailableMessage } from '@shared/lib/webhook-relay'
+import { getWebhookRelay, webhooksUnavailableMessage } from '@shared/lib/webhook-relay'
 import { attribution, runWithAttribution } from '@shared/lib/platform-attribution'
 import {
   cancelWebhookTriggerWithCleanup,
@@ -25,10 +25,19 @@ import { extractEndpointUrl } from '@shared/lib/services/webhook-endpoint-schema
 import { agentModelChoice, errorMessage, parseToolInput, rejected, resolved, sessionOwnerOf } from './host-tool-result'
 import { resolvePlatformMemberForOwner } from './platform-member'
 
-/** Composio triggers need platform Composio, and their events arrive through the webhook relay. */
+/**
+ * Composio triggers need platform Composio, and their events arrive through
+ * the webhook relay: only one that receives what Composio posts to the platform.
+ */
 async function composioTriggersUnavailable(): Promise<string | null> {
   if (!(await isPlatformComposioActive())) return 'Webhook triggers are only available with platform Composio'
-  return webhooksUnavailableMessage('Webhook triggers')
+  const unavailable = webhooksUnavailableMessage('Webhook triggers')
+  if (unavailable) return unavailable
+  if (!getWebhookRelay().receivesComposioTriggers) {
+    return 'Webhook triggers on connected accounts are unavailable: this host receives webhooks at its own address, and Composio sends trigger events to the platform. ' +
+      'Use create_webhook_endpoint instead and register its URL with the service.'
+  }
+  return null
 }
 
 async function findConnectedAccount(accountId: string) {

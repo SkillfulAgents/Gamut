@@ -1,4 +1,11 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+
+const taskManager = vi.hoisted(() => ({ serve: vi.fn<(request: Request) => Promise<Response>>() }))
+vi.mock('./objects/cloudflare-task-manager', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./objects/cloudflare-task-manager')>()),
+  serveInTaskManager: (request: Request) => taskManager.serve(request),
+}))
+
 import { deployAuthorized, serveAnthropicSdk, serveAppShell, servedByApi, withClientAddress, withoutClientAddress } from './index'
 
 describe('withClientAddress', () => {
@@ -75,6 +82,12 @@ describe('servedByApi', () => {
     expect(servedByApi('/agents/sales')).toBe(false)
     expect(servedByApi('/authors')).toBe(false)
     expect(servedByApi('/')).toBe(false)
+  })
+
+  it('sends webhooks to the API, which hands them to the relay', () => {
+    expect(servedByApi('/hooks/whep_00000000-0000-4000-8000-000000000000')).toBe(true)
+    expect(servedByApi('/hooks')).toBe(false)
+    expect(servedByApi('/webhooks/x')).toBe(false)
   })
 
   it('sends the MCP server and the documents its clients read before sign-in to the API', () => {
@@ -160,6 +173,7 @@ describe('the server facts of a Worker', () => {
       canFindHostApps: false,
       canRunHostGit: false,
       canRunVoiceModels: false,
+      canFetchOwnAddress: false,
     })
     expect(getServerFacts().capabilities).toEqual(getServerCapabilities())
   })

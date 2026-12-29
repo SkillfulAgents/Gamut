@@ -19,13 +19,12 @@ import {
   type WebhookEndpointEvent,
   type WebhookFilterTestResult,
 } from '@shared/lib/services/webhook-endpoint-schema'
+import { WebhookEndpointError } from './errors'
 
-export class WebhookEndpointsApiError extends Error {
-  constructor(
-    message: string,
-    public statusCode: number,
-  ) {
-    super(message)
+/** The platform's answer to an endpoint request, with its HTTP status. */
+export class WebhookEndpointsApiError extends WebhookEndpointError {
+  constructor(message: string, statusCode: number) {
+    super(message, statusCode)
     this.name = 'WebhookEndpointsApiError'
   }
 }

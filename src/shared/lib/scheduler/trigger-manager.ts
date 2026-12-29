@@ -2,7 +2,7 @@
  * Trigger Manager
  *
  * Turns webhook events into agent sessions. It is a consumer of the host's
- * webhook relay: for each platform member that owns triggers, it registers
+ * webhook relay: for each scope that owns triggers, it registers
  * the endpoints (Composio trigger instances and custom endpoints) its active
  * and paused triggers subscribe to, and the relay hands it their events.
  * Events for the same trigger in one delivery are batched into one session.
@@ -22,6 +22,7 @@ import {
   getDistinctPlatformMemberIdsForActiveTriggers,
   getSubscribedComposioTriggerIds,
   getWebhookTriggersByComposioId,
+  listActiveWebhookTriggers,
   markTriggerFired,
   markTriggerFailed,
   resolveTriggerPrincipal,
@@ -119,6 +120,7 @@ class TriggerManager implements Service {
   readonly phase = 'background' as const
   readonly startupIo = true
   private isRunning = false
+  private unwatchRelay?: () => void
   private readonly registrations = new Map<string, MemberRegistration>()
   private syncQueue: Promise<void> = Promise.resolve()
   private failedSyncs = 0
@@ -133,6 +135,14 @@ class TriggerManager implements Service {
     }
     this.isRunning = true
     console.log('[TriggerManager] Starting...')
+    // A switch carries the old registrations, but the new relay may need different scopes.
+    const relay = getWebhookRelay()
+    let kind = relay.kind
+    this.unwatchRelay = relay.onChange(() => {
+      if (kind === relay.kind) return
+      kind = relay.kind
+      background(this.syncRegistrations(), { name: 'trigger-manager.relay-switch' })
+    })
     try {
       await this.syncRegistrations()
     } catch (error) {
@@ -145,6 +155,8 @@ class TriggerManager implements Service {
 
   stop(): void {
     this.isRunning = false
+    this.unwatchRelay?.()
+    this.unwatchRelay = undefined
     background(taskManager().cancel(this.resyncTask.type), { name: 'trigger-manager.cancel-resync' })
     this.failedSyncs = 0
     for (const registration of this.registrations.values()) registration.handle.dispose()
@@ -180,29 +192,46 @@ class TriggerManager implements Service {
     background(taskManager().at(Date.now() + delayMs, this.resyncTask.type, this.resyncTask.spec), { name: 'trigger-manager.schedule-resync' })
   }
 
-  private async syncOnce(): Promise<void> {
-    if (!this.isRunning) return
-    // Paused triggers stay subscribed upstream, so their endpoints stay
-    // registered: paused-period events are claimed and discarded rather than
-    // piling up and firing a session on resume (SUP-225).
-    const endpointIds = (await getSubscribedComposioTriggerIds()).sort()
-    let memberIds = endpointIds.length > 0 ? await getDistinctPlatformMemberIdsForActiveTriggers() : []
-    // An opaque key is bound to one member by the platform, so it claims under
-    // the local scope. An org token needs a real member, and has none here.
-    if (endpointIds.length > 0 && memberIds.length === 0 && !(await attribution.requiresActingMember())) {
-      memberIds = [LOCAL_RELAY_SCOPE]
+  private async subscribedEndpointsByScope(): Promise<Map<string, string[]>> {
+    // Both paths keep paused triggers registered to discard events during the pause (SUP-225).
+    if (getWebhookRelay().kind === 'local') {
+      // Local endpoints keep their minting scope. Connecting to the platform
+      // later must not move a memberless endpoint to the newly stored member.
+      const byScope = new Map<string, string[]>()
+      for (const trigger of await listActiveWebhookTriggers()) {
+        if (trigger.kind !== 'custom' || !trigger.composioTriggerId) continue
+        const scope = trigger.mintedByMemberId ?? LOCAL_RELAY_SCOPE
+        const ids = byScope.get(scope)
+        if (ids) ids.push(trigger.composioTriggerId)
+        else byScope.set(scope, [trigger.composioTriggerId])
+      }
+      for (const ids of byScope.values()) ids.sort()
+      return byScope
     }
-    if (!this.isRunning) return
 
-    for (const [memberId, registration] of this.registrations) {
-      if (memberIds.includes(memberId)) continue
-      registration.handle.dispose()
-      this.registrations.delete(memberId)
-    }
     // Every member registers every endpoint: the platform only hands a member
     // the events of endpoints it owns, and for older triggers which member
     // that is can only be guessed (SUP-226, SUP-765).
-    for (const memberId of memberIds) {
+    const endpointIds = (await getSubscribedComposioTriggerIds()).sort()
+    if (!endpointIds.length) return new Map()
+    const memberIds = await getDistinctPlatformMemberIdsForActiveTriggers()
+    // An opaque key is bound to one member by the platform, so it claims under
+    // the local scope. An org token needs a real member, and has none here.
+    if (!memberIds.length && !(await attribution.requiresActingMember())) memberIds.push(LOCAL_RELAY_SCOPE)
+    return new Map(memberIds.map((memberId) => [memberId, endpointIds]))
+  }
+
+  private async syncOnce(): Promise<void> {
+    if (!this.isRunning) return
+    const byScope = await this.subscribedEndpointsByScope()
+    if (!this.isRunning) return
+
+    for (const [memberId, registration] of this.registrations) {
+      if (byScope.has(memberId)) continue
+      registration.handle.dispose()
+      this.registrations.delete(memberId)
+    }
+    for (const [memberId, endpointIds] of byScope) {
       const existing = this.registrations.get(memberId)
       if (existing) {
         if (existing.endpointIds.join('\n') !== endpointIds.join('\n')) {

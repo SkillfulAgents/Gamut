@@ -20,7 +20,7 @@ describe('settings catalog', () => {
         'connections', 'mcp-server', 'volumes', 'logins', 'skillsets', 'web', 'browser',
         'computer-use', 'capabilities', 'global-guidance', 'llm', 'voice', 'decision',
       ],
-      'Agent Infrastructure': ['account-provider', 'runtime'],
+      'Agent Infrastructure': ['account-provider', 'webhook-relay', 'runtime'],
       'Agent Activity': ['usage', 'audit-log'],
     })
   })
@@ -35,7 +35,7 @@ describe('settings catalog', () => {
         'mobile', 'connections', 'mcp-server', 'volumes', 'logins', 'skillsets', 'web', 'browser',
         'computer-use', 'capabilities', 'global-guidance', 'llm', 'voice', 'decision',
       ],
-      'Agent Infrastructure': ['account-provider', 'runtime'],
+      'Agent Infrastructure': ['account-provider', 'webhook-relay', 'runtime'],
       'Agent Activity': ['usage', 'audit-log'],
     })
   })

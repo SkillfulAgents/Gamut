@@ -108,6 +108,8 @@ const LIVE_CONNECTION_ROUTES = [
   /^\/api\/home-graph(\/|$)/,
   // The relay's connection is one of them: its status is read where the relay runs.
   /^\/api\/webhook-relay(\/|$)/,
+  // The webhooks it receives, when this host receives its own.
+  /^\/hooks\//,
   // An agent's search of the ways to connect a service: GitHub and the other integrations that
   // receive webhooks are offered only while the relay is available.
   /^\/api\/x-agent\/connections(\/|$)/,
@@ -134,6 +136,8 @@ const LIVE_CONNECTION_ROUTES = [
 const LIVE_CONNECTION_DELETES = [
   // Deleting an agent pauses its integrations and cancels its webhook triggers before it removes their rows.
   /^\/api\/agents\/[^/]+$/,
+  // Cancelling a trigger updates the live registrations and can disable its relay endpoint.
+  /^\/api\/webhook-triggers\/[^/]+$/,
   // Deleting a saved account, forgetting its sessions or revoking it from an agent ends the watches that save to it.
   /^\/api\/browser-accounts\/[^/]+(\/sessions|\/agents\/[^/]+)?$/,
 ]

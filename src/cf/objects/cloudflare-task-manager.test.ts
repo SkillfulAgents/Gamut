@@ -591,6 +591,7 @@ describe('requests that need the live chat connections', () => {
       '/api/agents/support-desk/chat-integrations',
       '/api/home-graph',
       '/api/webhook-relay',
+      '/hooks/whep_00000000-0000-4000-8000-000000000000',
       '/api/x-agent/connections/search',
       '/api/x-agent/chat/send',
       '/api/x-agent/meetings/join',
@@ -639,6 +640,15 @@ describe('requests that need the live chat connections', () => {
       '/api/agents/support-desk/sessions/session-1',
       '/api/agents/support-desk/scheduled-tasks/task-1',
     ]) expect(needsLiveConnections(path, 'DELETE'), path).toBe(false)
+  })
+
+  it('routes only webhook trigger cancellation to the live relay', () => {
+    const path = '/api/webhook-triggers/trigger-1'
+    expect(needsLiveConnections(path, 'DELETE')).toBe(true)
+    expect(needsLiveConnections(path, 'GET')).toBe(false)
+    expect(needsLiveConnections(`${path}/pause`, 'POST')).toBe(false)
+    expect(needsLiveConnections(`${path}/sessions`, 'DELETE')).toBe(false)
+    expect(needsLiveConnections('/api/webhook-triggers', 'DELETE')).toBe(false)
   })
 
   it('names the deletes that end the watches saving to an account, and none of its other requests', () => {

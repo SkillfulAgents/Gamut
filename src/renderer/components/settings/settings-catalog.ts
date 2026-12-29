@@ -255,6 +255,14 @@ export const SETTINGS_PAGES: readonly SettingsPageEntry[] = [
     keywords: ['Composio', 'Nango', 'OAuth provider', 'Integrations provider'],
   },
   {
+    id: 'webhook-relay', label: 'Webhook Relay', icon: 'webhook', group: 'Agent Infrastructure',
+    shownTo: admins,
+    keywords: [
+      'Webhooks', 'Webhook triggers', 'Receive webhooks', 'Public URL', 'Tunnel', 'Reverse proxy',
+      'Listener port', 'Gamut Platform relay', 'This host', 'Slack events', 'Teams messages',
+    ],
+  },
+  {
     id: 'runtime', label: 'Container Runtime', icon: 'runtime', group: 'Agent Infrastructure',
     shownTo: admins,
     keywords: [

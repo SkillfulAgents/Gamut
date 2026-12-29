@@ -67,11 +67,13 @@ const mockMarkTriggerFired = vi.fn().mockResolvedValue(undefined)
 const mockMarkTriggerFailed = vi.fn().mockResolvedValue(undefined)
 const mockGetDistinctMemberIds = vi.fn(() => ['sub_test_member'])
 const mockGetSubscribedIds = vi.fn(() => ['ti_abc'])
+const mockListActiveWebhookTriggers = vi.fn()
 const mockResolveTriggerPrincipal =
   vi.fn<(trigger: unknown) => { userId: string; memberId: string } | null>(() => null)
 vi.mock('@shared/lib/services/webhook-trigger-service', () => ({
   getDistinctPlatformMemberIdsForActiveTriggers: () => mockGetDistinctMemberIds(),
   getSubscribedComposioTriggerIds: () => mockGetSubscribedIds(),
+  listActiveWebhookTriggers: () => mockListActiveWebhookTriggers(),
   getWebhookTriggersByComposioId: (...args: unknown[]) => mockGetWebhookTriggersByComposioId(...args),
   markTriggerFired: (...args: unknown[]) => mockMarkTriggerFired(...args),
   markTriggerFailed: (...args: unknown[]) => mockMarkTriggerFailed(...args),
@@ -145,6 +147,7 @@ vi.mock('@shared/lib/db/schema', () => ({
 // Import after mocks
 import { getWebhookRelay, type RelayEvent } from '@shared/lib/webhook-relay'
 import type { FakeWebhookRelay } from '@shared/lib/webhook-relay/testing/fake-webhook-relay'
+import { backgroundSettled } from '@shared/lib/background'
 import { triggerManager } from './trigger-manager'
 import { registerTasks } from '@shared/lib/background-work/testing/register-tasks'
 
@@ -166,6 +169,7 @@ describe('TriggerManager', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     relay.reset()
+    Object.assign(relay, { kind: 'platform', receivesComposioTriggers: true })
     mockGetSubscribedIds.mockReturnValue(['ti_abc'])
     mockCreateSession.mockResolvedValue({ id: 'session_123' })
     mockReadAgentPreferences.mockResolvedValue({})
@@ -249,6 +253,48 @@ describe('TriggerManager', () => {
       await triggerManager.start()
 
       expect([...relay.consumers.keys()]).toEqual(['webhook-triggers:local'])
+    })
+
+    it('keeps a memberless local endpoint delivering after platform sign-in, separate from member endpoints', async () => {
+      Object.assign(relay, { kind: 'local', receivesComposioTriggers: false })
+      const trigger = {
+        id: 'trigger_1', agentSlug: 'test-agent', kind: 'custom', triggerType: 'CUSTOM_WEBHOOK',
+        composioTriggerId: 'whep_local', mintedByMemberId: null, prompt: 'Handle this event', status: 'active',
+      }
+      mockGetPlatformAccessToken.mockReturnValue(null)
+      mockGetDistinctMemberIds.mockReturnValue([])
+      mockGetSubscribedIds.mockReturnValue(['whep_local'])
+      mockListActiveWebhookTriggers.mockResolvedValue([trigger])
+      await triggerManager.start()
+      expect(relay.consumers.get('webhook-triggers:local')?.endpointIds).toEqual(['whep_local'])
+
+      mockGetPlatformAccessToken.mockReturnValue('org_jwt_token')
+      mockDecodeOrgIdFromToken.mockReturnValue('org_123')
+      mockGetDistinctMemberIds.mockReturnValue(['sub_one'])
+      await triggerManager.syncRegistrations()
+      mockGetWebhookTriggersByComposioId.mockResolvedValue([trigger])
+      await relay.deliver('webhook-triggers:local', [event('whe_1', 'whep_local', 'CUSTOM_WEBHOOK', { kind: 'event', verified: false })])
+      expect(mockMarkTriggerFired).toHaveBeenCalledWith('trigger_1', 'session_123')
+
+      mockListActiveWebhookTriggers.mockResolvedValue([
+        trigger,
+        { ...trigger, id: 'trigger_2', composioTriggerId: 'whep_member', mintedByMemberId: 'sub_one', status: 'paused' },
+      ])
+      await triggerManager.syncRegistrations()
+      expect(relay.consumers.get('webhook-triggers:local')).toMatchObject({ scope: 'local', endpointIds: ['whep_local'] })
+      expect(relay.consumers.get('webhook-triggers:sub_one')).toMatchObject({ scope: 'sub_one', endpointIds: ['whep_member'] })
+    })
+
+    it('restores platform subscriptions on a relay switch without waiting for the next sync', async () => {
+      Object.assign(relay, { kind: 'local', receivesComposioTriggers: false })
+      mockListActiveWebhookTriggers.mockResolvedValue([{ kind: 'composio', composioTriggerId: 'ti_abc' }])
+      await triggerManager.start()
+      expect(relay.consumers.size).toBe(0)
+
+      Object.assign(relay, { kind: 'platform', receivesComposioTriggers: true })
+      relay.setSnapshot(relay.snapshot())
+      await backgroundSettled()
+      expect(relay.consumers.get('webhook-triggers:sub_test_member')?.endpointIds).toEqual(['ti_abc'])
     })
 
     it('org token with no known member: registers nothing rather than a bogus `::local` bearer', async () => {

@@ -83,6 +83,8 @@ declareServerCapabilities({
   canRunHostGit: false,
   // A Worker cannot start the process the models run in.
   canRunVoiceModels: false,
+  // Cloudflare may refuse a Worker's request to its own address.
+  canFetchOwnAddress: false,
 })
 
 const SERVICE_WORKER = '/sw.js'
@@ -152,11 +154,11 @@ export default {
 /**
  * True for a path the API answers rather than the UI: everything under /api/, and what the API
  * mounts outside it (src/api/index.ts): the Platform sign-in launcher at /auth in auth mode, which
- * Platform's "Open Cloud Agents" link targets, the MCP server at /mcp, and the documents under
- * /.well-known an MCP client reads before it signs in.
+ * Platform's "Open Cloud Agents" link targets, webhooks at /hooks/, the MCP server at /mcp, and the
+ * documents under /.well-known an MCP client reads before it signs in.
  */
 export function servedByApi(pathname: string): boolean {
-  return pathname.startsWith('/api/') || pathname.startsWith('/auth/') || pathname === MCP_RESOURCE_PATH || pathname.startsWith('/.well-known/')
+  return pathname.startsWith('/api/') || pathname.startsWith('/hooks/') || pathname.startsWith('/auth/') || pathname === MCP_RESOURCE_PATH || pathname.startsWith('/.well-known/')
 }
 
 /**

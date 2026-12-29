@@ -120,6 +120,7 @@
     "undici": "^8.12.4",
     "uuid": "^14.0.1",
     "web-push": "^3.6.7",
+    "webhook-ingest": "https://github.com/SkillfulAgents/webhook-ingest/releases/download/v0.1.1/webhook-ingest-0.1.1.tgz",
     "ws": "^8.23.1",
     "yauzl": "3.3.0",
     "yazl": "^3.3.1",

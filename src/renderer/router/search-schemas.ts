@@ -162,6 +162,7 @@ export const SETTINGS_TABS = [
   'mcp-server',
   'computer-use',
   'account-provider',
+  'webhook-relay',
   'voice',
   'decision',
   'skillsets',
