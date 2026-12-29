@@ -12,11 +12,7 @@ import {
   deleteApnsDeviceById,
   type ApnsDeviceRow,
 } from '../push/apns-device-service'
-import {
-  buildApnsAlertPush,
-  buildApnsBackgroundPush,
-  type ApnsRelayPush,
-} from '../push/apns-payload'
+import { mobileDeliveries, type MobileDelivery } from '../push/mobile-payload'
 import { isNotificationTypeEnabled } from '../notification-preferences'
 import type { NotificationType } from '@shared/lib/services/notification-service'
 import type { NotificationChannel } from './types'
@@ -58,15 +54,12 @@ interface RelayResult {
 }
 
 /**
- * Delivers over APNs (via the deployed Cloudflare Worker relay, which holds
- * the APNs credentials) to native iOS app installs with a registered device
- * token. Like WebPushChannel there is no live client to defer policy to, so
- * gating happens here per device: the type allowlists, the owner's
- * notification settings, and (in auth mode) the owner's agent access.
+ * The existing mobile relay channel selects eligible devices for both
+ * APNs and FCM. All devices share owner, preference and access checks.
  *
  * Alert routing: only the device whose mobile-device family started the
- * session (session metadata `createdByDeviceId`) gets a visible alert; every
- * other eligible device gets a silent background push. The origin device gets
+ * session or sent its latest message gets a visible alert. Every
+ * other eligible device gets a silent background push. On iOS the origin gets
  * the background push AS WELL as its alert: an alert alone runs no app code
  * on iOS (no content-available → no background wake), so without the paired
  * silent push the one phone the user is actually holding would keep stale
@@ -94,10 +87,7 @@ export class ApnsRelayChannel implements NotificationChannel {
       if (!url) return
       const except = new Set(signal.exceptUserIds)
       const devices = (await this.devicesFor(signal.agentSlug)).filter((device) => !device.userId || !except.has(device.userId))
-      const batch = devices.map((device) => ({ device, push: buildApnsBackgroundPush(signal, device) }))
-      for (let i = 0; i < batch.length; i += MAX_PUSHES_PER_REQUEST) {
-        await this.sendChunk(url, batch.slice(i, i + MAX_PUSHES_PER_REQUEST))
-      }
+      await this.sendBatches(url, devices.flatMap(device => mobileDeliveries(signal, device, false)))
     } catch (error) {
       console.error('[ApnsRelayChannel] signal failed:', error)
     }
@@ -153,30 +143,26 @@ export class ApnsRelayChannel implements NotificationChannel {
           ? await getUserSettingsForUsers(alertCandidates.map(ownerOf))
           : new Map([['local', await getUserSettings('local')]])
 
-    const batch: Array<{ device: ApnsDeviceRow; push: ApnsRelayPush }> = []
+    const batch: MobileDelivery[] = []
     for (const device of devices) {
       const settings = settingsByOwner.get(ownerOf(device))
       const alert =
         this.mayAlert(event, device, originDeviceId) &&
         settings !== undefined &&
         isNotificationTypeEnabled(settings.notifications, event.type)
-      // Alert AND background: the alert draws the banner but wakes no app
-      // code on iOS, so the paired silent push is what refreshes the origin
-      // device's widget snapshots. Prefs disabled: degrade to background so
-      // the widget still refreshes.
-      const pushes = alert
-        ? [buildApnsAlertPush(event, device), buildApnsBackgroundPush(event, device)]
-        : [buildApnsBackgroundPush(event, device)]
-      for (const push of pushes) {
-        batch.push({ device, push })
-      }
+      batch.push(...mobileDeliveries(event, device, alert))
     }
-    if (batch.length === 0) {
-      return
-    }
+    await this.sendBatches(url, batch)
+  }
 
-    for (let i = 0; i < batch.length; i += MAX_PUSHES_PER_REQUEST) {
-      await this.sendChunk(url, batch.slice(i, i + MAX_PUSHES_PER_REQUEST))
+  private async sendBatches(url: string, batch: MobileDelivery[]): Promise<void> {
+    // A relay rollback or a provider-specific validation failure must not
+    // reject the other platform's batch. Policy and results handling stay shared.
+    for (const android of [false, true]) {
+      const deliveries = batch.filter(({ device }) => (device.platform === 'android') === android)
+      for (let i = 0; i < deliveries.length; i += MAX_PUSHES_PER_REQUEST) {
+        await this.sendChunk(url, deliveries.slice(i, i + MAX_PUSHES_PER_REQUEST))
+      }
     }
   }
 
@@ -217,7 +203,7 @@ export class ApnsRelayChannel implements NotificationChannel {
 
   private async sendChunk(
     url: string,
-    chunk: Array<{ device: ApnsDeviceRow; push: ApnsRelayPush }>
+    chunk: MobileDelivery[]
   ): Promise<void> {
     let results: RelayResult[]
     try {
@@ -226,6 +212,7 @@ export class ApnsRelayChannel implements NotificationChannel {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ pushes: chunk.map((entry) => entry.push) }),
         signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
+        redirect: 'error',
       })
       if (!response.ok) {
         console.error(`[ApnsRelayChannel] relay returned HTTP ${response.status}; keeping devices`)
@@ -246,11 +233,14 @@ export class ApnsRelayChannel implements NotificationChannel {
     // Results come back in input order, one per push.
     for (const [index, result] of results.entries()) {
       const entry = chunk[index]
-      if (!entry) {
+      if (!entry || result?.deviceToken !== entry.device.token) {
         continue
       }
-      if (isTokenDead(result.status, result.reason)) {
-        await deleteApnsDeviceById(entry.device.id)
+      const dead = entry.device.platform === 'android'
+        ? result.status === 410 && result.reason === 'Unregistered'
+        : isTokenDead(result.status, result.reason)
+      if (dead) {
+        await deleteApnsDeviceById(entry.device.id, entry.device.updatedAt)
         continue
       }
       if (result.status < 200 || result.status >= 300) {

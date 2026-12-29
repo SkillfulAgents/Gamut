@@ -1,5 +1,5 @@
 /**
- * Web Push subscription API
+ * Web Push subscriptions and native phone registration
  *
  * Devices (installed PWAs) register their PushSubscription here; the
  * WebPushChannel delivers to every stored row. See
@@ -21,7 +21,8 @@ import {
   upsertApnsDevice,
   deleteApnsDeviceByToken,
 } from '@shared/lib/notifications/push/apns-device-service'
-import { apnsDeviceRegisterRequestSchema } from '@shared/lib/notifications/push/apns-device-schema'
+import { getApnsRelayConfig } from '@shared/lib/config/settings'
+import { apnsDeviceRegisterRequestSchema, canonicalDeviceToken } from '@shared/lib/notifications/push/apns-device-schema'
 import { Authenticated, getRequestDeviceId } from '../middleware/auth'
 
 const pushRouter = new Hono()
@@ -92,8 +93,25 @@ pushRouter.delete('/subscriptions', async (c) => {
   return c.body(null, 204)
 })
 
-// POST /api/push/devices - register/refresh this native device's APNs token
-// (upsert by token; ApnsRelayChannel delivers to every stored row)
+// Polling remains the source of alerts on an old or disabled relay and
+// until the relay can authenticate to Firebase. No device token, cookies
+// or workspace information are needed for the capability check.
+async function androidRelayAvailable(): Promise<boolean> {
+  try {
+    const { url } = await getApnsRelayConfig()
+    if (!url) return false
+    const response = await fetch(`${url}/capabilities/android`, {
+      signal: AbortSignal.timeout(5000),
+      redirect: 'error',
+    })
+    await response.body?.cancel()
+    return response.status === 204
+  } catch {
+    return false
+  }
+}
+
+// POST /api/push/devices - one registration and rotation path for APNs and FCM.
 pushRouter.post('/devices', async (c) => {
   let body: unknown
   try {
@@ -115,8 +133,16 @@ pushRouter.post('/devices', async (c) => {
   const mobileDeviceId = getRequestDeviceId(c)
 
   const { token, environment, platform, deviceName, workspaceTag } = parsed.data
+  if (platform === 'android') {
+    // Only a paired mobile session can claim visible alerts. A browser
+    // session has no device family and can never receive a claimed alert.
+    if (!mobileDeviceId) return c.json({ error: 'Mobile pairing required' }, 403)
+    if (!(await androidRelayAvailable())) {
+      return c.json({ error: 'Android push unavailable' }, 503)
+    }
+  }
   const stored = await upsertApnsDevice({
-    token: token.toLowerCase(),
+    token,
     environment,
     userId: ownerUserId,
     mobileDeviceId,
@@ -128,13 +154,13 @@ pushRouter.post('/devices', async (c) => {
     return c.json({ error: 'Too many registered devices for this account' }, 429)
   }
 
-  return c.json({ success: true })
+  return c.json(platform === 'android' ? { success: true, platform } : { success: true })
 })
 
 // DELETE /api/push/devices/:token - remove this device's registration (scoped to its owner)
 pushRouter.delete('/devices/:token', async (c) => {
   const deleted = await deleteApnsDeviceByToken(
-    c.req.param('token').toLowerCase(),
+    canonicalDeviceToken(c.req.param('token')),
     getViewerUserId(c) ?? undefined
   )
   if (!deleted) {

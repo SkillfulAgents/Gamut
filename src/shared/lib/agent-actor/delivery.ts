@@ -127,6 +127,12 @@ export function createSessionDelivery(
     return live.inDeliveryTurn(sessionId, async (): Promise<DeliverResult> => {
       const options = { ...request.options }
       const append = options.shouldQuery === false
+      const checkInput = () => {
+        if (request.requireNoPendingInput && live.hasPendingInput(sessionId)) {
+          throw new DeliveryError('rejected', 'Open the conversation to answer the pending request', { status: 409 })
+        }
+      }
+      checkInput()
 
       // Read once for the whole send, in its turn: the promotion, the stream's
       // lifecycle, the provider check and the binding all work from it, and
@@ -145,6 +151,7 @@ export function createSessionDelivery(
         throw new DeliveryError('provider-not-attached', 'The session no longer holds the selected provider connection')
       }
 
+      checkInput()
       const messageContext = { ...request.context, session_trigger: sessionOrigin(metadata) }
       if (request.coalesce && uuid && live.coalesceIfRecovering(sessionId, { uuid, text: content, messageContext, ...(append ? { shouldQuery: false as const } : {}) })) {
         echo(sessionId, uuid, true, request.echo)
@@ -161,6 +168,9 @@ export function createSessionDelivery(
         throw notSent('unavailable', error)
       }
 
+      // A prompt may have opened during attach. Do not yield between
+      // this read and the protected send's mark.
+      checkInput()
       // A transcript-only append starts no turn: there is none to queue
       // behind, nothing to cancel, and an active mark would leave the session
       // "working" with no idle to clear it. It keeps the running turn's runtime.
@@ -173,7 +183,7 @@ export function createSessionDelivery(
       }
 
       // Before the queued decision, so a stop it makes is reflected in it.
-      if (request.cancelAwaiting) await live.cancelAwaitingInput(sessionId)
+      if (request.cancelAwaiting && !request.requireNoPendingInput) await live.cancelAwaitingInput(sessionId)
       // Decided with the mark, nothing awaited between: a turn that started
       // while this send waited its turn, or that the attach revealed, counts.
       const mark = request.keepOpenRequests ? live.markSending(sessionId, { keepOpenRequests: true }) : live.markSending(sessionId)

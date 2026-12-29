@@ -277,6 +277,10 @@ A manifest moves one way through three states:
 - Anything left in an older layout goes by age alone: the layout from before manifests, and the `assembled/` files from before uploads were read by range.
 
 With `LocalAppState` the manifests live in memory, so a restart forgets uploads in progress, and their bytes are swept later. A client that goes on sending gets 409 for its next chunk and sends the file again.
+## Notification replies
+
+When a member replies from a notification, the normal message endpoint reserves the request ID for that member in `notification:reply` (strong, 24 hours, fixed expiry). The value holds a digest of the conversation and text, then the server-generated UUID and queue status. A concurrent or ambiguous attempt returns a conflict. A completed replay returns the same receipt. The client also records its attempt before sending, since a local server can restart and lose its in-memory claims.
+
 ## Agent creation
 
 The New Agent page saves a request ID before submitting the confirmed name and avatar. The strong `flow:agent-creation` namespace scopes that ID to the current user for 24 hours. An atomic claim lets only one request create the agent and grant ownership. A concurrent request receives HTTP 202 while creation is in progress. Once the agent is ready, a replay checks the user's current access and returns the same agent.

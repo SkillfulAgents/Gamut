@@ -15,7 +15,7 @@ export type ApnsDeviceRow = typeof apnsDevices.$inferSelect
 export const MAX_APNS_DEVICES_PER_OWNER = 10
 
 /**
- * Insert or refresh a device's APNs registration, keyed by the device token.
+ * Insert or refresh a device's APNs or FCM registration, keyed by the device token.
  * The app re-registers on every launch (APNs asks apps to treat the token as
  * ephemeral), so this doubles as the keep-alive that repairs a lost row.
  *
@@ -149,8 +149,12 @@ export async function listDeliverableApnsDevicesForAgentMembers(
     .all()
 }
 
-export async function deleteApnsDeviceById(id: string): Promise<void> {
-  await db.delete(apnsDevices).where(eq(apnsDevices.id, id)).run()
+export async function deleteApnsDeviceById(id: string, registeredAt?: Date): Promise<void> {
+  // The same token can be refreshed or reassigned while a send is in flight.
+  await db.delete(apnsDevices).where(and(
+    eq(apnsDevices.id, id),
+    registeredAt ? eq(apnsDevices.updatedAt, registeredAt) : undefined,
+  )).run()
 }
 
 /**

@@ -145,6 +145,10 @@ export class LiveSessions {
     return this.states.has(sessionId)
   }
 
+  hasPendingInput(sessionId: string): boolean {
+    return this.isAwaitingInput(sessionId) || this.deps.requests.getSnapshotForScope(sessionId).length > 0
+  }
+
   isAwaitingInput(sessionId: string): boolean {
     return this.states.get(sessionId)?.isAwaitingInput ?? false
   }

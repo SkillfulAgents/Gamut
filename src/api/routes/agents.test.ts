@@ -314,6 +314,7 @@ const mockLiveSessions = vi.hoisted(() => {
   return {
   emit: vi.fn<LiveAnswer<'emit'>>(),
   isActive,
+  hasPendingInput: vi.fn(() => false),
   isAwaitingInput,
   recoverAwaitingInput,
   // The live sessions' own step (LiveSessions.reconcileTranscript), over this
@@ -5348,6 +5349,33 @@ describe('message author attribution — POST /:id/sessions/:sessionId/messages'
 
     // No DB insert for message author outside auth mode
     expect(mockDbInsertValues).not.toHaveBeenCalled()
+  })
+
+  it('replays a notification receipt and rejects changed text without a second message', async () => {
+    mockIsAuthMode.mockReturnValue(false)
+    const body = { content: 'hello', notificationReply: true, requestId: '799c4dc9-f8e8-414e-9a83-a081ccd64819' }
+    const first = await postJson(app, URL, body)
+    expect(first.status).toBe(201)
+    const result = await first.json()
+    expect(result.uuid).not.toBe(body.requestId)
+    const repeated = await postJson(app, URL, body)
+    expect(repeated.status).toBe(201)
+    expect(await repeated.json()).toMatchObject({ uuid: result.uuid, queued: false })
+    expect((await postJson(app, URL, { ...body, content: 'different' })).status).toBe(409)
+    expect(mockSendMessage).toHaveBeenCalledTimes(1)
+    expect(mockLiveSessions.cancelAwaitingInput).not.toHaveBeenCalled()
+  })
+
+  it('rejects invalid or stale notification replies before sending or cancelling a request', async () => {
+    mockIsAuthMode.mockReturnValue(false)
+    const body = { content: 'hello', notificationReply: true }
+    expect((await postJson(app, URL, body)).status).toBe(400)
+    mockLiveSessions.hasPendingInput.mockReturnValueOnce(true)
+    const reply = { ...body, requestId: '043c40c4-8723-49af-a794-407855d0de8b' }
+    expect((await postJson(app, URL, reply)).status).toBe(409)
+    expect((await postJson(app, URL, reply)).status).toBe(409)
+    expect(mockSendMessage).not.toHaveBeenCalled()
+    expect(mockLiveSessions.cancelAwaitingInput).not.toHaveBeenCalled()
   })
 
   it('stamps the alert claim with the sender device, and clears it on deviceless sends', async () => {
