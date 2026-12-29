@@ -37,6 +37,8 @@ import { useUser } from '@renderer/context/user-context'
 import { useNavTransient } from '@renderer/context/nav-transient-context'
 import { DeleteAgentConfirmDialog } from './delete-agent-confirm-dialog'
 import { apiFetch } from '@renderer/lib/api'
+import { useDuplicateAgent } from '@renderer/hooks/use-agent-templates'
+import { MenuActionIcon, useMenuAction } from '@renderer/components/sessions/session-context-menu'
 import {
   Trash2,
   LogOut,
@@ -47,6 +49,7 @@ import {
   ArrowDownToLine,
   FolderTree,
   ChevronRight,
+  Copy,
 } from 'lucide-react'
 import { useQueryClient } from '@tanstack/react-query'
 import { Input } from '@renderer/components/ui/input'
@@ -99,6 +102,43 @@ function useOpenedOnce(open: boolean): boolean {
   const [opened, setOpened] = useState(open)
   if (open && !opened) setOpened(true)
   return opened || open
+}
+
+// Export's two options, made in this workspace instead of downloaded.
+const DUPLICATE_OPTIONS = [
+  { mode: 'template', title: 'Agent Template', description: 'No keys or sessions' },
+  { mode: 'full', title: 'Full Agent', description: 'Sessions and keys, not connections' },
+] as const
+
+/** Fork Session's shape: the picked option spins in place, and the menu closes once the copy settles. */
+function DuplicateAgentSubmenu({ agentSlug, agentName, closeMenuWhenDone }: { agentSlug: string; agentName: string; closeMenuWhenDone: () => () => void }) {
+  const duplicateAgent = useDuplicateAgent(agentSlug, agentName)
+  const template = useMenuAction(() => duplicateAgent.mutateAsync('template').finally(closeMenuWhenDone()))
+  const full = useMenuAction(() => duplicateAgent.mutateAsync('full').finally(closeMenuWhenDone()))
+  const actions = { template, full }
+  return (
+    <ContextMenuSub>
+      <ContextMenuSubTrigger data-testid="duplicate-agent-trigger">
+        <Copy className="h-4 w-4 mr-2" />
+        Duplicate Agent
+      </ContextMenuSubTrigger>
+      <ContextMenuSubContent className="rounded-popover p-2" data-testid="duplicate-agent-menu">
+        {DUPLICATE_OPTIONS.map((option) => (
+          <ContextMenuItem
+            key={option.mode}
+            data-testid={`duplicate-agent-${option.mode}-item`}
+            onSelect={actions[option.mode].onSelect}
+          >
+            <MenuActionIcon icon={Copy} status={actions[option.mode].status} />
+            <div>
+              <div>{option.title}</div>
+              <div className="text-xs text-muted-foreground">{option.description}</div>
+            </div>
+          </ContextMenuItem>
+        ))}
+      </ContextMenuSubContent>
+    </ContextMenuSub>
+  )
 }
 
 /**
@@ -312,9 +352,26 @@ export function AgentContextMenu({
     }
   }
 
+  // Radix's context menu has no `open` prop, so a new key is how it closes once a duplicate settles.
+  // A copy can settle long after its menu was dismissed: only the opening it started from is closed.
+  const [menuKey, setMenuKey] = useState(0)
+  const openingRef = useRef<object | null>(null)
+  const handleOpenChange = (open: boolean) => {
+    openingRef.current = open ? {} : null
+    onOpenChange?.(open)
+  }
+  const closeMenuWhenDone = () => {
+    const opening = openingRef.current
+    return () => {
+      if (!opening || openingRef.current !== opening) return
+      handleOpenChange(false)
+      setMenuKey((key) => key + 1)
+    }
+  }
+
   return (
     <>
-      <ContextMenu onOpenChange={onOpenChange}>
+      <ContextMenu key={menuKey} onOpenChange={handleOpenChange}>
         <ContextMenuTrigger asChild disableTouchLongPress={disableTouchLongPress}>
           {children}
         </ContextMenuTrigger>
@@ -349,6 +406,9 @@ export function AgentContextMenu({
               <Pencil className="h-4 w-4 mr-2" />
               Rename Agent
             </ContextMenuItem>
+          )}
+          {isOwner && (
+            <DuplicateAgentSubmenu agentSlug={agent.slug} agentName={agent.name} closeMenuWhenDone={closeMenuWhenDone} />
           )}
           {isOwner && (
             <ContextMenuItem onClick={handleExportItem} data-testid="export-agent-item">

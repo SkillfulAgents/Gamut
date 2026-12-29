@@ -63,7 +63,7 @@ const DONE_MS = 2000
  * DONE_MS, for actions with nothing else on screen to confirm them. A failed
  * action goes back to idle and reports its own error.
  */
-function useMenuAction(action: () => Promise<unknown>, { showDone = false } = {}) {
+export function useMenuAction(action: () => Promise<unknown>, { showDone = false } = {}) {
   const [status, setStatus] = useState<MenuActionStatus>('idle')
 
   useEffect(() => {
@@ -85,7 +85,7 @@ function useMenuAction(action: () => Promise<unknown>, { showDone = false } = {}
   return { status, onSelect }
 }
 
-function MenuActionIcon({ icon: Icon, status }: { icon: LucideIcon; status: MenuActionStatus }) {
+export function MenuActionIcon({ icon: Icon, status }: { icon: LucideIcon; status: MenuActionStatus }) {
   if (status === 'running') return <Loader2 className="h-4 w-4 mr-2 animate-spin" role="img" aria-label="in progress" />
   if (status === 'done') return <Check className="h-4 w-4 mr-2 text-green-600 dark:text-green-400" role="img" aria-label="done" />
   return <Icon className="h-4 w-4 mr-2" />
