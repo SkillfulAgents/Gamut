@@ -429,7 +429,7 @@ describe('relay result handling', () => {
 
     await channel.deliver(makeEvent())
 
-    expect(mocks.deleteApnsDeviceById).toHaveBeenCalledWith('dev-row-1')
+    expect(mocks.deleteApnsDeviceById).toHaveBeenCalledWith('dev-row-1', new Date(0))
   })
 
   it('does NOT prune on RelayRateLimited (429) or RelayFetchFailed (0)', async () => {
@@ -464,7 +464,7 @@ describe('relay result handling', () => {
     await channel.deliver(makeEvent())
 
     expect(mocks.deleteApnsDeviceById).toHaveBeenCalledTimes(1)
-    expect(mocks.deleteApnsDeviceById).toHaveBeenCalledWith('dev-row-1')
+    expect(mocks.deleteApnsDeviceById).toHaveBeenCalledWith('dev-row-1', new Date(0))
   })
 
   it('a network failure is swallowed and prunes nothing', async () => {
@@ -515,5 +515,72 @@ describe('batching', () => {
     expect(url).toBe('https://relay.example/push')
     expect(init.method).toBe('POST')
     expect(init.signal).toBeInstanceOf(AbortSignal)
+  })
+})
+
+describe('mixed mobile devices', () => {
+  const token = 'MixedAndroid:FCM_123456789'
+  const phone = makeDevice({ id: 'android-row', token, platform: 'android', mobileDeviceId: 'android' })
+  const routing = { agentSlug: 'agent-x', sessionId: 'sess-1', workspaceId: 'ws-1' }
+
+  beforeEach(() => {
+    mocks.listDeliverableApnsDevices.mockReturnValue([makeDevice(), phone])
+    mocks.getSessionMetadata.mockResolvedValue({ createdByDeviceId: 'family-1', alertDeviceId: 'android' })
+  })
+
+  it('uses the last speaker for one approval with no title, body, action text, name or URL', async () => {
+    await channel.deliver(makeEvent({
+      type: 'session_waiting',
+      actionContext: { kind: 'proxy_review', reviewId: 'r-1', displayText: 'private', decisions: ['allow'] },
+    }))
+    const [ios, android] = sentPushes()
+    expect(ios.kind).toBe('background')
+    expect(android).toEqual({
+      platform: 'android', kind: 'alert', deviceToken: token, expiration: expect.any(Number),
+      data: { ...routing, type: 'session_waiting', notificationId: 'notif-1', reviewId: 'r-1' },
+    })
+    expect(android.expiration).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + 300)
+    expect(sentPushes()).toHaveLength(2)
+  })
+
+  it('preserves the paired iPhone wake and sends a single silent refresh to the other phone', async () => {
+    mocks.getSessionMetadata.mockResolvedValue({ alertDeviceId: 'family-1' })
+    await channel.deliver(makeEvent())
+    expect(sentPushes().map(push => push.kind)).toEqual(['alert', 'background', 'background'])
+    expect(sentPushes()[2].data).toEqual({ ...routing, type: 'session_complete' })
+  })
+
+  it('delivers mentions to both platforms and honors disabled preferences on the claiming phone', async () => {
+    await channel.deliver(makeEvent({ type: 'session_mention' }))
+    expect(sentPushes().filter(push => push.kind === 'alert').map(push => push.deviceToken)).toEqual([TOKEN_A, token])
+    mocks.fetch.mockClear()
+    const settings = mocks.getUserSettings('local')
+    mocks.getUserSettings.mockReturnValue({ notifications: { ...settings.notifications, sessionComplete: false } })
+    await channel.deliver(makeEvent())
+    expect(sentPushes().map(push => push.kind)).toEqual(['background', 'background'])
+    expect(sentPushes()[1].data).toEqual({ ...routing, type: 'session_complete' })
+  })
+
+  it('keeps automation runs silent on both transports', async () => {
+    await channel.signal({ type: 'session_scheduled', agentSlug: 'agent-x', sessionId: 'sess-1' })
+    expect(sentPushes().map(push => push.kind)).toEqual(['background', 'background'])
+    expect(sentPushes()[1].data).toEqual({ ...routing, type: 'session_scheduled' })
+  })
+
+  it('checks token and provider reason before pruning only a confirmed dead FCM registration', async () => {
+    mocks.listDeliverableApnsDevices.mockReturnValue([phone])
+    for (const result of [
+      { deviceToken: TOKEN_A, status: 410, reason: 'Unregistered' },
+      { deviceToken: token, status: 404 }, { deviceToken: token, status: 410 },
+      { deviceToken: token, status: 400, reason: 'BadDeviceToken' },
+      { deviceToken: token, status: 503 },
+    ]) {
+      mocks.fetch.mockResolvedValueOnce(relayOk([result]))
+      await channel.deliver(makeEvent())
+    }
+    expect(mocks.deleteApnsDeviceById).not.toHaveBeenCalled()
+    mocks.fetch.mockResolvedValueOnce(relayOk([{ deviceToken: token, status: 410, reason: 'Unregistered' }]))
+    await channel.deliver(makeEvent())
+    expect(mocks.deleteApnsDeviceById).toHaveBeenCalledExactlyOnceWith('android-row', new Date(0))
   })
 })

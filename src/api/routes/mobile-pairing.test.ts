@@ -7,7 +7,7 @@
  * pairing tokens, shared-lifetime access sessions, atomically rotated refresh
  * credentials, and per-user device-family listing/revocation.
  */
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest'
 import { backgroundSettled } from '@shared/lib/background'
 import Database from 'better-sqlite3'
 import fs from 'fs'
@@ -145,6 +145,7 @@ beforeAll(async () => {
   const { Authenticated } = await import('../middleware/auth')
   app = new Hono()
   app.route('/api/auth/mobile', mobilePairingRoute)
+  app.route('/api/push', (await import('./push')).default)
   app.get('/api/protected', Authenticated(), (c) =>
     c.json({ userId: (c.get('user' as never) as { id: string }).id }),
   )
@@ -433,6 +434,33 @@ describe('renewing', () => {
 })
 
 describe('devices list and revoke', () => {
+  it('binds FCM to the authenticated mobile family and removes it on revocation after renewal', async () => {
+    const { listApnsDevices } = await import('@shared/lib/notifications/push/apns-device-service')
+    const { token, userId } = await signUpUser()
+    const mobile = await pairDevice(token, 'Android')
+    const renewed = await renewRequest(mobile.refreshToken)
+    const access = (await renewed.json()).token
+    const fetcher = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 204 }))
+    try {
+      const registered = await app.request('/api/push/devices', {
+        method: 'POST',
+        headers: { ...bearer(access), 'content-type': 'application/json' },
+        body: JSON.stringify({ platform: 'android', token: 'MixedCASE:rotated_mobile_token', workspaceTag: 'tag' }),
+      })
+      expect(registered.status).toBe(200)
+      expect(await listApnsDevices()).toMatchObject([{
+        platform: 'android', userId, token: 'MixedCASE:rotated_mobile_token', mobileDeviceId: mobile.deviceId,
+      }])
+      const revoked = await app.request(`/api/auth/mobile/devices/${mobile.deviceId}`, {
+        method: 'DELETE', headers: bearer(token),
+      })
+      expect(revoked.ok).toBe(true)
+      expect(await listApnsDevices()).toHaveLength(0)
+    } finally {
+      fetcher.mockRestore()
+    }
+  })
+
   it('lists only the caller-user’s mobile devices, flagging the current one', async () => {
     const userA = await signUpUser()
     const userB = await signUpUser()

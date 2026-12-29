@@ -1,23 +1,30 @@
 import { z } from 'zod'
 
-/**
- * Wire shape of the native app's device registration call
- * (POST /api/push/devices). Validated at the API boundary before anything is
- * stored. The token is the raw APNs device token in hex — Apple documents no
- * fixed length (currently 32 bytes / 64 hex chars, historically promised to
- * grow), so accept a bounded hex range rather than exactly 64.
- */
-export const apnsDeviceRegisterRequestSchema = z.object({
-  token: z.string().regex(/^[0-9a-f]{64,200}$/i, 'Token must be 64-200 hex characters'),
-  /** Which APNs environment issued the token (Xcode/dev builds → sandbox). */
-  environment: z.enum(['sandbox', 'production']).default('production'),
-  platform: z.string().max(64).default('ios'),
+const APNS_TOKEN = /^[0-9a-f]{64,200}$/i
+
+// iOS registrations predate the platform field. Keep the token formats
+// disjoint so the original DELETE /devices/:token also works for Android.
+export function canonicalDeviceToken(token: string): string {
+  return APNS_TOKEN.test(token) ? token.toLowerCase() : token
+}
+
+const device = z.object({
   deviceName: z.string().max(120).optional(),
-  /**
-   * Opaque client-chosen workspace id, echoed back in every push payload as
-   * `workspaceId` so the app can route the push to the right paired deployment.
-   */
+  environment: z.enum(['sandbox', 'production']).default('production'),
   workspaceTag: z.string().max(128).optional(),
 })
+
+export const apnsDeviceRegisterRequestSchema = z.union([
+  device.extend({
+    platform: z.literal('ios').default('ios'),
+    token: z.string().regex(APNS_TOKEN).transform(canonicalDeviceToken),
+  }),
+  device.extend({
+    platform: z.literal('android'),
+    // FCM registration tokens are opaque, case-sensitive path segments.
+    token: z.string().regex(/^[A-Za-z0-9_.:=-]{20,4096}$/).refine(token => !APNS_TOKEN.test(token)),
+    workspaceTag: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/),
+  }),
+])
 
 export type ApnsDeviceRegisterRequest = z.infer<typeof apnsDeviceRegisterRequestSchema>
