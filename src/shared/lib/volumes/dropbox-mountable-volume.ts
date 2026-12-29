@@ -269,22 +269,27 @@ export class DropboxMountableVolume extends BaseMountableVolume<DropboxVolumeCon
       })
       const relocate = async (fromPath: string, toPath: string) => {
         const response = await this.request('move_v2', { from_path: fromPath, to_path: toPath, autorename: false })
-        await response.body?.cancel()
+        // The move is done whatever the reply holds, so one that cannot be read does not fail it.
+        const reply = z.object({ metadata: dropboxMetadataSchema }).safeParse(await response.json().catch(() => null))
+        return reply.success ? reply.data.metadata : null
       }
       if (!destination || destination.id === metadata.id) {
         // Includes case-only renames on Dropbox's case-insensitive namespace.
-        await relocate(source, target)
+        const moved = await relocate(source, target)
         settle(source, null)
-        settle(target, { ...metadata, name: path.posix.basename(target) })
+        settle(target, { ...moved ?? metadata, name: path.posix.basename(target) })
         return
       }
       // Only replace a regular file with another file; never recursively delete
       // an occupied folder. Preserve the old file until the new move succeeds.
       if (metadata['.tag'] !== 'file' || destination['.tag'] !== 'file') throw new WorkspaceFileError('already-exists')
       const backup = path.posix.join(path.posix.dirname(target), `.gamut-rename-${randomUUID()}`)
-      await relocate(target, backup)
+      const aside = await relocate(target, backup)
+      // A move gives a file a new revision: the old one would refuse the backup's deletion below.
+      const kept = aside?.['.tag'] === 'file' ? aside : destination
+      let moved: DropboxMetadata | null
       try {
-        await relocate(source, target)
+        moved = await relocate(source, target)
       } catch (error) {
         try { await relocate(backup, target) } catch {
           // An external writer or an ambiguous network result can occupy target.
@@ -298,14 +303,14 @@ export class DropboxMountableVolume extends BaseMountableVolume<DropboxVolumeCon
         throw error
       }
       settle(source, null)
-      settle(target, { ...metadata, name: path.posix.basename(target) })
+      settle(target, { ...moved ?? metadata, name: path.posix.basename(target) })
       try {
-        const response = await this.request('delete_v2', { path: backup, parent_rev: destination.rev })
+        const response = await this.request('delete_v2', { path: backup, parent_rev: kept.rev })
         await response.body?.cancel()
       } catch {
         // The rename succeeded. A cleanup failure must not replay it or delete
         // another client's edit to the backup; leave that file recoverable.
-        settle(backup, { ...destination, name: path.posix.basename(backup) })
+        settle(backup, { ...kept, name: path.posix.basename(backup) })
         console.warn(`[volumes] Dropbox rename succeeded; retained backup at ${backup}`)
       }
     }))
