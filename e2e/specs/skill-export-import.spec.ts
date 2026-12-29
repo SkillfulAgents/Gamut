@@ -143,7 +143,7 @@ test.describe('Skill Export & Import', () => {
 
     // Agent 2: import the exported skill
     await agentPage.openEmptyAgent()
-    await expect(page.locator('[data-testid="agent-breadcrumb"]')).toHaveText('Untitled', { timeout: 10000 })
+    await expect(page.locator('[data-testid="agent-breadcrumb"]')).toHaveText('Gamut Agent', { timeout: 10000 })
     await expect(page.locator('[data-testid="agent-settings-button"]')).toBeVisible()
 
     await openHomeSection(page, 'Skills')
