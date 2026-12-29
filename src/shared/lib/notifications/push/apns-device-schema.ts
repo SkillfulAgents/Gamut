@@ -21,7 +21,7 @@ export const apnsDeviceRegisterRequestSchema = z.union([
   }),
   device.extend({
     platform: z.literal('android'),
-    // FCM registration tokens are opaque, case-sensitive path segments.
+    // Android supplies an opaque, case-sensitive Firebase installation ID.
     token: z.string().regex(/^[A-Za-z0-9_.:=-]{20,4096}$/).refine(token => !APNS_TOKEN.test(token)),
     workspaceTag: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/),
   }),
