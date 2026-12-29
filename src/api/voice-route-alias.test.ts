@@ -68,7 +68,7 @@ describe('voice routes answer under both prefixes', () => {
       capabilities: { stt: true, tts: true, conversation: 'chained' },
     })
     const mint = vi.spyOn(getVoiceProvider('deepgram'), 'mintEphemeralToken').mockResolvedValue('token')
-    expect(await (await app.request('/api/voice/token')).json()).toEqual({ provider: 'deepgram', protocol: 'deepgram', token: 'token' })
+    expect(await (await app.request('/api/voice/token?provider=openai')).json()).toEqual({ provider: 'deepgram', protocol: 'deepgram', token: 'token' })
     expect(mint).toHaveBeenCalledWith('dg')
     const save = (ttsVoice: string | null) => app.request('/api/user-settings', {
       method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ voice: { ttsVoice } }),
@@ -103,7 +103,7 @@ describe('voice routes answer under both prefixes', () => {
       capabilities: { stt: false, tts: false, conversation: 'openai-live' },
     })
     expect((await (await app.request('/api/stt/configured')).json()).configured).toBe(false)
-    expect((await app.request('/api/voice/token')).status).toBe(400)
+    expect((await app.request('/api/voice/token?provider=openai')).status).toBe(400)
     expect((await app.request('/api/voice/tts-session')).status).toBe(400)
   })
 })
