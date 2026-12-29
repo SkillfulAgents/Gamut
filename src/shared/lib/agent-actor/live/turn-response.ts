@@ -44,6 +44,8 @@ export class TurnResponse {
   streamedText = ''
   /** How the last turn ended, replayed to clients that connect later. */
   outcome: SessionTurnOutcome | undefined = undefined
+  /** The transcript id of the message whose text the outcome carries; null when that text is no whole message. */
+  private outcomeMessageUuid: string | null = null
   /** The people this turn's messages tagged. */
   readonly taggedUserIds = new Set<string>()
   /** Each message and person already told, so a message's later frames tell no one twice. */
@@ -59,6 +61,7 @@ export class TurnResponse {
     if (!prior) return next
     next.streamedText = prior.streamedText
     next.outcome = prior.outcome
+    next.outcomeMessageUuid = prior.outcomeMessageUuid
     if (turnInProgress) {
       next.answer = prior.answer
       next.answerMessageId = prior.answerMessageId
@@ -153,13 +156,30 @@ export class TurnResponse {
 
   /** Record how the turn ended. */
   recordOutcome(status: SessionTurnOutcome['status'], error?: string): SessionTurnOutcome {
+    const responseText = status === 'completed' ? this.answer || this.streamedText || '' : this.streamedText || this.answer
     this.outcome = {
       id: randomUUID(),
       status,
-      responseText: status === 'completed' ? this.answer || this.streamedText || '' : this.streamedText || this.answer,
+      responseText,
       error: status === 'failed' ? error ?? 'An unknown error occurred' : null,
     }
+    this.outcomeMessageUuid = responseText === this.answer ? this.answerEntryUuid() : null
     return this.outcome
+  }
+
+  /** The user removed a message from the transcript: its text must not be replayed. */
+  messageRemoved(entryUuid: string): void {
+    if (this.outcome && this.outcomeMessageUuid === entryUuid) {
+      this.outcome = { ...this.outcome, responseText: '' }
+    }
+    if (this.answerEntryUuid() !== entryUuid) return
+    // A newer response may already be streaming: that text stays.
+    if (this.streamedText === this.answer) this.streamedText = ''
+    this.answer = ''
+  }
+
+  private answerEntryUuid(): string | null {
+    return this.answerMessageId ? this.firstEntryUuid(this.answerMessageId) ?? null : null
   }
 
   private clearAnswer(): void {

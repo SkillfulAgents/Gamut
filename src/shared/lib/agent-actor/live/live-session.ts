@@ -407,6 +407,10 @@ export class LiveSession {
     return this.response.outcome ?? null
   }
 
+  messageRemoved(entryUuid: string): void {
+    this.response.messageRemoved(entryUuid)
+  }
+
   get processInstanceId(): string | null {
     return this.background.processInstanceId
   }

@@ -174,6 +174,11 @@ export class LiveSessions {
     return this.states.get(sessionId)?.turnOutcome ?? null
   }
 
+  /** The user removed a message from the session's transcript. */
+  messageRemoved(sessionId: string, entryUuid: string): void {
+    this.states.get(sessionId)?.messageRemoved(entryUuid)
+  }
+
   backgroundTasks(sessionId: string): ActiveBackgroundTaskSnapshot[] {
     return this.states.get(sessionId)?.backgroundTasks() ?? []
   }

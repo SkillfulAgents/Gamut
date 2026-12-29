@@ -569,7 +569,11 @@ function createMessageOps(
         : sessionService.getSessionMessagesDelta(store, sessionId, opts),
     findLastEntry: (sessionId, query, options) =>
       sessionService.findLastSessionEntry(store, sessionId, matchesTranscriptQuery(query), options),
-    remove: (sessionId, messageUuid) => sessionService.removeMessage(store, sessionId, messageUuid),
+    remove: async (sessionId, messageUuid) => {
+      const removed = await sessionService.removeMessage(store, sessionId, messageUuid)
+      if (removed) live.messageRemoved(sessionId, messageUuid)
+      return removed
+    },
     removeToolCall: (sessionId, toolCallId) => sessionService.removeToolCall(store, sessionId, toolCallId),
     appendAssistant: (...args) => appendAssistantEntry(store, ...args),
     forkedUserUuids: (sessionId) => transcripts.forkedUserUuids(store, sessionId),

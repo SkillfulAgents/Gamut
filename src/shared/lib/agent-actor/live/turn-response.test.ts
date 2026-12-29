@@ -250,6 +250,45 @@ describe('TurnResponse', () => {
       expect(response.recordOutcome('completed', 'ignored').error).toBeNull()
     })
 
+    it('stops replaying a reply the user removed, also after a reattach', () => {
+      const response = new TurnResponse()
+      response.appendStreamedText('answer')
+      response.assistantFrame(frame('msg_1', 'u1', text('answer')))
+      const outcome = response.recordOutcome('completed')
+      const reattached = TurnResponse.carriedOver(response, false)
+
+      response.messageRemoved('u1')
+      reattached.messageRemoved('u1')
+
+      expect(response.outcome).toEqual({ ...outcome, responseText: '' })
+      expect(reattached.outcome).toEqual({ ...outcome, responseText: '' })
+    })
+
+    it('does not bring back a reply removed before its turn settled', () => {
+      const response = new TurnResponse()
+      response.appendStreamedText('answer')
+      response.assistantFrame(frame('msg_1', 'u1', text('answer')))
+
+      response.messageRemoved('u1')
+
+      expect(response.recordOutcome('completed').responseText).toBe('')
+    })
+
+    it('keeps the outcome when another message is removed, or when its text is not the removed message', () => {
+      const response = new TurnResponse()
+      response.assistantFrame(frame('msg_1', 'u1', text('note')))
+      response.assistantFrame(frame('msg_2', 'u2', text('answer')))
+      response.recordOutcome('completed')
+      response.messageRemoved('u1')
+      expect(response.outcome?.responseText).toBe('answer')
+
+      response.beginStreamedText()
+      response.appendStreamedText('partial next reply')
+      response.recordOutcome('cancelled')
+      response.messageRemoved('u2')
+      expect(response.outcome?.responseText).toBe('partial next reply')
+    })
+
     it('keeps the latest outcome, each with its own id', () => {
       const response = new TurnResponse()
 

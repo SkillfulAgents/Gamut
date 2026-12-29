@@ -35,6 +35,7 @@ const NOTHING_LIVE: { [K in keyof Methods]: (...args: Parameters<Methods[K]>) =>
   hasOnlyUntrackedBackgroundWork: () => false,
   turnGeneration: () => 0,
   turnOutcome: () => null,
+  messageRemoved: () => {},
   backgroundTasks: () => [],
   activeSubagents: () => [],
   slashCommands: () => [],
