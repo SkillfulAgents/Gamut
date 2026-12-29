@@ -356,6 +356,14 @@ export const COMMON_MCP_SERVERS: CommonMcpServer[] = [
     category: 'Payments & Finance',
   },
   {
+    slug: 'equibles',
+    displayName: 'Equibles',
+    description: 'Stock market data — financials, SEC filings, earnings calls, insider trades',
+    url: 'https://mcp.equibles.com/mcp?auth=oauth',
+    authType: 'oauth',
+    category: 'Payments & Finance',
+  },
+  {
     slug: 'dodo-payments',
     displayName: 'Dodo Payments',
     description: 'Payment processing',
