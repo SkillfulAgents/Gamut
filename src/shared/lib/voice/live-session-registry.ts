@@ -6,10 +6,12 @@
  * Which sessions a user holds, and which of them count toward the limit, is
  * AppState's (`live-session-admission.ts`), so a release can reach any
  * process. Each session this process created or was asked to close has one
- * wakeup on the TaskManager, for its deadline or its next retry. With the local
- * manager that wakeup is in this process's memory: when the process goes away,
- * its retries and deadline hangups go with it, and its sessions only stop
- * counting at their deadlines.
+ * wakeup on the TaskManager, for its deadline or its next retry. The wakeup
+ * carries the session, so whichever process runs it can hang the session up:
+ * it does not have to be the one that set it. With the local manager the
+ * wakeup is in this process's memory: when the process goes away, its retries
+ * and deadline hangups go with it, and its sessions only stop counting at
+ * their deadlines.
  */
 import { z } from 'zod'
 import { background } from '../background'
@@ -26,7 +28,7 @@ import {
   renewLiveSessionReservation,
   reserveLiveSession,
 } from './live-session-admission'
-import type { VoiceProvider } from './provider-types'
+import { VOICE_PROVIDERS, type VoiceProvider } from './provider-types'
 
 export { LIVE_SESSION_MAX_MS, LIVE_SESSION_PENDING_LEASE_MS, LIVE_SESSION_RETAIN_MS } from './live-session-admission'
 
@@ -98,7 +100,28 @@ interface LocalSession {
   pending?: Promise<boolean>
 }
 
-const hangUpCallPayloadSchema = z.object({ callId: z.string() })
+/**
+ * The session as it was when its wakeup was set. A process that does not know
+ * the session takes it up from here: another process set the wakeup, or this
+ * one restarted since. It holds no key: a hangup uses the provider's key as
+ * configured then.
+ */
+const sessionWakeupSchema = z.object({
+  callId: z.string(),
+  owner: z.string(),
+  provider: z.enum(VOICE_PROVIDERS),
+  providerSessionId: z.string(),
+  expiresAt: z.number(),
+  recorded: z.boolean(),
+  actingUserId: z.string().optional(),
+  attempts: z.number().int(),
+  retryAt: z.number().optional(),
+  removal: z.object({ failures: z.number().int(), at: z.number() }).optional(),
+})
+type SessionWakeup = z.infer<typeof sessionWakeupSchema>
+
+// A wakeup set before wakeups carried the session holds only its id.
+const hangUpCallPayloadSchema = z.union([sessionWakeupSchema, z.object({ callId: z.string() })])
 type HangUpCallPayload = z.infer<typeof hangUpCallPayloadSchema>
 
 const HANG_UP_TASK_TYPE = 'voice.hangup'
@@ -109,19 +132,18 @@ function hangUpJobId(callId: string): string {
 
 /**
  * A session's wakeup came due. The registry sets the next one as the session's
- * state changes, on this path and on a release's alike, so the task only says
- * which session to look at.
+ * state changes, on this path and on a release's alike.
  */
 class HangUpCallTask extends Task<HangUpCallPayload> {
   readonly type = HANG_UP_TASK_TYPE
   readonly payloadSchema = hangUpCallPayloadSchema
 
-  constructor(private readonly due: (callId: string) => Promise<void>) {
+  constructor(private readonly due: (wakeup: HangUpCallPayload) => Promise<void>) {
     super()
   }
 
-  async execute({ callId }: HangUpCallPayload): Promise<TaskResult<HangUpCallPayload>> {
-    await this.due(callId)
+  async execute(wakeup: HangUpCallPayload): Promise<TaskResult<HangUpCallPayload>> {
+    await this.due(wakeup)
     return { kind: 'done' }
   }
 }
@@ -132,7 +154,7 @@ export class LiveSessionRegistry {
   // Releases in flight, so concurrent releases of one session hang it up once.
   private readonly releases = new Map<string, Promise<LiveSessionRelease>>()
   /** For the app's task catalog: this registry's sessions wake through it. */
-  readonly hangUpTask = new HangUpCallTask((callId) => this.wake(callId))
+  readonly hangUpTask = new HangUpCallTask((wakeup) => this.wake(wakeup))
 
   constructor(
     private readonly hangup: LiveSessionHangup,
@@ -246,12 +268,32 @@ export class LiveSessionRegistry {
       background(this.tasks().cancel(hangUpJobId(handle)), { name: 'live-session-registry.cancel-wakeup' })
       return
     }
-    background(this.tasks().at(at, hangUpJobId(handle), { taskType: HANG_UP_TASK_TYPE, payload: { callId: handle } }), { name: 'live-session-registry.set-wakeup' })
+    const payload: SessionWakeup = {
+      callId: handle,
+      owner: session.owner,
+      provider: session.provider,
+      providerSessionId: session.providerSessionId,
+      expiresAt: session.expiresAt,
+      recorded: session.recorded,
+      actingUserId: session.actingUserId,
+      attempts: session.attempts,
+      retryAt: session.retryAt,
+      removal: session.removal,
+    }
+    background(this.tasks().at(at, hangUpJobId(handle), { taskType: HANG_UP_TASK_TYPE, payload }), { name: 'live-session-registry.set-wakeup' })
+  }
+
+  /** Takes up a session this process does not know, from its wakeup. */
+  private adopt({ callId, ...fields }: SessionWakeup): LocalSession {
+    const session: LocalSession = fields
+    this.sessions.set(callId, session)
+    return session
   }
 
   /** A session's wakeup came due: whatever is due for it now, as whoever brought it here. */
-  private async wake(handle: string): Promise<void> {
-    const session = this.sessions.get(handle)
+  private async wake(wakeup: HangUpCallPayload): Promise<void> {
+    const handle = wakeup.callId
+    const session = this.sessions.get(handle) ?? ('owner' in wakeup ? this.adopt(wakeup) : undefined)
     if (!session) return
     await runWithOptionalUser(session.actingUserId, async () => {
       const now = Date.now()

@@ -602,10 +602,6 @@ describe('requests that need the live chat connections', () => {
       '/api/agents/support-desk/sessions/session-1/fill-login-credential',
       '/api/agents/support-desk/sessions/session-1/login-request/method',
       '/api/agents/support-desk/sessions/session-1/login-way',
-      '/api/voice/live/session',
-      '/api/voice/live/session/live_1',
-      '/api/voice/live/agents/support-desk/session',
-      '/api/stt/live/session/live_1',
       '/api/settings/factory-reset',
     ]) expect(needsLiveConnections(path, 'POST'), path).toBe(true)
     for (const path of [
@@ -626,6 +622,10 @@ describe('requests that need the live chat connections', () => {
       '/api/x-agent/sessions',
       '/api/voice/live/map',
       '/api/voice/tts',
+      '/api/voice/live/session',
+      '/api/voice/live/session/live_1',
+      '/api/voice/live/agents/support-desk/session',
+      '/api/stt/live/session/live_1',
       '/api/settings',
       '/api/settings/factory-reset/extra',
     ]) expect(needsLiveConnections(path, 'POST'), path).toBe(false)
