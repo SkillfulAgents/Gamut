@@ -22,7 +22,7 @@ chown claude:claude "$PIPE"
   rm -f "$PIPE"
   [ "$word" = mount ] || exit 0
   # The folders are claude's, and only the server has run as claude so far.
-  exec /usr/bin/mount -t overlay overlay -o "nosuid,nodev,lowerdir=$COLD/files,upperdir=$COLD/local,workdir=$COLD/work,redirect_dir=on,metacopy=on" /workspace
+  exec /usr/bin/mount -t overlay overlay -o "nosuid,nodev,lowerdir=$COLD/files,upperdir=$COLD/local,workdir=$COLD/work,redirect_dir=on,metacopy=on,xino=off" /workspace
 ) &
 
 exec gamut-start node /opt/gamut/cloudflare/cf-workspace-server.mjs

@@ -44,6 +44,7 @@ export const workspacePackPlanSchema = z.object({
 export const workspacePackSealSchema = z.object({
   generation: z.string().uuid(),
   stale: z.array(z.string().refine(isWorkspacePath, 'not a path inside the workspace')),
+  mounted: z.boolean().optional(),
 })
 
 const packPath = z.string().refine(isWorkspacePath, 'not a path inside the workspace')

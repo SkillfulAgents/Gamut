@@ -1,90 +1,86 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { EventEmitter } from 'node:events'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { coldFilesHandler } from './cold-files.mjs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { zstdCompressSync, zstdDecompressSync } from 'node:zlib'
+import { expect, it, vi } from 'vitest'
+import { createWorkspaceService } from './cf-workspace-service.mjs'
+import { packStream } from './workspace-pack.mjs'
 
-const BYTES = '0123456789'
-
-let server: http.Server | undefined
-
-afterEach(async () => {
-  await new Promise((resolve) => (server ? server.close(resolve) : resolve(undefined)))
-  server = undefined
+it('launches only after the mount is ready and never requests the saved file list', async () => {
+  const workspace = await mkdtemp(join(tmpdir(), 'workspace-mount-'))
+  const calls: string[] = []
+  const store = vi.fn(async () => new Response(null, { status: 500 }))
+  const service = createWorkspaceService({
+    workspace, store: 'http://workspace.internal', fetch: store,
+    mountWorkspace: async () => {
+      calls.push('mounted')
+      return { lower: workspace, upper: workspace }
+    },
+    launch: () => {
+      calls.push('launched')
+      return new EventEmitter()
+    },
+    exit: vi.fn(),
+  })
+  const server = http.createServer(service.handle)
+  try {
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    const post = (path: string) => fetch(origin + path, { method: 'POST', body: JSON.stringify({ pack: null }) })
+    expect((await fetch(origin)).headers.get('x-workspace')).toBe('fuse')
+    expect((await post('/launch')).status).toBe(409)
+    expect((await post('/mount')).status).toBe(204)
+    expect((await post('/launch')).status).toBe(200)
+    expect((await post('/mount')).status).toBe(409)
+    expect(calls).toEqual(['mounted', 'launched'])
+    expect(store).not.toHaveBeenCalled()
+  } finally {
+    service.close()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+    await rm(workspace, { recursive: true, force: true })
+  }
 })
 
-/** The server for one cold file, with a store that answers ranges, or (`whole`) ignores them. */
-async function serving(whole = false) {
-  const asked: string[] = []
-  const store = async (input: string, init: { headers?: { range?: string } } = {}): Promise<Response> => {
-    asked.push(`${new URL(input).pathname} ${init.headers?.range ?? 'whole'}`)
-    const range = /^bytes=(\d+)-(\d+)$/.exec(init.headers?.range ?? '')
-    return range && !whole ? new Response(BYTES.slice(Number(range[1]), Number(range[2]) + 1), { status: 206 }) : new Response(BYTES)
-  }
-  const files = [{ path: 'media/launch video.mp4', size: BYTES.length, mode: 0o644, mtimeMs: Date.UTC(2026, 9, 22, 12), kind: 'file' }]
-  server = http.createServer(coldFilesHandler({ files, store: 'http://workspace.internal', fetch: store as unknown as typeof fetch }))
-  await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve))
-  return { origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, asked }
-}
-
-describe('the cold files server', () => {
-  it("lists a cold file under its folders, with its size and time", async () => {
-    const { origin, asked } = await serving()
-
-    const root = await fetch(`${origin}/`, { method: 'PROPFIND', headers: { depth: '1' } })
-    const folder = await (await fetch(`${origin}/media/`, { method: 'PROPFIND', headers: { depth: '1' } })).text()
-
-    expect(root.status).toBe(207)
-    expect(await root.text()).toContain('<d:href>/media/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype>')
-    expect(folder).toContain('<d:href>/media/launch%20video.mp4</d:href>')
-    expect(folder).toContain('<d:getcontentlength>10</d:getcontentlength><d:getlastmodified>Thu, 22 Oct 2026 12:00:00 GMT</d:getlastmodified>')
-    expect((await fetch(`${origin}/drafts/`, { method: 'PROPFIND', headers: { depth: '1' } })).status).toBe(404)
-    expect(asked).toEqual([])
+it.each(['complete', 'truncated'])('unpacks a %s pack beside the mount and never publishes partial files', async (archive) => {
+  const root = await mkdtemp(join(tmpdir(), 'workspace-kept-'))
+  const generation = '00000000-0000-4000-8000-000000000001'
+  await mkdir(join(root, 'last/reports'), { recursive: true })
+  await writeFile(join(root, 'last/reports/q3.md'), '# Q3 report')
+  await writeFile(join(root, 'last/notes.md'), '# Notes v1')
+  const { stream, done } = packStream(join(root, 'last'), ['reports/q3.md', 'notes.md'])
+  const pack = Buffer.concat(await Array.fromAsync(stream))
+  await done
+  const bytes = archive === 'complete' ? pack : zstdCompressSync(zstdDecompressSync(pack).subarray(0, 520))
+  const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const store = vi.fn(async (input: string | URL | Request) => (new URL(String(input)).pathname === `/pack/${generation}.tar.zst` ? new Response(bytes) : new Response(null, { status: 500 })))
+  const service = createWorkspaceService({
+    workspace: root, store: 'http://workspace.internal', fetch: store,
+    mountWorkspace: async () => ({ lower: root, upper: root, kept: join(root, 'kept') }),
+    launch: () => new EventEmitter(),
+    exit: vi.fn(),
   })
-
-  it('reads a file from the store at its path, whole or only the bytes asked for', async () => {
-    const { origin, asked } = await serving()
-    const file = `${origin}/media/launch%20video.mp4`
-
-    const whole = await fetch(file)
-    const part = await fetch(file, { headers: { range: 'bytes=2-5' } })
-    const tail = await fetch(file, { headers: { range: 'bytes=8-' } })
-
-    expect([whole.status, await whole.text()]).toEqual([200, BYTES])
-    expect([part.status, part.headers.get('content-range'), await part.text()]).toEqual([206, 'bytes 2-5/10', '2345'])
-    expect([tail.status, tail.headers.get('content-range'), await tail.text()]).toEqual([206, 'bytes 8-9/10', '89'])
-    const stored = '/files/media/launch%20video.mp4'
-    expect(asked).toEqual([`${stored} whole`, `${stored} bytes=2-5`, `${stored} bytes=8-9`])
-  })
-
-  it('fails a read when the store answers a range with the whole file', async () => {
-    const { origin } = await serving(true)
-
-    const part = await fetch(`${origin}/media/launch%20video.mp4`, { headers: { range: 'bytes=2-5' } })
-
-    expect(part.status).toBe(502)
-  })
-
-  it('cancels the store read when the reader drops the response early', async () => {
-    let cancelled = 0
-    const store = async () => new Response(new ReadableStream<Uint8Array>({
-      pull: (controller) => controller.enqueue(new Uint8Array(64 * 1024)),
-      cancel: () => void (cancelled += 1),
-    }), { status: 206 })
-    const files = [{ path: 'media/launch video.mp4', size: 1024 ** 3, mode: 0o644, mtimeMs: 0, kind: 'file' }]
-    server = http.createServer(coldFilesHandler({ files, store: 'http://workspace.internal', fetch: store as unknown as typeof fetch }))
-    await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve))
+  const server = http.createServer(service.handle)
+  try {
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
 
-    await new Promise<void>((resolve) => {
-      const request = http.get(`${origin}/media/launch%20video.mp4`, { headers: { range: 'bytes=0-134217727' } }, (response) => {
-        response.once('data', () => {
-          request.destroy()
-          resolve()
-        })
-      })
-      request.on('error', () => resolve())
-    })
+    const mounted = await fetch(`${origin}/mount`, { method: 'POST', body: JSON.stringify({ pack: { generation, changed: ['notes.md'] } }) })
 
-    await vi.waitFor(() => expect(cancelled).toBe(1))
-  })
+    expect(mounted.status).toBe(204)
+    if (archive === 'truncated') {
+      await vi.waitFor(() => expect(errors).toHaveBeenCalledWith(expect.stringContaining('unpacking pack'), expect.any(Error)))
+      expect(await readdir(join(root, 'kept'))).toEqual([])
+      return
+    }
+    await vi.waitFor(async () => expect(await readFile(join(root, 'kept/warm/reports/q3.md'), 'utf8')).toBe('# Q3 report'), { timeout: 5_000 })
+    expect(await readdir(join(root, 'kept/warm'))).toEqual(['reports'])
+  } finally {
+    errors.mockRestore()
+    service.close()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+    await rm(root, { recursive: true, force: true })
+  }
 })
