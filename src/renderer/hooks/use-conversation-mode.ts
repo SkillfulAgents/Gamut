@@ -9,7 +9,7 @@ import { toAgentSnapshot } from '@renderer/lib/voice/conversation/agent-snapshot
 import { VoiceAgentCoordinator } from '@renderer/lib/voice/conversation/coordinator'
 import { holdSound } from '@renderer/lib/voice/shared/speech/hold-sound'
 import { userMusic } from '@renderer/lib/voice/shared/speech/user-music'
-import type { VoiceHistory } from '@shared/lib/voice/conversation-types'
+import type { VoiceHistory, VoiceTranscriptEntry } from '@shared/lib/voice/conversation-types'
 import type { VoiceAgentSnapshot, VoiceAgentState, VoiceConversationAdapter, VoiceConversationEngine, VoiceConversationSnapshot, VoiceInputRequest } from '@renderer/lib/voice/contracts/conversation'
 
 export interface UseVoiceModeArgs {
@@ -23,7 +23,8 @@ export interface UseVoiceModeArgs {
   history?: VoiceHistory
   /** The app supplies its voice-style notice; meetings use the transcript-only default. */
   onStarted?(transcriptPath?: string): Promise<void>
-
+  /** Independent speech only, including the words still awaiting a file flush. */
+  onSpeech?(piece: VoiceTranscriptEntry): void
 }
 export interface VoiceModeResult extends VoiceConversationSnapshot {
   engine: VoiceConversationEngine | null
@@ -116,7 +117,11 @@ export function useConversationMode(args: UseVoiceModeArgs, engine: VoiceConvers
           ? previous : next)
       },
       onError: (message) => { if (!disposed) setProviderError(message) },
-      onSpeech: (piece) => { if (!disposed) run.relay?.append(piece) },
+      onSpeech: (piece) => {
+        if (disposed || !run.relay) return
+        run.relay.append(piece)
+        latest.current.args.onSpeech?.(piece)
+      },
     })
     if (!activation.current || activation.current.sessionId !== sessionId || activation.current.agentSlug !== agentSlug
       || activation.current.transcript !== conversation.capabilities.transcript) {

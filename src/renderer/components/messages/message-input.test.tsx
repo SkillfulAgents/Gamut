@@ -6,6 +6,7 @@ import { MessageInput } from './message-input'
 import { SecretRequestItem } from '@shared/lib/tools/request-secret/request'
 import { StopSessionButton } from './stop-session-button'
 import { VOICE_MODE_ENTERED_MESSAGE, VOICE_MODE_EXITED_MESSAGE, VOICE_MODE_ENTERED_MARKER } from '@shared/lib/voice/voice-mode-messages'
+import type { UseVoiceModeArgs } from '@renderer/hooks/use-voice-mode'
 import { renderWithProviders } from '@renderer/test/test-utils'
 import { useDraftText, useDraftsStore, type DraftsStore } from '@renderer/context/drafts-context'
 import { useEffect, useState, useRef } from 'react'
@@ -60,7 +61,7 @@ const mockCreateSecret = {
   isPending: false,
 }
 
-const mockMessages: any[] = []
+let mockMessages: any[] = []
 vi.mock('@renderer/hooks/use-messages', () => ({
   useMessages: () => ({ data: mockMessages }),
   useSendMessage: () => mockSendMessage,
@@ -92,7 +93,7 @@ vi.mock('@renderer/hooks/use-voice-input', async (importOriginal) => {
 const mockVoice = { phase: 'listening' as 'listening' | 'thinking' | 'speaking', working: false, transcriptPath: undefined as string | undefined }
 const mockUseVoiceMode = vi.fn()
 vi.mock('@renderer/hooks/use-voice-mode', () => ({
-  useVoiceMode: (args: { active: boolean; sessionId: string | null; onStarted?: (path?: string) => Promise<void> }) => {
+  useVoiceMode: (args: UseVoiceModeArgs) => {
     const started = useRef(false)
     useEffect(() => {
       if (!args.active) { started.current = false; return }
@@ -423,6 +424,53 @@ describe('MessageInput', () => {
         expect(notice).not.toContain('read aloud by text-to-speech')
         await userEvent.click(screen.getByTestId('voice-mode-exit'))
         await waitFor(() => expect(mockVoiceNotice).toHaveBeenLastCalledWith(expect.objectContaining({ content: VOICE_MODE_EXITED_MESSAGE }), expect.anything()))
+      } finally { mockVoice.transcriptPath = undefined }
+    })
+
+    it('carries the previous dialogue through a quick re-entry exactly once, then starts a fresh transcript', async () => {
+      mockCanUseVoiceMode = true
+      const latest = (): UseVoiceModeArgs => mockUseVoiceMode.mock.calls.at(-1)![0]
+      mockVoice.transcriptPath = '/workspace/sessions/s-1/transcript-0.md'
+      try {
+        const { rerender, unmount } = renderWithProviders(<MessageInput sessionId="s-1" agentSlug="agent-1" />)
+        await userEvent.click(screen.getByTestId('voice-mode-button'))
+        latest().onSpeech!({ role: 'assistant', text: 'How about Friday?' })
+        latest().onSpeech!({ role: 'user', text: 'Yes.' })
+        await userEvent.click(screen.getByTestId('voice-mode-exit'))
+        const exit = mockVoiceNotice.mock.calls[1][0]
+        expect(exit).toMatchObject({ sessionId: 's-1', shouldQuery: false, content: expect.stringContaining('VOICE_ASSISTANT: How about Friday?\nUSER: Yes.') })
+
+        mockVoice.transcriptPath = '/workspace/sessions/s-1/transcript-1.md'
+        await userEvent.click(screen.getByTestId('voice-mode-button'))
+        const expected = [{ role: 'assistant', content: 'How about Friday?' }, { role: 'user', content: 'Yes.' }]
+        expect(latest().history).toEqual(expected)
+        mockMessages = [{ id: 'exit-id', type: 'user', content: { text: exit.content } }]
+        rerender(<MessageInput sessionId="s-1" agentSlug="agent-1" />)
+        expect(latest().history).toEqual(expected)
+        latest().onSpeech!({ role: 'user', text: 'Actually, Monday.' })
+        unmount()
+        const second = mockVoiceNotice.mock.calls.at(-1)![0]
+        expect(second).toMatchObject({ sessionId: 's-1', shouldQuery: false, content: expect.stringContaining('USER: Actually, Monday.') })
+        expect(second.content).toContain('transcript-1.md')
+        expect(second.content).not.toContain('Friday')
+      } finally { mockVoice.transcriptPath = undefined }
+    })
+
+    it('keeps an immediate typed follow-up behind the transcript append', async () => {
+      mockCanUseVoiceMode = true
+      mockVoice.transcriptPath = '/workspace/sessions/s-1/transcript-0.md'
+      try {
+        renderWithProviders(<MessageInput sessionId="s-1" agentSlug="agent-1" />)
+        await userEvent.click(screen.getByTestId('voice-mode-button'))
+        const args: UseVoiceModeArgs = mockUseVoiceMode.mock.calls.at(-1)![0]
+        args.onSpeech!({ role: 'assistant', text: 'There are two choices.' })
+        let release!: () => void
+        mockSendMessage.mutateAsync.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve }))
+        await userEvent.click(screen.getByTestId('voice-mode-exit'))
+        await userEvent.type(screen.getByTestId('message-input'), 'The second{Enter}')
+        expect(mockSendMessage.mutateAsync).toHaveBeenCalledTimes(2)
+        await act(async () => release())
+        expect(mockSendMessage.mutateAsync).toHaveBeenLastCalledWith(expect.objectContaining({ content: 'The second' }))
       } finally { mockVoice.transcriptPath = undefined }
     })
 

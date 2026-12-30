@@ -28,6 +28,7 @@ import { userMusic } from '@renderer/lib/voice/shared/speech/user-music'
 import { readAloud } from '@renderer/lib/voice/services/read-aloud'
 import { clearVoiceModeRequest, isVoiceModeRequested, registerVoiceModeExit, setVoiceModeActive } from '@renderer/lib/voice-mode-handoff'
 import { VOICE_MODE_ENTERED_MESSAGE, VOICE_MODE_EXITED_MESSAGE, voiceModeEnteredMessage, voiceTranscriptNotice } from '@shared/lib/voice/voice-mode-messages'
+import { VoiceExitTranscript } from '@shared/lib/voice/voice-exit-transcript'
 import { voiceHistoryOf } from '@shared/lib/voice/voice-history-transport'
 import { UploadError } from '@renderer/components/ui/upload-error'
 import { AgentRuntimeErrorView } from '@shared/lib/agent-runtime-errors/agent-runtime-error-view'
@@ -136,7 +137,24 @@ export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessage
   const { isActive, slashCommands, isWaitingBackground: isWaitingOnTasks, backgroundTasks } = useMessageStream(sessionId, agentSlug, ['isActive', 'slashCommands', 'isWaitingBackground', 'backgroundTasks'])
   // The Stop dialog names what is running; the launching tool calls in the
   // transcript carry the names.
-  const { data: messages } = useMessages(sessionId, agentSlug)
+  const { data: messages, isPending: loadingMessages } = useMessages(sessionId, agentSlug)
+  // The next request must follow the exit notice. The POST can finish before
+  // the SDK writes it, so retain it for immediate voice re-entry until echoed.
+  const [pendingExit, setPendingExit] = useState<{
+    sessionId: string
+    agentSlug: string
+    content: string
+    sent: Promise<unknown>
+  } | null>(null)
+  const lastExit = useMemo(() => {
+    if (!pendingExit || pendingExit.sessionId !== sessionId || pendingExit.agentSlug !== agentSlug) return null
+    // The notice includes this activation's unique file path. It may have
+    // been merged with the next message under a different message id.
+    return messages?.some(m => m.type === 'user' && m.content.text.includes(pendingExit.content)) ? null : pendingExit
+  }, [pendingExit, sessionId, agentSlug, messages])
+  useEffect(() => {
+    if (pendingExit && !lastExit) setPendingExit(null)
+  }, [pendingExit, lastExit])
   // A wait is a background task to Stop: listed with them, stopped with them.
   const { data: session } = useSession(sessionId, agentSlug)
   const waits = useWaitedOnAgentCalls(messages, agentSlug, session?.waitingOn)
@@ -215,6 +233,7 @@ export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessage
       onMessageSent?.(content, localId, queued)
       let credentialSource: string | undefined
       try {
+        if (lastExit) await lastExit.sent
         const result = await sendMessage.mutateAsync({
           sessionId,
           agentSlug,
@@ -242,7 +261,7 @@ export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessage
         session_id: sessionId, credential_source: credentialSource ?? 'unknown',
         notify_only: silent,
       })
-    }, [createFirstTurn, onMessageSent, onMessageUuidAssigned, onMessageFailed, sendMessage, sessionId, agentSlug, track, composerOptions, isActive, isWaitingBackground]),
+    }, [createFirstTurn, onMessageSent, onMessageUuidAssigned, onMessageFailed, sendMessage, sessionId, agentSlug, track, composerOptions, isActive, isWaitingBackground, lastExit]),
     submitDisabled: isSending || isOffline || !isRuntimeReady || isViewOnly,
     keepMessageUntilComplete: !sessionId,
     draftKey,
@@ -436,17 +455,10 @@ export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessage
   // Its own mutation: the composer treats a pending send as "busy", and an
   // utterance spoken while the entry notice is still in flight must not be
   // dropped for it.
-  // A notice that fails (the session was deleted, the app is offline as
-  // the person leaves) is not worth a toast: the agent misses a hint.
-  const sendNotice = useSendMessage({ quiet: true })
-  const sendNoticeRef = useRef<(content: string) => void>(() => {})
-  sendNoticeRef.current = (content: string) => {
-    if (!sessionId) return
-    sendNotice.mutate(
-      { sessionId, agentSlug, content, shouldQuery: false },
-      { onError: (err) => console.warn('Voice-mode notice not delivered:', err) },
-    )
-  }
+  // On exit the session may already be gone. A failed notice must not
+  // block the next message or leave a stale transcript in the composer.
+  const { mutateAsync: sendNotice } = useSendMessage({ quiet: true })
+  const speech = useRef<VoiceExitTranscript | null>(null)
   const enterVoiceMode = useCallback(() => {
     // Audio output is unlocked inside the click, for the first reply to use.
     if (isDisabled) return
@@ -471,41 +483,52 @@ export function MessageInput({ sessionId, agentSlug, onSessionCreated, onMessage
   const exitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const trackRef = useRef(track)
   trackRef.current = track
-  // Leaving voice mode — by the exit button or by navigating away from the
-  // session — tells the agent. Deferred a tick so a development-mode
-  // remount does not send it for a mode that is still on.
+  // Capture the original session on entry, including when navigating away.
+  // A Strict Mode effect replay can only happen before any speech arrives.
   useEffect(() => {
-    if (!voiceModeOn) return
+    if (!voiceModeOn || !sessionId) return
     return () => {
-      const timer = setTimeout(() => {
-        sendNoticeRef.current(VOICE_MODE_EXITED_MESSAGE)
+      const content = speech.current?.notice() ?? VOICE_MODE_EXITED_MESSAGE
+      speech.current = null
+      const leave = () => {
+        const sent = sendNotice({ sessionId, agentSlug, content, shouldQuery: false })
+          .catch(err => {
+            setPendingExit(current => current?.content === content ? null : current)
+            console.warn('Voice-mode notice not delivered:', err)
+          })
+        if (content !== VOICE_MODE_EXITED_MESSAGE) setPendingExit({ sessionId, agentSlug, content, sent })
         trackRef.current('voice_mode_exited', { origin: openedByVoice ? 'home' : 'session' })
-      }, 0)
-      exitTimerRef.current = timer
+      }
+      if (content === VOICE_MODE_EXITED_MESSAGE) exitTimerRef.current = setTimeout(leave, 0)
+      else leave()
     }
-  }, [voiceModeOn, openedByVoice])
+  }, [voiceModeOn, openedByVoice, sessionId, agentSlug, sendNotice])
   useEffect(() => {
     if (!voiceModeOn || exitTimerRef.current === null) return
     clearTimeout(exitTimerRef.current)
     exitTimerRef.current = null
   }, [voiceModeOn])
   const { submitMessage } = composer
-  // Transport bound only; the host trims to the voice model's token budget.
-  const voiceHistory = useMemo(() => voiceHistoryOf(messages ?? []), [messages])
+  // Each engine takes one snapshot at startup. Wait for the first page of
+  // an existing session so a fast click can't start Live with empty history.
+  const voiceHistory = useMemo(() => voiceModeOn ? voiceHistoryOf(messages ?? [], lastExit?.content) : [], [voiceModeOn, messages, lastExit])
   const voice = useVoiceMode({
     sessionId,
     agentSlug,
-    active: voiceModeOn && !isViewOnly,
+    active: voiceModeOn && !isViewOnly && (openedByVoice || !loadingMessages),
     paused: suspended,
     inputRequests,
     send: (text) => {
       voiceSendRef.current = true
       return submitMessage(text).finally(() => { voiceSendRef.current = false })
     },
+    onSpeech: piece => speech.current?.append(piece),
     onStarted: async (path) => {
+      if (path) speech.current = new VoiceExitTranscript(path)
       const initial = initialVoiceNotice.current
       if (!initial || path) {
-        await sendNotice.mutateAsync({ sessionId: sessionId!, agentSlug,
+        if (lastExit) await lastExit.sent
+        await sendNotice({ sessionId: sessionId!, agentSlug,
           content: initial && path ? voiceTranscriptNotice(path) : voiceModeEnteredMessage(path), shouldQuery: false })
       }
       initialVoiceNotice.current = false

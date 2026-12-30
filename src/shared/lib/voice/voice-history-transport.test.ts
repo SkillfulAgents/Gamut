@@ -4,6 +4,8 @@ import { liveMappingSchema } from './live-types'
 import type { ApiMessageOrBoundary } from '../types/api'
 import { UserMessage } from '../user-message'
 import { boundVoiceHistoryTransport, voiceHistoryOf } from './voice-history-transport'
+import { VoiceExitTranscript } from './voice-exit-transcript'
+import { VOICE_MODE_ENTERED_MESSAGE, VOICE_MODE_EXITED_MESSAGE } from './voice-mode-messages'
 
 const role = (i: number): VoiceHistory[number]['role'] => (i % 2 ? 'assistant' : 'user')
 const chat = (count: number, text: string): VoiceHistory => Array.from({ length: count }, (_, i) => ({ role: role(i), content: `${i} ${text}` }))
@@ -73,6 +75,40 @@ describe('voiceHistoryOf', () => {
       { role: 'user', content: 'Continue please' },
       { role: 'assistant', content: 'Sure' },
     ])
+  })
+
+  it('restores just the dialogue from an exit between other sends merged into one SDK turn', () => {
+    const speech = new VoiceExitTranscript('/workspace/sessions/s1/transcript-0.md')
+    speech.append({ role: 'user', text: 'Remind me of the choices.' })
+    speech.append({ role: 'assistant', text: 'A train or a boat.' })
+    const sends = ['Earlier text', VOICE_MODE_ENTERED_MESSAGE, speech.notice(), 'Do the second one.']
+    const offsets = sends.slice(1).map((_, i) => sends.slice(0, i + 1).join('\n').length + 1)
+    expect(voiceHistoryOf([
+      message('user', sends.join('\n'), offsets),
+      message('assistant', 'Which date?'),
+      message('user', VOICE_MODE_EXITED_MESSAGE),
+    ])).toEqual([
+      { role: 'user', content: 'Earlier text' },
+      { role: 'user', content: 'Remind me of the choices.' },
+      { role: 'assistant', content: 'A train or a boat.' },
+      { role: 'user', content: 'Do the second one.' },
+      { role: 'assistant', content: 'Which date?' },
+    ])
+  })
+
+  it('bounds the expanded speech and prioritizes the latest call even before its exit is persisted', () => {
+    const first = new VoiceExitTranscript('/workspace/sessions/s1/transcript-0.md')
+    for (let i = 0; i < 180; i++) first.append({ role: role(i), text: `Turn ${i}` })
+    const last = new VoiceExitTranscript('/workspace/sessions/s1/transcript-1.md')
+    last.append({ role: 'user', text: 'One more question.' })
+    const history = voiceHistoryOf([message('user', first.notice())], last.notice())
+    expect(history).toHaveLength(VOICE_HISTORY_MAX_MESSAGES)
+    expect(history.slice(-2)).toEqual([
+      { role: role(179), content: 'Turn 179' },
+      { role: 'user', content: 'One more question.' },
+    ])
+    expect(voiceHistorySchema.safeParse(history).success).toBe(true)
+    expect(bytes(history)).toBeLessThanOrEqual(VOICE_HISTORY_MAX_BYTES)
   })
 
   it('gives the voice model what was said, without ids, emails or notes for the agent', () => {
