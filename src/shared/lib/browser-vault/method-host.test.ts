@@ -70,7 +70,14 @@ vi.mock('@shared/lib/agent-actor', () => ({
 const { addSignInMethod } = await import('./method-host')
 const { grantAccount, getOwnedAccount, readAccountFill, readAccountPasskeys, saveAccount, setSignInMethodRequest } = await import('./vault-service')
 const { totpCode } = await import('./totp')
-const { backgroundSettled } = await import('@shared/lib/background')
+const { taskManager } = await import('@shared/lib/background-work')
+const { recordPasskeyTask } = await import('./passkey-capture')
+type LocalTaskManager = import('@shared/lib/background-work/local-task-manager').LocalTaskManager
+
+/** The watch for a passkey ran to its end. Not `vi.waitFor`: it would move the faked clock. */
+async function watchEnded(): Promise<void> {
+  while ((taskManager() as LocalTaskManager).scheduled().length > 0) await new Promise((resolve) => setTimeout(resolve, 5))
+}
 
 let handle: TestDatabase
 let dataDir: string
@@ -98,6 +105,7 @@ beforeEach(async () => {
   container.created = []
   container.createdGate = null
   container.calls = []
+  taskManager().register(recordPasskeyTask)
   vi.useFakeTimers({ toFake: ['Date'] })
   // Ten seconds into a period: its code has twenty left.
   vi.setSystemTime(1_800_000_010_000)
@@ -266,7 +274,7 @@ describe('add_sign_in_method on the host: a passkey', () => {
 
     expect(resolution(result)).toEqual({ type: 'passkey_ready', site: 'github.com', username: 'octocat' })
     expect(sent('/browser/passkey/arm')).toEqual([{ sessionId: 's-1', mode: 'record', ttlMs: 1_800_000, keep: true }])
-    await backgroundSettled()
+    await watchEnded()
     expect((await getOwnedAccount(null, account.id))?.signInMethods).toEqual({
       passkeys: [{ credentialId: 'Y3JlZC0x', rpId: 'github.com', addedAt: Date.now(), name: null, userName: 'octocat' }],
     })
@@ -285,7 +293,7 @@ describe('add_sign_in_method on the host: a passkey', () => {
     container.origin = 'https://myaccount.google.com'
     container.created = [{ ...PASSKEY, rpId: 'myaccount.google.com' }, { ...PASSKEY, credentialId: 'Y3JlZC0y', rpId: 'google.com' }]
     expect(resolution(await call({ method: 'passkey', username: 'ada@gmail.com' }))).toEqual({ type: 'passkey_ready', site: 'accounts.google.com', username: 'ada@gmail.com' })
-    await backgroundSettled()
+    await watchEnded()
     expect(await readAccountPasskeys(account.id, 'accounts.google.com')).toEqual([{ ...PASSKEY, credentialId: 'Y3JlZC0y', rpId: 'google.com' }])
     expect((await getOwnedAccount(null, account.id))?.signInMethods.requested).toBeUndefined()
   })
@@ -300,8 +308,27 @@ describe('add_sign_in_method on the host: a passkey', () => {
     container.created = [PASSKEY]
     release()
     container.createdGate = null
-    await backgroundSettled()
+    await watchEnded()
     expect((await getOwnedAccount(null, account.id))?.signInMethods.passkeys).toHaveLength(1)
+  })
+
+  it('keeps a passkey for the account whose watch took it, when the tab was armed for another account meanwhile', async () => {
+    const first = await grantedAccount('octocat')
+    const second = await grantedAccount('hubot')
+    let release!: () => void
+    container.createdGate = new Promise((resolve) => { release = resolve })
+    expect(resolution(await call({ method: 'passkey', username: 'octocat' })).type).toBe('passkey_ready')
+    // The first account's watch is waiting on the page before the tab is armed for the second.
+    while (sent('/browser/passkey/created').length === 0) await new Promise((resolve) => setTimeout(resolve, 5))
+    expect(resolution(await call({ method: 'passkey', username: 'hubot' })).type).toBe('passkey_ready')
+    container.created = [PASSKEY]
+    release()
+    container.createdGate = null
+    await watchEnded()
+    expect((await getOwnedAccount(null, first.id))?.signInMethods.passkeys).toHaveLength(1)
+    expect((await getOwnedAccount(null, second.id))?.signInMethods.passkeys).toBeUndefined()
+    // The first account's watch took one and ended; the second account's watch then looked once.
+    expect(sent('/browser/passkey/created')).toHaveLength(2)
   })
 
   it('refuses without the user\'s request, and arms nothing', async () => {
