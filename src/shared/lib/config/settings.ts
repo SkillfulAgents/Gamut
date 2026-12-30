@@ -98,6 +98,7 @@ export interface ApiKeySettings {
   tavilyApiKey?: string
   firecrawlApiKey?: string
   keenableApiKey?: string
+  tinyfishApiKey?: string
   /** For the decision model only; `openaiApiKey` is OpenAI voice's. */
   openaiDecisionApiKey?: string
   typesafeApiKey?: string

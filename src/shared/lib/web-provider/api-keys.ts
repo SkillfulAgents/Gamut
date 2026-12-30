@@ -9,6 +9,7 @@ export const WEB_PROVIDER_KEYS = [
   { id: 'firecrawl', field: 'firecrawlApiKey', env: 'FIRECRAWL_API_KEY', requiresApiKey: false },
   { id: 'keenable', field: 'keenableApiKey', env: 'KEENABLE_API_KEY', requiresApiKey: false },
   { id: 'context', field: 'contextApiKey', env: 'CONTEXT_DEV_API_KEY', requiresApiKey: true },
+  { id: 'tinyfish', field: 'tinyfishApiKey', env: 'TINYFISH_API_KEY', requiresApiKey: true },
 ] as const satisfies readonly {
   id: WebProviderId
   field: keyof ApiKeySettings

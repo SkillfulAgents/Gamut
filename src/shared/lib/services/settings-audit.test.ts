@@ -97,6 +97,14 @@ describe('buildSettingsAuditDetails', () => {
     })
   })
 
+  it('records a TinyFish key change under Web Search and redacts the key', () => {
+    const updated = baseSettings()
+    updated.apiKeys = { tinyfishApiKey: 'test-key' }
+    expect(buildSettingsAuditDetails(baseSettings(), updated)).toEqual({
+      sections: ['Web Search'], changes: { 'apiKeys.tinyfishApiKey': 'set' },
+    })
+  })
+
   it('redacts custom env var values but keeps their names', () => {
     const current = baseSettings()
     current.customEnvVars = { MY_TOKEN: 'hunter2' }
