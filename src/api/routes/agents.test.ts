@@ -2912,6 +2912,17 @@ describe('ACL role management — PATCH /:id/access/:userId', () => {
 
   const PATCH_URL = '/api/agents/test-agent/access/target-user'
 
+  it('tracks a role change, and one the members service turned down', async () => {
+    expect((await patchJson(app, PATCH_URL, { role: 'viewer' })).status).toBe(200)
+    expect(trackServerEvent).toHaveBeenCalledWith('agent_access_role_changed', { role: 'viewer', agentSlug: 'test-agent' })
+
+    vi.mocked(trackServerEvent).mockClear()
+    mockChangeMemberRole.mockResolvedValue('last-owner')
+    expect((await patchJson(app, PATCH_URL, { role: 'viewer' })).status).toBe(400)
+    expect(trackServerEvent).toHaveBeenCalledTimes(1)
+    expect(trackServerEvent).toHaveBeenCalledWith('agent_access_change_failed', { action: 'role_change', reason: 'last_owner', agentSlug: 'test-agent' })
+  })
+
   // --------------------------------------------------------------------------
   // Input validation
   // --------------------------------------------------------------------------
@@ -2987,6 +2998,17 @@ describe('ACL role management — DELETE /:id/access/:userId', () => {
 
   const DELETE_URL = '/api/agents/test-agent/access/target-user'
 
+  it('tracks a revoke, and one the members service turned down', async () => {
+    expect((await deleteReq(app, DELETE_URL)).status).toBe(204)
+    expect(trackServerEvent).toHaveBeenCalledWith('agent_access_revoked', { self: false, agentSlug: 'test-agent' })
+
+    vi.mocked(trackServerEvent).mockClear()
+    mockRemoveMember.mockResolvedValue('not-a-member')
+    expect((await deleteReq(app, DELETE_URL)).status).toBe(404)
+    expect(trackServerEvent).toHaveBeenCalledTimes(1)
+    expect(trackServerEvent).toHaveBeenCalledWith('agent_access_change_failed', { action: 'revoke', reason: 'not_a_member', agentSlug: 'test-agent' })
+  })
+
   it('returns 404 when user has no ACL entry', async () => {
     mockRemoveMember.mockResolvedValue('not-a-member')
 
@@ -3030,6 +3052,17 @@ describe('ACL — POST /:id/leave', () => {
 
   const LEAVE_URL = '/api/agents/test-agent/leave'
 
+  it('tracks leaving, and a leave the members service turned down', async () => {
+    expect((await postJson(app, LEAVE_URL, {})).status).toBe(204)
+    expect(trackServerEvent).toHaveBeenCalledWith('agent_access_revoked', { self: true, agentSlug: 'test-agent' })
+
+    vi.mocked(trackServerEvent).mockClear()
+    mockRemoveMember.mockResolvedValue('last-owner')
+    expect((await postJson(app, LEAVE_URL, {})).status).toBe(400)
+    expect(trackServerEvent).toHaveBeenCalledTimes(1)
+    expect(trackServerEvent).toHaveBeenCalledWith('agent_access_change_failed', { action: 'leave', reason: 'last_owner', agentSlug: 'test-agent' })
+  })
+
   it('returns 400 when user is the only owner', async () => {
     mockRemoveMember.mockResolvedValue('last-owner')
 
@@ -3069,6 +3102,23 @@ describe('ACL — POST /:id/access (invite user)', () => {
   })
 
   const INVITE_URL = '/api/agents/test-agent/access'
+
+  it('tracks a grant, and one refused because the person already has access', async () => {
+    mockDbSelectFrom.mockReturnValueOnce({
+      where: vi.fn(() => ({ limit: vi.fn(() => Promise.resolve([])) })),
+    })
+    mockDbInsertValues.mockResolvedValueOnce(undefined)
+    expect((await postJson(app, INVITE_URL, { userId: 'user-1', role: 'viewer' })).status).toBe(201)
+    expect(trackServerEvent).toHaveBeenCalledWith('agent_access_granted', { role: 'viewer', via: 'user', agentSlug: 'test-agent' })
+
+    vi.mocked(trackServerEvent).mockClear()
+    mockDbSelectFrom.mockReturnValueOnce({
+      where: vi.fn(() => ({ limit: vi.fn(() => Promise.resolve([{ id: 'acl-1' }])) })),
+    })
+    expect((await postJson(app, INVITE_URL, { userId: 'user-1', role: 'viewer' })).status).toBe(409)
+    expect(trackServerEvent).toHaveBeenCalledTimes(1)
+    expect(trackServerEvent).toHaveBeenCalledWith('agent_access_change_failed', { action: 'grant', reason: 'already_member', agentSlug: 'test-agent' })
+  })
 
   it('returns 400 when userId is missing', async () => {
     const res = await postJson(app, INVITE_URL, { role: 'user' })
