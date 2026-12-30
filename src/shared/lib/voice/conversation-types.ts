@@ -14,7 +14,7 @@ export const voiceHistorySchema = z.array(z.object({
 })).max(VOICE_HISTORY_MAX_MESSAGES)
 export type VoiceHistory = z.infer<typeof voiceHistorySchema>
 
-/** Ephemeral spoken words, distinct from the agent's written responses. */
+/** Spoken words, distinct from the agent's written responses. */
 export interface VoiceTranscriptEntry {
   role: 'user' | 'assistant'
   text: string

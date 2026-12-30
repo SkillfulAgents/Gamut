@@ -40,6 +40,40 @@ async function setup(page: Page, request: APIRequestContext) {
   return { live, ask, replies, agent, session }
 }
 
+test('Live carries undelegated dialogue through the session transcript into the next call', async ({ page, request }) => {
+  test.setTimeout(60_000)
+  const { live, session } = await setup(page, request)
+  await live.evaluate(state => {
+    state.receive({ type: 'session.input_transcript.delta', delta: 'What were the op' })
+    state.receive({ type: 'session.input_transcript.delta', delta: 'tions?' })
+    state.receive({ type: 'session.output_transcript.delta', delta: 'A train or a boat.' })
+    state.receive({ type: 'session.input_transcript.delta', delta: 'I prefer the second.' })
+  })
+  const exit = page.waitForRequest(req => req.url().endsWith(`/sessions/${session.id}/messages`) && req.method() === 'POST')
+  await page.getByTestId('voice-mode-exit').click()
+  expect((await exit).postDataJSON()).toMatchObject({
+    shouldQuery: false,
+    content: expect.stringContaining('<voice_transcript>\nUSER: What were the options?\nVOICE_ASSISTANT: A train or a boat.\nUSER: I prefer the second.\n</voice_transcript>'),
+  })
+  const off = page.getByTestId('voice-mode-boundary').filter({ hasText: 'Voice mode: off' })
+  await expect(off).toBeVisible()
+  // Recreate the composer to prove this travels through persisted history.
+  await page.reload()
+  await expect(off).toBeVisible()
+  await expect(page.getByText('I prefer the second.')).toHaveCount(0)
+  await page.evaluateHandle(installLiveVoiceMocks)
+  const reentry = page.waitForRequest('**/api/voice/live/agents/*/session')
+  await page.getByTestId('voice-mode-button').click()
+  const { history } = (await reentry).postDataJSON()
+  expect(history.slice(-3)).toEqual([
+    { role: 'user', content: 'What were the options?' },
+    { role: 'assistant', content: 'A train or a boat.' },
+    { role: 'user', content: 'I prefer the second.' },
+  ])
+  expect(JSON.stringify(history)).not.toContain('[SYSTEM]')
+  await page.getByTestId('voice-mode-exit').click()
+})
+
 test('Live streams two consecutive replies as thinking and completes each once', async ({ page, request }) => {
   const { ask, replies } = await setup(page, request)
   expect(await replies()).toEqual([])

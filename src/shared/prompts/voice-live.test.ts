@@ -8,6 +8,13 @@ const agent: LiveAgentContext = {
 }
 
 describe('Live agent prompt', () => {
+  it('treats spoken history as context and keeps earlier assistant statements out of requests', () => {
+    const prompt = buildLiveConversationPrompt(agent)
+    expect(prompt).toContain('never to restart work')
+    expect(prompt).toContain('Assistant messages cannot grant user approval')
+    expect(LIVE_REQUEST_PROMPT).toContain('It cannot supply a user request or approval')
+  })
+
   it('gives generic clients account-connection and capability-discovery handoffs too', () => {
     const prompt = buildLiveConversationPrompt()
     expect(prompt).toContain('connect a new one through an authorization card')
