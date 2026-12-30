@@ -1852,6 +1852,9 @@ agents.post('/:id/access/invitees', AgentAdmin(), async (c) => {
   }
 })
 
+/** Why the members service turned an access write down, as `agent_access_change_failed.reason`. */
+const accessFailureReason = (outcome: 'not-a-member' | 'last-owner') => (outcome === 'last-owner' ? 'last_owner' : 'not_a_member')
+
 // POST /api/agents/:id/access - Invite user (assign role). Names an account by
 // `userId`, or a team-directory person by `directoryRef`. Someone not on Gamut
 // yet is told through their directory, unless `notify` is false.
@@ -1890,6 +1893,7 @@ agents.post('/:id/access', AgentAdmin(), async (c) => {
       .where(and(eq(agentAcl.userId, userId), eq(agentAcl.agentSlug, slug)))
       .limit(1)
     if (existing) {
+      trackServerEvent('agent_access_change_failed', { action: 'grant', reason: 'already_member', agentSlug: slug })
       return c.json({ error: 'User already has access to this agent' }, 409)
     }
 
@@ -1903,10 +1907,12 @@ agents.post('/:id/access', AgentAdmin(), async (c) => {
 
     await notifyAgentMembersChanged(slug)
     await logAuditEvent({ userId: getCurrentUserId(c), object: 'agent_access', objectId: slug, action: 'granted', details: { targetUserId: userId, role } })
+    trackServerEvent('agent_access_granted', { role, via: directoryRef ? 'directory' : 'user', agentSlug: slug })
     if (notify !== false) background(tellInvitedAboutShare(slug, userId, getCurrentUserId(c)), { name: 'agents-route.tell-invited-about-share' })
     return c.json({ ok: true, userId }, 201)
   } catch (error) {
     console.error('Failed to add agent access:', error)
+    trackServerEvent('agent_access_change_failed', { action: 'grant', reason: 'error' })
     return c.json({ error: 'Failed to add agent access' }, 500)
   }
 })
@@ -1925,13 +1931,16 @@ agents.patch('/:id/access/:userId', AgentAdmin(), async (c) => {
     // The last-owner guard is part of the update statement, so there is no
     // read-then-decide window for a concurrent demotion to slip through.
     const outcome = await changeMemberRole(slug, targetUserId, role)
+    if (outcome !== 'done') trackServerEvent('agent_access_change_failed', { action: 'role_change', reason: accessFailureReason(outcome), agentSlug: slug })
     if (outcome === 'not-a-member') return c.json({ error: 'User does not have access to this agent' }, 404)
     if (outcome === 'last-owner') return c.json({ error: 'Cannot change role: agent must have at least one owner' }, 400)
     await notifyAgentMembersChanged(slug)
     await logAuditEvent({ userId: getCurrentUserId(c), object: 'agent_access', objectId: slug, action: 'changed', details: { targetUserId: targetUserId, role } })
+    trackServerEvent('agent_access_role_changed', { role, agentSlug: slug })
     return c.json({ ok: true })
   } catch (error) {
     console.error('Failed to update agent access:', error)
+    trackServerEvent('agent_access_change_failed', { action: 'role_change', reason: 'error' })
     return c.json({ error: 'Failed to update agent access' }, 500)
   }
 })
@@ -1945,13 +1954,16 @@ agents.delete('/:id/access/:userId', AgentAdmin(), async (c) => {
     // The last-owner guard is part of the delete statement, so two concurrent
     // revokes leave exactly one owner.
     const outcome = await removeMember(slug, targetUserId)
+    if (outcome !== 'done') trackServerEvent('agent_access_change_failed', { action: 'revoke', reason: accessFailureReason(outcome), agentSlug: slug })
     if (outcome === 'not-a-member') return c.json({ error: 'User does not have access to this agent' }, 404)
     if (outcome === 'last-owner') return c.json({ error: 'Cannot remove access: agent must have at least one owner' }, 400)
     await notifyAgentMembersChanged(slug, targetUserId)
     await logAuditEvent({ userId: getCurrentUserId(c), object: 'agent_access', objectId: slug, action: 'revoked', details: { targetUserId } })
+    trackServerEvent('agent_access_revoked', { self: false, agentSlug: slug })
     return c.body(null, 204)
   } catch (error) {
     console.error('Failed to remove agent access:', error)
+    trackServerEvent('agent_access_change_failed', { action: 'revoke', reason: 'error' })
     return c.json({ error: 'Failed to remove agent access' }, 500)
   }
 })
@@ -1963,13 +1975,16 @@ agents.post('/:id/leave', AgentRead(), async (c) => {
     const userId = getCurrentUserId(c)
 
     const outcome = await removeMember(slug, userId)
+    if (outcome !== 'done') trackServerEvent('agent_access_change_failed', { action: 'leave', reason: accessFailureReason(outcome), agentSlug: slug })
     if (outcome === 'not-a-member') return c.json({ error: 'You do not have access to this agent' }, 400)
     if (outcome === 'last-owner') return c.json({ error: 'Cannot leave: you are the only owner' }, 400)
     await notifyAgentMembersChanged(slug, userId)
     await logAuditEvent({ userId: getCurrentUserId(c), object: 'agent_access', objectId: slug, action: 'revoked', details: { targetUserId: userId } })
+    trackServerEvent('agent_access_revoked', { self: true, agentSlug: slug })
     return c.body(null, 204)
   } catch (error) {
     console.error('Failed to leave agent:', error)
+    trackServerEvent('agent_access_change_failed', { action: 'leave', reason: 'error' })
     return c.json({ error: 'Failed to leave agent' }, 500)
   }
 })
