@@ -634,6 +634,75 @@ describe('atomic single invoke policy endpoints', () => {
   })
 })
 
+describe('/api/agents/:id/inbound-x-agent-policies (who can call this agent)', () => {
+  const json = { 'Content-Type': 'application/json' }
+  const patch = (decision: string, callerSlug = CALLER, operation = 'invoke') =>
+    app.request(`/api/agents/${TARGET_A}/inbound-x-agent-policies`, { method: 'PATCH', headers: json, body: JSON.stringify({ callerSlug, operation, decision }) })
+  const stored = async (callerSlug = CALLER) => (await getPolicy(callerSlug, 'invoke', TARGET_A))?.decision ?? null
+
+  /** user-1 holds `targetRole` on the target and `callerRole` on the caller (none when null). */
+  async function seed(targetRole: 'owner' | 'user' | 'viewer', callerRole: 'user' | 'viewer' | null) {
+    authModeEnabled = true
+    currentUserId = 'user-1'
+    await testDb.insert(schema.user).values([{ id: 'user-1', name: 'U', email: 'u@t', emailVerified: false }])
+    await testDb.insert(schema.agentAcl).values({ id: 'acl-t', userId: 'user-1', agentSlug: TARGET_A, role: targetRole, createdAt: new Date() })
+    if (callerRole) await testDb.insert(schema.agentAcl).values({ id: 'acl-c', userId: 'user-1', agentSlug: CALLER, role: callerRole, createdAt: new Date() })
+  }
+
+  it('lists each caller with what a call gets today', async () => {
+    await seed('owner', 'viewer')
+    await setPolicy(CALLER, 'invoke', TARGET_A, 'allow')
+    const res = await app.request(`/api/agents/${TARGET_A}/inbound-x-agent-policies`)
+    expect(res.status).toBe(200)
+    const { callers } = await res.json() as { callers: Array<{ slug: string; canAccess: boolean; invoke: { effective: string }; read: { effective: string } }> }
+    // TARGET_B is not open to user-1 and has neither a row here nor an owner with a role here.
+    expect(callers.map((c) => [c.slug, c.canAccess, c.invoke.effective, c.read.effective])).toEqual([[CALLER, true, 'allow', 'no-access']])
+  })
+
+  it('lets a User of this agent alone narrow a caller: Block, Review, or removing its allow', async () => {
+    await seed('user', 'viewer')
+    await setPolicy(CALLER, 'invoke', TARGET_A, 'allow')
+    expect((await patch('default')).status).toBe(200)
+    expect(await stored()).toBeNull()
+    expect((await patch('block')).status).toBe(200)
+    expect(await stored()).toBe('block')
+    expect((await patch('review')).status).toBe(200)
+    expect(await stored()).toBe('review')
+  })
+
+  it('needs a User role on the caller too to let it in further', async () => {
+    await seed('user', 'viewer')
+    const refused = { error: 'Only a User or Owner of both agents can let this agent in further.' }
+    let res = await patch('allow')
+    expect({ status: res.status, body: await res.json() }).toEqual({ status: 403, body: refused })
+    await setPolicy(CALLER, 'invoke', TARGET_A, 'block')
+    res = await patch('default')
+    expect({ status: res.status, body: await res.json() }).toEqual({ status: 403, body: refused })
+    expect(await stored()).toBe('block')
+
+    await testDb.update(schema.agentAcl).set({ role: 'user' }).where(eq(schema.agentAcl.id, 'acl-c'))
+    expect((await patch('default')).status).toBe(200)
+    expect((await patch('allow')).status).toBe(200)
+    expect(await stored()).toBe('allow')
+  })
+
+  it('lets this agent cut off a caller it cannot open, once that caller is allowed in by name', async () => {
+    await seed('user', null)
+    expect((await patch('block')).status).toBe(404)
+    await setPolicy(CALLER, 'invoke', TARGET_A, 'allow')
+    expect((await patch('default')).status).toBe(200)
+    expect(await stored()).toBeNull()
+  })
+
+  it('refuses a viewer of this agent and answers 404 for an agent that does not exist', async () => {
+    await seed('viewer', 'user')
+    expect((await patch('block')).status).toBe(403)
+    await testDb.update(schema.agentAcl).set({ role: 'user' }).where(eq(schema.agentAcl.id, 'acl-t'))
+    expect((await patch('block', 'ghost')).status).toBe(404)
+    expect((await patch('block', TARGET_A)).status).toBe(400)
+  })
+})
+
 describe('"Always allow" never overwrites a Block', () => {
   const always = (operation: 'read' | 'invoke', targetSlug: string | null) =>
     app.request(`/api/agents/${CALLER}/proxy-review/review-1/always`, {

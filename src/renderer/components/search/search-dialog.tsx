@@ -380,14 +380,14 @@ function SearchPalette({
 }
 
 /** An agent row's second line, with the age in its compact form: "Last active 4m ago". */
-function lastActive(date: ApiAgent['lastActivityAt']): string {
+export function lastActive(date: ApiAgent['lastActivityAt']): string {
   const ago = compactAgo(date)
   if (!ago) return 'Never active'
   return ago === 'now' ? 'Last active just now' : `Last active ${ago} ago`
 }
 
 /** A labelled run of rows. Nothing is drawn for a section with no rows, label included. */
-function ResultSection({ label, count, children }: { label: string; count: number; children: React.ReactNode }) {
+export function ResultSection({ label, count, children }: { label: string; count: number; children: React.ReactNode }) {
   if (count === 0) return null
   return (
     // Space above a section sets it apart from the one before; the first needs
@@ -407,7 +407,7 @@ function ResultSection({ label, count, children }: { label: string; count: numbe
  * dashboard (`owned`) belongs to an agent, so its second line names that agent
  * behind a small avatar, and the row itself has none.
  */
-function ResultRow({
+export function ResultRow({
   index,
   active,
   agent,

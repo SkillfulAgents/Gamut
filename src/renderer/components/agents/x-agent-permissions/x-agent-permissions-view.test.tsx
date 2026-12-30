@@ -348,4 +348,25 @@ describe('XAgentPermissionsView', () => {
       params: { slug: 'caller' },
     })
   })
+
+  it('opens on the agents this one can call, with the agents that can call it a tab away', async () => {
+    const outbound = mocks.apiFetch.getMockImplementation()!
+    mocks.apiFetch.mockImplementation(async (url: string, init?: RequestInit) =>
+      url === '/api/agents/caller/inbound-x-agent-policies'
+        ? jsonResponse({ callers: [{
+          slug: 'helper', displaySlug: 'helper', name: 'Helper', avatar: null, canAccess: true,
+          read: { decision: 'default', inherited: 'review', effective: 'review', inheritedEffective: 'review' },
+          invoke: { decision: 'allow', inherited: 'review', effective: 'allow', inheritedEffective: 'review' },
+        }] })
+        : outbound(url, init))
+    renderView()
+
+    expect(await screen.findByTestId('x-agent-connect-switch-target')).toBeInTheDocument()
+    expect(screen.getByTestId('x-agent-tab-outbound')).toHaveAttribute('data-state', 'active')
+    expect(mocks.apiFetch).not.toHaveBeenCalledWith('/api/agents/caller/inbound-x-agent-policies')
+
+    fireEvent.mouseDown(screen.getByTestId('x-agent-tab-inbound'), { button: 0 })
+    expect(await screen.findByTestId('inbound-connect-switch-helper')).toHaveAttribute('aria-checked', 'true')
+    expect(screen.queryByTestId('x-agent-connect-switch-target')).toBeNull()
+  })
 })
