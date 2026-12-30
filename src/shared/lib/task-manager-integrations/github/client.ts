@@ -9,7 +9,9 @@ const API = 'https://api.github.com'
 export class GitHubApiError extends Error {
   constructor(readonly status: number) { super(`GitHub request failed (${status})`); this.name = 'GitHubApiError' }
 }
-export function githubAppJwt(app: NonNullable<GitHubConfig['app']>): string {
+/** The App fields a JWT needs, so an App outside an agent integration can mint too. */
+export type GitHubAppCredentials = Pick<NonNullable<GitHubConfig['app']>, 'id' | 'privateKey'>
+export function githubAppJwt(app: GitHubAppCredentials): string {
   const now = Math.floor(Date.now() / 1000)
   const unsigned = `${Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url')}.${Buffer.from(JSON.stringify({ iat: now - 60, exp: now + 540, iss: app.id })).toString('base64url')}`
   return `${unsigned}.${sign('RSA-SHA256', Buffer.from(unsigned), app.privateKey).toString('base64url')}`
@@ -28,7 +30,14 @@ export async function githubRequest<T>(path: string, schema: z.ZodType<T>, token
   return schema.parse(await response.json())
 }
 
-interface Token { value: string; expiresAt: number; version?: string }
+export interface InstallationToken { value: string; expiresAt: number }
+/** Mints a short-lived token for one GitHub App installation. It keeps no cache and takes no claim: callers own both. */
+export async function mintInstallationToken(app: GitHubAppCredentials, installationId: number, signal?: AbortSignal): Promise<InstallationToken> {
+  const result = await githubRequest(`/app/installations/${installationId}/access_tokens`, githubTokenSchema, githubAppJwt(app), {}, signal)
+  return { value: result.token, expiresAt: Date.parse(result.expires_at) }
+}
+
+interface Token extends InstallationToken { version?: string }
 // Process-local: each process mints and caches its own installation token.
 const tokens = new Map<string, Token>()
 // Same-process callers share one mint instead of each asking AppState.
@@ -47,7 +56,7 @@ const mintClaims = defineLease({ name: 'claim:github-token', ttlMs: 30_000 })
 const MINT_WAIT_MS = mintClaims.ttlMs + REQUEST_TIMEOUT_MS
 const REFRESH_BEFORE_EXPIRY_MS = 60_000
 
-async function mintInstallationToken(integrationId: string, config: GitHubConfig, installationId: number, app: NonNullable<GitHubConfig['app']>): Promise<Token> {
+async function mintForAuthorization(integrationId: string, config: GitHubConfig, installationId: number, app: GitHubAppCredentials): Promise<Token> {
   const claim = mintClaims.key(integrationId, config.authorizationVersion ?? 'unversioned')
   // Waits out another process's mint, then mints this process's own token.
   const turn = await mintClaims.acquireWhenFree(claim, { timeoutMs: MINT_WAIT_MS })
@@ -56,8 +65,8 @@ async function mintInstallationToken(integrationId: string, config: GitHubConfig
     // Held for the request's whole timeout, by this process's clock, with
     // nothing awaited before the send: the mint cannot outlive the claim.
     await holding.confirm({ minRemainingMs: REQUEST_TIMEOUT_MS })
-    const result = await githubRequest(`/app/installations/${installationId}/access_tokens`, githubTokenSchema, githubAppJwt(app), {}, holding.signal)
-    return { value: result.token, expiresAt: Date.parse(result.expires_at), version: config.authorizationVersion }
+    const token = await mintInstallationToken(app, installationId, holding.signal)
+    return { ...token, version: config.authorizationVersion }
   })
 }
 
@@ -73,7 +82,7 @@ export class GitHubClient {
       const key = `${row.id}:${config.authorizationVersion}`
       let request = refreshing.get(key)
       if (!request) {
-        request = mintInstallationToken(row.id, config, config.installation.id, config.app)
+        request = mintForAuthorization(row.id, config, config.installation.id, config.app)
           .catch(async (error: unknown) => {
             if (error instanceof GitHubApiError && [401, 404].includes(error.status)) await revokeGitHubAuthorization(row.id, config.authorizationVersion)
             throw error
