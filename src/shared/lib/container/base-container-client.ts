@@ -51,6 +51,7 @@ import { rewriteLoopbackForContainer } from '../llm-provider/container-url'
 import { runsInAppSandbox } from '../facts/capabilities'
 import { getServerFacts } from '../facts/server-facts'
 import { contextBreakdownResponseSchema, type RuntimeContext } from './context-breakdown-schema'
+import { resourceUsageSchema, type ResourceUsage } from './resource-usage-schema'
 import { dockerStoppedInspectSchema } from './container-stop-schema'
 import { containerSessionOwner, type ContainerSessionOwner } from './agent-sessions-access'
 import { buildResourceLevels, deploymentCatalog, resolveResourceLevel, type ResourceLevel, type ResourceLevelsResponse, type RuntimeCapacity } from './resource-levels'
@@ -1878,6 +1879,13 @@ export abstract class BaseContainerClient extends EventEmitter implements Contai
     if (response.status === 404) return { breakdown: null }
     if (!response.ok) throw new Error(`Context breakdown returned HTTP ${response.status}`)
     return contextBreakdownResponseSchema.parse(await response.json())
+  }
+
+  async getResourceUsage(): Promise<ResourceUsage | null> {
+    const response = await this.fetch('/resource-usage', { method: 'GET' })
+    if (response.status === 404) return null
+    if (!response.ok) throw new Error(`Resource usage returned HTTP ${response.status}`)
+    return resourceUsageSchema.parse(await response.json())
   }
 
   async forkSession(sessionId: string): Promise<{ id: string } | null> {

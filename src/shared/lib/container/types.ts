@@ -3,6 +3,7 @@ import type { ContainerVolume } from '@shared/lib/types/mount'
 import type { SessionMetadata } from '@shared/lib/types/agent'
 import type { ObserveUnexpectedDeathInput, RuntimeFatalKind, UnexpectedDeathPlan } from './runtime-death'
 import type { RuntimeContext } from './context-breakdown-schema'
+import type { ResourceUsage } from './resource-usage-schema'
 import type { AppSettings } from '@shared/lib/config/settings'
 import type { ContainerSessionOwner } from './agent-sessions-access'
 import type { MessageSender, SessionContext as MessageContext } from '../../../../agent-container/src/session-context'
@@ -376,6 +377,9 @@ export interface ContainerClient {
   // The session's full context breakdown. null = the session is not live, or a
   // container build that predates the endpoint.
   getContextBreakdown(sessionId: string): Promise<RuntimeContext>
+  // Memory in use and what each session, dashboard and the browser holds.
+  // null = a container build that predates the endpoint.
+  getResourceUsage(): Promise<ResourceUsage | null>
 
   // Default settles (today's session_error). Overrides must be safe on a live runtime (queued re-run).
   onFatalResult(kind: RuntimeFatalKind): 'settle' | 'defer_for_recovery'

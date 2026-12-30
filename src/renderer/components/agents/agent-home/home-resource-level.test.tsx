@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   mutate: vi.fn(),
   pending: false,
   canAdminAgent: vi.fn(),
+  status: 'stopped',
+  restart: vi.fn(),
 }))
 
 vi.mock('@renderer/hooks/use-agent-resource-level', () => ({
@@ -17,6 +19,11 @@ vi.mock('@renderer/hooks/use-agent-resource-level', () => ({
 
 vi.mock('@renderer/context/user-context', () => ({
   useUser: () => ({ canAdminAgent: mocks.canAdminAgent }),
+}))
+
+vi.mock('@renderer/hooks/use-agents', () => ({ useAgent: () => ({ data: { status: mocks.status } }) }))
+vi.mock('@renderer/hooks/use-mounts', () => ({
+  useRestartAgent: () => ({ mutate: mocks.restart, isPending: false, isError: false }),
 }))
 
 // Radix popovers portal their content and need pointer plumbing jsdom lacks;
@@ -38,6 +45,7 @@ const levels = [
 beforeEach(() => {
   vi.clearAllMocks()
   mocks.pending = false
+  mocks.status = 'stopped'
   mocks.canAdminAgent.mockReturnValue(true)
   mocks.useLevel.mockReturnValue({ data: { levelId: 'default', levels } })
 })
@@ -139,5 +147,16 @@ describe('HomeResourceLevel', () => {
 
     expect(screen.queryByTestId('home-resource-level-card')).not.toBeInTheDocument()
     expect(mocks.useLevel).toHaveBeenCalledWith('sales', false)
+  })
+
+  it('restarts a running agent from the menu, and offers no restart while it is stopped', async () => {
+    render(<HomeResourceLevel agentSlug="sales-agent" />)
+    expect(screen.queryByTestId('home-resource-level-restart')).toBeNull()
+
+    cleanup()
+    mocks.status = 'running'
+    render(<HomeResourceLevel agentSlug="sales-agent" />)
+    await userEvent.click(screen.getByTestId('home-resource-level-restart'))
+    expect(mocks.restart).toHaveBeenCalledWith('sales-agent')
   })
 })

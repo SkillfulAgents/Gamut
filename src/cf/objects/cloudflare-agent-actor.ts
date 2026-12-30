@@ -192,6 +192,7 @@ export class CloudflareAgentActor implements AgentActor {
     holdsDrives: this.rpc('container.holdsDrives'),
     noteDriveHealth: this.rpc('container.noteDriveHealth'),
     info: this.rpc('container.info'),
+    resourceUsage: this.rpc('container.resourceUsage'),
     syncConnectionEnvironment: this.rpc('container.syncConnectionEnvironment'),
     fetch: this.rpc('container.fetch'),
     webSocketTarget: this.rpc('container.webSocketTarget'),

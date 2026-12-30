@@ -28,6 +28,7 @@ import { resolveCdpIp } from './cdp-host';
 import { startScreenshotJanitor } from './screenshot-janitor';
 import { dashboardManager, getDashboardBasePath } from './dashboard-manager';
 import { widgetManager } from './widget-manager';
+import { readResourceUsage } from './resource-usage';
 import { registerRenderRoute } from './render-route';
 import {
   dashboardHttpForwardHeaders,
@@ -380,6 +381,19 @@ app.post('/sessions/:id/tasks/:taskId/stop', async (c) => {
   } catch (error: any) {
     console.error(`Error stopping task :`, error);
     return c.json({ error: error.message || 'Failed to stop task' }, 500);
+  }
+});
+
+// Memory in use, its limit, and how much each session, dashboard and the browser holds.
+app.get('/resource-usage', async (c) => {
+  try {
+    return c.json(await readResourceUsage({
+      sessionTags: sessionManager.resourceTags(),
+      dashboardRoots: dashboardManager.processRoots(),
+    }));
+  } catch (error) {
+    console.error('Error reading resource usage:', error);
+    return c.json({ error: 'Failed to read resource usage' }, 500);
   }
 });
 

@@ -31,6 +31,7 @@ import { withUserReason } from '../proxy/user-reason'
 import { db } from '../db'
 import { connectedAccounts } from '../db/schema'
 import type { RuntimeContext } from './context-breakdown-schema'
+import type { ResourceUsage } from './resource-usage-schema'
 import { background } from '../background'
 
 export const MOCK_ACCOUNT_ID = 'mock-account-id'
@@ -3803,6 +3804,19 @@ West</textarea></label>
       memoryLimitBytes: 2 * 1024 * 1024 * 1024, // 2 GiB
       memoryPercent: 12.5,
       cpuPercent: 5.0,
+    }
+  }
+
+  /** 256 MiB of 2 GiB, as getStats reports: 96 MiB for each session the mock knows, then the browser. */
+  async getResourceUsage(): Promise<ResourceUsage | null> {
+    if (!this.running) return null
+    const sessionBytes = 96 * 1024 * 1024
+    return {
+      usedBytes: 256 * 1024 * 1024,
+      limitBytes: 2 * 1024 * 1024 * 1024,
+      sessions: [...this.sessions.keys()].map((sessionId) => ({ sessionId, memoryBytes: sessionBytes })),
+      dashboards: [],
+      browserBytes: 32 * 1024 * 1024,
     }
   }
 

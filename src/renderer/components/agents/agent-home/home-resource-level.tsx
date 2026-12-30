@@ -1,10 +1,12 @@
-import { Check } from 'lucide-react'
+import { Check, RefreshCw } from 'lucide-react'
 import { PickerTrigger } from '@renderer/components/ui/picker-trigger'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import { Separator } from '@renderer/components/ui/separator'
 import { cn } from '@shared/lib/utils/cn'
 import { useUser } from '@renderer/context/user-context'
 import { useAgentResourceLevel, useUpdateAgentResourceLevel } from '@renderer/hooks/use-agent-resource-level'
+import { useAgent } from '@renderer/hooks/use-agents'
+import { useRestartAgent } from '@renderer/hooks/use-mounts'
 import type { ResourceLevel } from '@shared/lib/container/resource-levels'
 import { formatResourceSize } from '@renderer/lib/format-resource-level'
 import { useHomeCardLook } from './home-collapsible'
@@ -34,6 +36,8 @@ export function HomeResourceLevel({ agentSlug }: { agentSlug: string }) {
   const isOwner = canAdminAgent(agentSlug)
   const { data } = useAgentResourceLevel(agentSlug, isOwner)
   const update = useUpdateAgentResourceLevel(agentSlug)
+  const { data: agent } = useAgent(agentSlug)
+  const restart = useRestartAgent()
   if (!isOwner || !data || data.levels.length < 2) return null
 
   const defaultLevel = data.levels[0]
@@ -99,7 +103,24 @@ export function HomeResourceLevel({ agentSlug }: { agentSlug: string }) {
             })}
           </div>
           <Separator className="my-2 bg-border/50" />
-          <p className="px-2 py-1 text-xs text-muted-foreground">Applies when the agent next starts.</p>
+          <div className="flex items-center gap-2 px-2 py-1">
+            <p className="flex-1 text-xs text-muted-foreground">Applies when the agent next starts.</p>
+            {agent?.status === 'running' && (
+              <button
+                type="button"
+                onClick={() => restart.mutate(agentSlug)}
+                disabled={restart.isPending}
+                data-testid={`${TEST_ID}-restart`}
+                className="flex shrink-0 items-center gap-1 rounded-item px-1.5 py-0.5 text-xs text-foreground hover:bg-accent disabled:opacity-50"
+              >
+                <RefreshCw className={cn('h-3 w-3', restart.isPending && 'animate-spin')} aria-hidden="true" />
+                {restart.isPending ? 'Restarting…' : 'Restart agent'}
+              </button>
+            )}
+          </div>
+          {restart.isError && (
+            <p className="px-2 py-1 text-xs text-destructive" role="alert">{restart.error.message}</p>
+          )}
         </PopoverContent>
       </Popover>
     </div>

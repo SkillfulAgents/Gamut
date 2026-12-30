@@ -791,6 +791,17 @@ class DashboardManager {
     }, 1000)
   }
 
+  /** The pid of each dashboard's server and of a rebuild in flight → the dashboard's slug. */
+  processRoots(): Map<number, string> {
+    const roots = new Map<number, string>()
+    for (const info of this.dashboards.values()) {
+      for (const child of [info.process, info.rebuild]) {
+        if (child?.pid !== undefined) roots.set(child.pid, info.slug)
+      }
+    }
+    return roots
+  }
+
   listDashboards(): Array<{
     slug: string
     name: string

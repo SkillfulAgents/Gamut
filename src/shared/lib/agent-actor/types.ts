@@ -81,6 +81,8 @@ import type { ComputerUseRun, HostRunOutcome, ScriptRun } from './host-runs'
 import type { WidgetRefreshOutcome, WidgetRefreshRequest } from '@shared/lib/widgets/agent-widget-refreshes'
 import type { McpProxySession } from '@shared/lib/mcp/agent-mcp-sessions'
 import type { SessionContext } from '@shared/lib/container/context-breakdown-schema'
+import type { ResourceUsage } from '@shared/lib/container/resource-usage-schema'
+import type { ActiveBackgroundTaskSnapshot } from './live/background-tasks'
 import type { VolumeUploadOutcome } from '@shared/lib/volumes/volume-upload-guard'
 import type { PersonColor } from '@shared/lib/person-color'
 
@@ -333,6 +335,8 @@ export interface ContainerOps {
   noteDriveHealth(driveId: string, reason: NotMountedReason | null): Promise<boolean>
   /** `client.getInfo` — queries the runtime; prefer `status()` unless freshness matters. */
   info(): Promise<ContainerInfo>
+  /** `client.getResourceUsage` — null while the container is not running or predates the endpoint. */
+  resourceUsage(): Promise<ResourceUsage | null>
   /**
    * `syncAgentConnectionEnvironment` (connection-runtime-sync) — push one
    * projection to a running container. True when it was applied or when the
@@ -601,6 +605,8 @@ export interface SessionLiveState {
   openRequests: PendingUserInputRequest[]
   /** What `recordRuntime` last recorded for it. */
   runtime: SessionModelRuntime | null
+  /** Its background tasks still running (`LiveSessions.backgroundTasks`). */
+  backgroundTasks: ActiveBackgroundTaskSnapshot[]
 }
 
 /** A tool call the transcript shows with no result (`sessions.reconcileTranscript`). */
