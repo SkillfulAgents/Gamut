@@ -1,4 +1,5 @@
 import fs from 'fs'
+import os from 'os'
 import path from 'path'
 import { LocalFileOps, errnoCode, fromFsError } from '@shared/lib/agent-actor/local-file-ops'
 import { WorkspaceFileError } from '@shared/lib/agent-actor/workspace-path'
@@ -33,12 +34,17 @@ type Running = { folder: string; move: boolean; done: Promise<unknown> }
 const running = new Set<Running>()
 
 async function gated<T>(folder: string, move: boolean, op: () => Promise<T>): Promise<T> {
+  const lane = lanes.get(folder) ?? { admitted: 0, running: 0, waiting: [] }
+  // Counted before the wait for a move, so operations queued behind a move are bounded too.
+  if (lane.admitted >= RUNNING_PER_VOLUME + WAITING_PER_VOLUME) throw new VolumeError('The folder is busy', 503, 5)
+  lane.admitted++
+  lanes.set(folder, lane)
   const before = [...running]
     .filter((r) => (move || r.move) && (isPathWithinDir(r.folder, folder) || isPathWithinDir(folder, r.folder)))
     .map((r) => r.done)
   const done = (async () => {
     await Promise.allSettled(before)
-    return op()
+    return limited(lane, op)
   })()
   const entry = { folder, move, done }
   running.add(entry)
@@ -46,7 +52,67 @@ async function gated<T>(folder: string, move: boolean, op: () => Promise<T>): Pr
     return await done
   } finally {
     running.delete(entry)
+    if (--lane.admitted === 0) lanes.delete(folder)
   }
+}
+
+// Every fs call takes one of libuv's 4 threadpool workers, and one macOS holds for the person's consent
+// blocks its worker until someone answers. So a volume runs at most 2 operations at once, and one that
+// hangs cannot take the workers the rest of the app needs. A volume with 32 operations waiting answers 503.
+const RUNNING_PER_VOLUME = 2
+const WAITING_PER_VOLUME = 32
+type Lane = { admitted: number; running: number; waiting: Array<() => void> }
+const lanes = new Map<string, Lane>()
+
+async function limited<T>(lane: Lane, op: () => Promise<T>): Promise<T> {
+  if (lane.running < RUNNING_PER_VOLUME) {
+    lane.running++
+  } else {
+    // The operation that finishes hands its slot over, so `running` stays as it is.
+    await new Promise<void>((resolve) => lane.waiting.push(resolve))
+  }
+  try {
+    return await op()
+  } finally {
+    const next = lane.waiting.shift()
+    if (next) next()
+    else lane.running--
+  }
+}
+
+// The health check stats the root outside the lane, so reads a prompt holds cannot make a drive look
+// unreadable. Its callers share one stat per volume, so the check takes at most one more worker.
+const rootStats = new Map<string, Promise<VolumeEntry>>()
+
+function sharedRootStat(folder: string, op: () => Promise<VolumeEntry>): Promise<VolumeEntry> {
+  const pending = rootStats.get(folder)
+  if (pending) return pending
+  const started = (async () => {
+    try {
+      return await op()
+    } finally {
+      rootStats.delete(folder)
+    }
+  })()
+  rootStats.set(folder, started)
+  return started
+}
+
+// macOS asks the person before an app reads another app's data (kTCCServiceSystemPolicyAppData), and the
+// read waits until someone answers. Nobody may be at the Mac, so a path in such a folder is refused unread,
+// unless the volume itself was picked inside that app's folder. The sandboxed build sets HOME to its own
+// container, so the home folder comes from the user's account, not from HOME. APFS ignores case by default,
+// so the paths are compared in lower case.
+function isOtherAppsData(volumeRoot: string, target: string): boolean {
+  if (os.platform() !== 'darwin') return false
+  const root = volumeRoot.toLowerCase()
+  const abs = target.toLowerCase()
+  return ['containers', 'group containers'].some((name) => {
+    const folder = path.join(os.userInfo().homedir.toLowerCase(), 'library', name)
+    if (abs === folder || !isPathWithinDir(folder, abs)) return false
+    const app = path.join(folder, path.relative(folder, abs).split(path.sep)[0])
+    return !isPathWithinDir(app, root)
+  })
 }
 
 // Called after entry() checked the root, so a gone root is a miss (403) before it is a refusal (400).
@@ -108,6 +174,9 @@ export class LocalMountableVolume extends BaseMountableVolume<LocalVolumeConfig>
   /** The entry itself, under a parent checked to lead where its name says. Delete and move act on a link as a link. */
   private async entry(volumePath: string): Promise<string> {
     if (!this.opens()) throw new WorkspaceFileError('not-accessible', PICK_FOLDER_AGAIN)
+    if (isOtherAppsData(this.config.path, path.join(this.config.path, volumePath))) {
+      throw new WorkspaceFileError('not-accessible', 'macOS asks the person before the app reads another app’s data')
+    }
     // The folder is stored by its real path. One that now resolves elsewhere was replaced by a link: it is gone.
     const root = await fs.promises.realpath(this.config.path).catch(fromFsError)
     if (root !== this.config.path) throw new WorkspaceFileError('not-found')
@@ -150,7 +219,7 @@ export class LocalMountableVolume extends BaseMountableVolume<LocalVolumeConfig>
     }
     // A stat of the root only reads a snapshot (the health check), and every operation on its contents
     // checks the path again under the gate, so it never waits behind a move.
-    return volumePath === '' ? op() : gated(this.config.path, false, op)
+    return volumePath === '' ? sharedRootStat(this.config.path, op) : gated(this.config.path, false, op)
   }
 
   read(volumePath: string): Promise<VolumeFile> {
@@ -172,7 +241,7 @@ export class LocalMountableVolume extends BaseMountableVolume<LocalVolumeConfig>
   async write(volumePath: string, body: ReadableStream<Uint8Array>): Promise<void> {
     try {
       // An early refusal only: the publish below checks again under the gate.
-      await this.entry(volumePath)
+      await gated(this.config.path, false, () => this.entry(volumePath))
       refuseRoot(volumePath)
       // The body streams in outside the gate, so a slow upload never holds up a move. The publish is
       // gated, and refused unless the path, checked again, still leads where the file was staged. The
