@@ -10,15 +10,19 @@ import { Trash2, Loader2, AlertTriangle, Settings as SettingsIcon, Pencil, Copy,
 import { extractEndpointUrl } from '@shared/lib/services/webhook-endpoint-schema'
 import { Alert, AlertDescription } from '@renderer/components/ui/alert'
 import { Button } from '@renderer/components/ui/button'
+import { Switch } from '@renderer/components/ui/switch'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
 import {
   useWebhookTrigger,
   useCancelWebhookTrigger,
   useWebhookTriggerSessions,
+  useWebhookTriggerSkips,
   usePauseWebhookTrigger,
   useResumeWebhookTrigger,
   useUpdateWebhookTriggerPrompt,
   useUpdateWebhookTriggerRuntimeOptions,
+  useUpdateWebhookTriggerDecisionCheck,
+  useRerunSkippedRun,
 } from '@renderer/hooks/use-webhook-triggers'
 import { useNavigate } from '@tanstack/react-router'
 import { useAgents, resolveRouteAgentId } from '@renderer/hooks/use-agents'
@@ -68,11 +72,14 @@ function webhookRelayNotice(relay: WebhookRelayStatus): string | null {
 export function WebhookTriggerView({ triggerId, agentSlug }: WebhookTriggerViewProps) {
   const { data: trigger, isLoading, error } = useWebhookTrigger(triggerId)
   const { data: sessions = [] } = useWebhookTriggerSessions(triggerId)
+  const { data: skipped = [] } = useWebhookTriggerSkips(triggerId)
   const cancelTrigger = useCancelWebhookTrigger()
   const pauseTrigger = usePauseWebhookTrigger()
   const resumeTrigger = useResumeWebhookTrigger()
   const updatePrompt = useUpdateWebhookTriggerPrompt()
   const updateRuntimeOptions = useUpdateWebhookTriggerRuntimeOptions()
+  const updateDecisionCheck = useUpdateWebhookTriggerDecisionCheck()
+  const rerunSkipped = useRerunSkippedRun()
   const navigate = useNavigate()
   const { canUseAgent, canAdminAgent } = useUser()
   const { data: settings } = useSettings()
@@ -299,6 +306,14 @@ export function WebhookTriggerView({ triggerId, agentSlug }: WebhookTriggerViewP
         <div className="order-2 lg:order-1">
           <RunHistorySection
             sessions={sessions}
+            skipped={skipped}
+            onRerunSkipped={canCancel && isActive ? (skipId) => {
+              rerunSkipped.mutate({ triggerId, agentSlug, skipId }, {
+                onSuccess: ({ sessionId }) => {
+                  void navigate({ to: '/agents/$slug/sessions/$sessionId', params: { slug: agentSlug, sessionId } })
+                },
+              })
+            } : undefined}
             agentSlug={agentSlug}
             formatDate={formatDateOnly}
             formatSubtext={formatTimeOnly}
@@ -394,6 +409,18 @@ export function WebhookTriggerView({ triggerId, agentSlug }: WebhookTriggerViewP
                   <dd className="text-xs font-normal break-all">{trigger.connectedAccountId}</dd>
                 </div>
               ) : null}
+              <div className="flex items-center justify-between gap-4">
+                <div>
+                  <dt className="text-xs text-muted-foreground">Skip Unneeded Runs</dt>
+                  <dd className="text-xs font-normal">A decision model checks each event before the agent runs.</dd>
+                </div>
+                <Switch
+                  checked={trigger.decisionCheck}
+                  disabled={!canCancel || !isActive || updateDecisionCheck.isPending}
+                  onCheckedChange={(checked) => updateDecisionCheck.mutate({ triggerId, agentSlug, decisionCheck: checked })}
+                  aria-label="Skip unneeded runs"
+                />
+              </div>
             </dl>
           </DetailCard>
 

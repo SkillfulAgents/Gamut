@@ -6,7 +6,7 @@
 
 import { pickRuntimeOptions, type RuntimeOptionsPatch } from '@shared/lib/container/runtime-options'
 import { apiFetch } from '@renderer/lib/api'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { PublicWebhookTrigger } from '@shared/lib/webhook-triggers/public'
 import {
   useAutomationList,
@@ -33,6 +33,26 @@ export function useCancelWebhookTrigger() {
 
 export function useWebhookTriggerSessions(triggerId: string | null) {
   return useAutomationSessions(TYPE, triggerId)
+}
+
+/** A run the decision check skipped, as the API sends it. */
+export interface SkippedTriggerRun {
+  id: string
+  skippedAt: string
+  body: string
+}
+
+export function useWebhookTriggerSkips(triggerId: string | null) {
+  return useQuery<SkippedTriggerRun[]>({
+    queryKey: ['webhook-trigger-skips', triggerId],
+    queryFn: async () => {
+      const res = await apiFetch(`/api/webhook-triggers/${triggerId}/skips`)
+      if (!res.ok) throw new Error('Failed to fetch skipped runs')
+      return res.json()
+    },
+    enabled: !!triggerId,
+    refetchInterval: 120_000,
+  })
 }
 
 export function usePauseWebhookTrigger() {
@@ -100,6 +120,49 @@ export function useUpdateWebhookTriggerRuntimeOptions() {
     onSuccess: (_data, variables) => Promise.all([
       queryClient.invalidateQueries({ queryKey: ['webhook-trigger', variables.triggerId] }),
       queryClient.invalidateQueries({ queryKey: ['webhook-triggers', variables.agentSlug] }),
+    ]),
+  })
+}
+
+export function useUpdateWebhookTriggerDecisionCheck() {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: async ({ triggerId, decisionCheck }: { triggerId: string; agentSlug: string; decisionCheck: boolean }) => {
+      const res = await apiFetch(`/api/webhook-triggers/${triggerId}/decision-check`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ decisionCheck }),
+      })
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}))
+        throw new Error(err.error || 'Failed to update decision check')
+      }
+      return res.json() as Promise<WebhookTrigger>
+    },
+    onSuccess: (_data, variables) => Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['webhook-trigger', variables.triggerId] }),
+      queryClient.invalidateQueries({ queryKey: ['webhook-triggers', variables.agentSlug] }),
+    ]),
+  })
+}
+
+export function useRerunSkippedRun() {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: async ({ triggerId, skipId }: { triggerId: string; agentSlug: string; skipId: string }) => {
+      const res = await apiFetch(`/api/webhook-triggers/${triggerId}/skips/${skipId}/rerun`, { method: 'POST' })
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}))
+        throw new Error(err.error || 'Failed to rerun')
+      }
+      return res.json() as Promise<{ sessionId: string }>
+    },
+    onSuccess: (_data, variables) => Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['webhook-trigger-skips', variables.triggerId] }),
+      queryClient.invalidateQueries({ queryKey: ['webhook-trigger-sessions', variables.triggerId] }),
+      queryClient.invalidateQueries({ queryKey: ['webhook-trigger', variables.triggerId] }),
     ]),
   })
 }

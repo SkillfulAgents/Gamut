@@ -25,6 +25,7 @@ vi.mock('@renderer/hooks/use-webhook-triggers', () => ({
       status: 'active',
       fireCount: 0,
       lastFiredAt: null,
+      decisionCheck: true,
       llmProviderId: 'conn-claude-subscription',
       model: 'claude-opus-4-5',
       effort: null,
@@ -35,11 +36,14 @@ vi.mock('@renderer/hooks/use-webhook-triggers', () => ({
     error: null,
   }),
   useWebhookTriggerSessions: () => ({ data: [] }),
+  useWebhookTriggerSkips: () => ({ data: [] }),
   useCancelWebhookTrigger: () => ({ mutateAsync: vi.fn(), isPending: false }),
   usePauseWebhookTrigger: () => ({ mutate: vi.fn(), isPending: false }),
   useResumeWebhookTrigger: () => ({ mutate: vi.fn(), isPending: false }),
   useUpdateWebhookTriggerPrompt: () => ({ mutate: vi.fn(), isPending: false }),
   useUpdateWebhookTriggerRuntimeOptions: () => ({ mutate: vi.fn(), isPending: false }),
+  useUpdateWebhookTriggerDecisionCheck: () => ({ mutate: vi.fn(), isPending: false }),
+  useRerunSkippedRun: () => ({ mutate: vi.fn(), isPending: false }),
 }))
 
 vi.mock('@renderer/context/user-context', () => ({

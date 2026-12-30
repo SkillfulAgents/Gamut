@@ -16,6 +16,7 @@ import {
   connectedAccounts,
   userSettings,
   auditLog,
+  webhookTriggerSkips,
   webhookTriggers,
   chatIntegrations,
   integrationDeliveries,
@@ -69,6 +70,8 @@ function factoryResetTables(): SQLiteTable[] { return [
   messageAuthor,
   agentAcl,
   xAgentPolicies,
+  // Skipped runs point at their trigger
+  webhookTriggerSkips,
   webhookTriggers,
   // Browser Vault grants point at agents; sessions and grants at accounts
   agentBrowserAccounts,
