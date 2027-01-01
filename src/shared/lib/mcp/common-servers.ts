@@ -1770,6 +1770,14 @@ export const COMMON_MCP_SERVERS: CommonMcpServer[] = [
     category: 'Search & AI',
   },
   {
+    slug: 'getyoutubetranscript',
+    displayName: 'GetYouTubeTranscript',
+    description: 'YouTube transcripts, comments, search, and channel and playlist video lists',
+    url: 'https://getyoutubetranscript.com/api/mcp?signin=1',
+    authType: 'oauth',
+    category: 'Search & AI',
+  },
+  {
     slug: 'staticbox',
     displayName: 'StaticBox',
     description: 'Always-on real Chrome on a fixed US home IP that stays signed in between runs',
