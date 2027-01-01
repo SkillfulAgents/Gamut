@@ -1778,6 +1778,14 @@ export const COMMON_MCP_SERVERS: CommonMcpServer[] = [
     category: 'Search & AI',
   },
   {
+    slug: 'automatio',
+    displayName: 'Automatio',
+    description: 'Web research — search, page text, screenshots',
+    url: 'https://automatio.ai/api/v1/mcp',
+    authType: 'oauth',
+    category: 'Search & AI',
+  },
+  {
     slug: 'zenrows',
     displayName: 'ZenRows',
     description: 'Web scraping API — anti-bot bypass, proxies, and structured extraction',
